@@ -31,13 +31,11 @@ PRODUCTION_JOBS = {
 }
 # Queues with a wake-up job (apscheduler_service/wakeups.py): at startup each is
 # a one-time job set for shortly after the scheduler starts.
-WAKE_UP_QUEUES = {"escalation-outbox", "showing-notices", "zillow-email-queue"}
+WAKE_UP_QUEUES = {"escalation-outbox", "quo-lead-contacts", "showing-notices", "zillow-email-queue"}
 # Jobs whose function is not yet decorated with @scheduled_job, so their runs
 # from the production job store have no span. Each is fixed where its feature
 # is next changed; do not add to this.
-NOT_YET_TRACED = {
-    "quo-lead-contacts",
-}
+NOT_YET_TRACED: set[str] = set()
 
 
 @pytest.fixture

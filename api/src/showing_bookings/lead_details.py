@@ -53,6 +53,7 @@ from api.src.showing_bookings import (
     holds,
     host_event,
     lead_bookings,
+    lead_contacts,
     outbox,
     wording,
 )
@@ -283,6 +284,7 @@ async def complete(
                 # The lead has the time: the reply reached them.
                 attendee.attention_reason = None
             await session.flush()
+            await lead_contacts.queue_attendee(session, attendee.id, now=now)
             confirmation_id = await _queue_notices(
                 session, showing, attendee, rules=rules, attempt=attempt, now=now
             )
