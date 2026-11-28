@@ -30,8 +30,11 @@ its full description when opened. They are written beside each registration
 | `wake-up-catch-up` | Wake-ups: catch up on waiting work | 2 minutes after startup, then every 15 minutes | `apscheduler_service/wakeups.py` (`CATCH_UP_JOB_INFO`) |
 | `escalation-outbox` | Emergency escalations: retry checks and calls | Wake-up: when a check or call is due for another try | `open_phone/escalation_delivery.py` (`RECOVERY_JOB_INFO`, `QUEUE`) |
 | `showing-notices` | Showings: send due texts, invites and alerts | Every minute | `showing_bookings/holds.py` (`JOB_INFO`) |
-| `showing-details-removal` | Showings: remove prospects' details after 12 months | Daily, 3:30am ET | `showing_bookings/retention.py` (`JOB_INFO`) |
 | `hello_world_apscheduler_job` | Test job: hello world (local only) | Once, 30 seconds after startup | `apscheduler_service/service.py` (`HELLO_WORLD_JOB_INFO`) |
+
+A job that is retired goes in `RETIRED_JOB_IDS` (`apscheduler_service/service.py`):
+its row is deleted by id once the scheduler starts, before anything loads a
+function that no longer exists.
 
 The job IDs are stored in the production job store and named by logs, tests and
 the page's run and delete calls; the names can change freely, the IDs should not.

@@ -223,7 +223,7 @@ async def too_late(session: AsyncSession, notice: ShowingNotice, now: datetime) 
     starts_at = await session.scalar(
         select(Showing.starts_at).where(Showing.id == notice.showing_id)
     )
-    # Read without the payload's model: one cleared after 12 months no longer fits it.
+    # Read as stored, without the payload's model.
     payload = notice.payload
     if notice.kind == APPLY_KIND:
         return APPLY_MISSED if now >= starts_at + APPLY_LOOKBACK else None

@@ -29,7 +29,6 @@ from api.src.showing_bookings import (
     outbox,
     reminders,
     residents,
-    retention,
     routes,
 )
 from api.src.showing_bookings.fakes import RecordingAlerter, RecordingTextSender
@@ -1536,64 +1535,6 @@ async def test_a_send_is_logged_with_the_person_the_ids_and_counts_only(
     assert counts == {"sent": 5, "waiting": 0, "unknown": 0, "not_sent": 0, "kept": 0, "handled": 0}
     for private in ("Alex", "Parker", "0117", "0142", "example.com", "serniacapital"):
         assert private not in str(attributes), private
-
-
-@pytest.mark.asyncio
-async def test_details_are_removed_after_12_months_whoever_sent_it(world, production):
-    await book(world)
-    production()
-    await send(world)
-    long_ago = datetime.now(at(16).tzinfo) - timedelta(days=370)
-    async with AsyncSessionFactory() as session, session.begin():
-        showing = await session.scalar(select(Showing))
-        # Two that list showings in their payload, which a cleared row no longer has.
-        listing = {"text": {"daytime_timezone": "America/New_York", "showing_ids": [showing.id]}}
-        await capture(
-            session,
-            showing.id,
-            delivery_checks.HOST_MORNING_KIND,
-            key=f"agent:{showing.agent_id}:morning:{long_ago.date()}",
-            **listing,
-        )
-        await capture(
-            session,
-            showing.id,
-            delivery_checks.RESIDENT_REMINDER_KIND,
-            key=f"residents:{long_ago.date()}",
-            to=RESIDENT,
-            **listing,
-        )
-        await session.execute(
-            update(Showing).values(starts_at=long_ago, ends_at=long_ago + timedelta(minutes=30))
-        )
-        await session.execute(
-            update(ShowingNotice)
-            .where(ShowingNotice.kind == INVITE)
-            .values(status="captured", send_approved_by=None, send_approved_at=None)
-        )
-
-    report = await retention.remove_old_details()
-
-    assert (report.showings, report.notices) == (1, 6)
-    _, _, notices = await rows()
-    for notice in notices:
-        assert notice.recipient == retention.REMOVED_RECIPIENT
-        assert notice.payload["removed"] is True and "Alex" not in str(notice.payload)
-    # The approver is the team's, not the prospect's, and stays with when.
-    assert {n.send_approved_by for n in notices if n.status == "sent"} == {APPROVER}
-    assert await retention.remove_old_details() == retention.RemovalReport()
-    # A cleared row that was captured is far too late, and reads without a problem.
-    assert {(n["kind"], n["state"], n["to"]) for n in await listed(world)} == {
-        (INVITE, "too_late", "Removed, removed"),
-        (delivery_checks.HOST_MORNING_KIND, "too_late", "Jane Doe, removed"),
-        (delivery_checks.RESIDENT_REMINDER_KIND, "too_late", "Residents, removed"),
-    }
-    assert {result["outcome"] for result in (await send(world)).values()} == {"not_sent"}
-
-
-# ---------------------------------------------------------------------------
-# The states and the send agree
-# ---------------------------------------------------------------------------
 
 
 async def capture(session, showing_id: int, kind: str, *, key: str, **fields) -> int:

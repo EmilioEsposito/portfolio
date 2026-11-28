@@ -55,7 +55,11 @@ with logfire.span("Creating AI Agent Routes"):
     from api.src.sernia_ai.routes import router as sernia_ai_router
 from api.src.agent_conversations.routes import router as agent_conversations_router
 from api.src.apscheduler_service.routes import router as apscheduler_router
-from api.src.apscheduler_service.service import get_scheduler, register_hello_apscheduler_jobs
+from api.src.apscheduler_service.service import (
+    get_scheduler,
+    register_hello_apscheduler_jobs,
+    remove_retired_jobs,
+)
 from api.src.clickup.service import register_clickup_apscheduler_jobs
 from api.src.contact.routes import router as contact_router
 from api.src.cron import router as cron_router
@@ -173,11 +177,6 @@ async def _apscheduler_startup_async() -> None:
             from api.src.showing_bookings.holds import register_job as register_showing_notices
 
             register_showing_notices()
-            from api.src.showing_bookings.retention import (
-                register_job as register_showing_details_removal,
-            )
-
-            register_showing_details_removal()
             from api.src.showing_bookings.lead_contacts import (
                 register_job as register_lead_contacts,
             )
@@ -199,6 +198,7 @@ async def _apscheduler_startup_async() -> None:
                 apscheduler.start()
         finally:
             otel_context.detach(token)
+        remove_retired_jobs(apscheduler)
 
         logfire.info("APScheduler background startup completed successfully.")
     except Exception as e:
