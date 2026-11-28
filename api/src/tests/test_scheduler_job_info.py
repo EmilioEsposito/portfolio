@@ -27,7 +27,6 @@ from api.src.sernia_ai.triggers import scheduled_triggers
 PRODUCTION_JOBS = {
     "clickup_peppino_tasks_scheduled": "cron[hour='8,17', minute='0']",
     "sernia_scheduled_checks": "cron[day_of_week='0,1,2,3,4', hour='8,11,14,17', minute='0']",
-    "showing-details-removal": "cron[hour='3', minute='30']",
     "showing-notices": "interval[0:01:00]",
     "wake-up-catch-up": "interval[0:15:00]",
 }
@@ -39,7 +38,6 @@ WAKE_UP_QUEUES = {"escalation-outbox", "zillow-email-queue"}
 # is next changed; do not add to this.
 NOT_YET_TRACED = {
     "quo-lead-contacts",
-    "showing-details-removal",
     "showing-notices",
 }
 
@@ -163,3 +161,24 @@ async def test_production_job_runs_from_the_job_store_are_traced(scheduler, monk
             f"{job.id}: decorate {job.func_ref} with @scheduled_job "
             "(api/src/apscheduler_service/tracing.py)"
         )
+
+
+@pytest.mark.asyncio
+async def test_a_retired_jobs_stored_row_is_deleted_once_the_scheduler_starts(scheduler):
+    """The 12-month details removal is gone; its row in production's job store goes
+    too, by id, before anything tries to load a function that no longer exists."""
+
+    async def noop() -> None:
+        return None
+
+    scheduler.add_job(noop, "cron", hour=3, minute=30, id="showing-details-removal")
+    service.remove_retired_jobs(scheduler)  # not started: left for after start
+    scheduler.start = AsyncIOScheduler.start.__get__(scheduler)
+    scheduler.start(paused=True)
+    try:
+        assert scheduler.get_job("showing-details-removal") is not None
+        service.remove_retired_jobs(scheduler)
+        assert scheduler.get_job("showing-details-removal") is None
+        service.remove_retired_jobs(scheduler)  # nothing left: no error
+    finally:
+        scheduler.shutdown(wait=False)
