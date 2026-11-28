@@ -1376,13 +1376,13 @@ fields, and tags `324` and, for a Zillow lead, `Zillow Lead`. Never the
 external id.
 
 - Who: every attendee with a mobile (booked on the page, by the team, or a
-  lead adding their details; a corrected mobile too), for showings from 7
-  days ago on, queued by the job each minute, so bookings made before this
-  existed are queued on its first run; and a Zillow lead whose thread gave a
-  phone number, queued from the lead agent's outcome
-  (`zillow_leads/handle.py`), with the thread's name and unit and no email (a
-  lead's address in a thread is Zillow's relay). The contact is for the
-  person whose number it is, whoever booked.
+  lead adding their details; a corrected mobile too), queued by
+  `queue_attendee` in the booking's own transaction (`bookings.py`,
+  `lead_details.py`), under a savepoint so a failure there never undoes the
+  booking; and a Zillow lead whose thread gave a phone number, queued from
+  the lead agent's outcome (`zillow_leads/handle.py`), with the thread's name
+  and unit and no email (a lead's address in a thread is Zillow's relay). The
+  contact is for the person whose number it is, whoever booked.
 - The number is looked up in Quo first. A number held by any contact that is
   not a Lead (a Tenant, Prior Tenant, Vendor, Partner, staff, or no role) is
   left alone. An existing Lead only gets what it lacks: an email when it has
@@ -1391,8 +1391,12 @@ external id.
   Quo's update replaces a contact's lists whole, so every email, number and
   custom field is sent back.
 - A booking's job waits 10 minutes, and is skipped when the confirmation text
-  found the number wrong or the mobile has changed since (the new number has
-  its own job).
+  found the number wrong, Quo refused the number and the booking was
+  withdrawn, or the mobile has changed since (the new number has its own job).
+- The job `quo-lead-contacts` is the queue's wake-up
+  ([wake-up jobs](../schedulers/README.md#wake-up-jobs)): it runs when a job is
+  due, set once the booking commits and at the end of each run, and is idle
+  otherwise.
 - Jobs are rows in `lead_contact_jobs`. Quo out of reach, rate limited or
   failing is tried again 2, 4, 8 and 16 minutes later, then fails; any other
   refusal fails at once. A failure is logged and never touches a booking.

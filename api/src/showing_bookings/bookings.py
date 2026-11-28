@@ -57,6 +57,7 @@ from api.src.showing_bookings import (
     holds,
     host_event,
     host_texts,
+    lead_contacts,
     open_times,
     outbox,
     resident_notices,
@@ -899,6 +900,7 @@ async def place_booking(
             )
             session.add(attendee)
             await session.flush()
+            await lead_contacts.queue_attendee(session, attendee.id, now=now)
             confirmation = await _enqueue_booking_notices(
                 session,
                 showing=showing,
@@ -1369,6 +1371,7 @@ async def correct_mobile(
             if attendee.attention_reason and attendee.attention_reason.startswith("confirmation_"):
                 attendee.attention_reason = None
             await session.flush()
+            await lead_contacts.queue_attendee(session, attendee.id, now=now)
             await _queue_host_update_after_correction(
                 session,
                 showing_id=showing_id,
