@@ -382,6 +382,7 @@ async def test_outside_production_the_job_is_run_once_by_hand(api):
         "hour_texts": 0,
         "lead_email_reminders": 0,
         "alerts": 0,
+        "failed_steps": [],
     }
     body = (await api.get("/api/showing-bookings/notices")).json()
     assert {(n["status"], n["mode"], n["guard_reason"]) for n in body} == {

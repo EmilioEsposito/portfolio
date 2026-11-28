@@ -6,6 +6,7 @@ scheduler that is never started, so a job added there without
 existing job's id or schedule.
 """
 
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 
 import pytest
@@ -27,22 +28,19 @@ from api.src.sernia_ai.triggers import scheduled_triggers
 PRODUCTION_JOBS = {
     "clickup_peppino_tasks_scheduled": "cron[hour='8,17', minute='0']",
     "sernia_scheduled_checks": "cron[day_of_week='0,1,2,3,4', hour='8,11,14,17', minute='0']",
-    "showing-notices": "interval[0:01:00]",
     "wake-up-catch-up": "interval[0:15:00]",
 }
 # Queues with a wake-up job (apscheduler_service/wakeups.py): at startup each is
 # a one-time job set for shortly after the scheduler starts.
-WAKE_UP_QUEUES = {"escalation-outbox", "quo-lead-contacts", "zillow-email-queue"}
+WAKE_UP_QUEUES = {"escalation-outbox", "quo-lead-contacts", "showing-notices", "zillow-email-queue"}
 # Jobs whose function is not yet decorated with @scheduled_job, so their runs
 # from the production job store have no span. Each is fixed where its feature
 # is next changed; do not add to this.
-NOT_YET_TRACED = {
-    "showing-notices",
-}
+NOT_YET_TRACED: set[str] = set()
 
 
 @pytest.fixture
-def scheduler(monkeypatch) -> AsyncIOScheduler:
+def scheduler(monkeypatch) -> Iterator[AsyncIOScheduler]:
     """A scheduler that is never started, in place of the app's, and an empty registry."""
     fresh = AsyncIOScheduler(jobstores={"default": MemoryJobStore()})
     monkeypatch.setattr(fresh, "start", lambda *args, **kwargs: None)
@@ -51,7 +49,11 @@ def scheduler(monkeypatch) -> AsyncIOScheduler:
     monkeypatch.setattr(wakeups, "_QUEUES", {})
     monkeypatch.setattr(wakeups, "_listening_to", None)
     monkeypatch.setattr(wakeups, "_catch_up_registered", False)
-    return fresh
+    yield fresh
+    # The startup registration listens on every session for showing changes.
+    from api.src.showing_bookings import holds
+
+    holds._stop_waking_on_notice_changes()
 
 
 async def _register_as_production(monkeypatch) -> None:
