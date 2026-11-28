@@ -36,6 +36,7 @@ text goes too is held again, and waits for it by the same rules.
 """
 
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
@@ -369,6 +370,10 @@ _last_run_at: datetime | None = None
 _changed_at: datetime | None = None
 # A run with a failed step is tried again this soon, as the job every minute was.
 AFTER_FAILED_STEP = timedelta(minutes=1)
+# True inside the job's own run. Its commits (a notice sent, a status read back)
+# are not changes that wake it: the run's end sets the next wake-up from the
+# tables. Requests committing meanwhile run in their own context and still count.
+_in_job_run: ContextVar[bool] = ContextVar("showing_notices_job_run", default=False)
 
 
 @scheduled_job
@@ -378,14 +383,18 @@ async def scheduled_run() -> None:
     has anything to do. Its import path is stored with the job; do not move or
     rename it."""
     global _last_run_at
-    async with wakeups.rearm(JOB_ID) as rearming:
-        now = datetime.now(UTC)
-        if await anything_to_do(now):
-            report = await send_pending(now=now)
-            if report.failed_steps:
-                rearming.no_sooner_than(AFTER_FAILED_STEP)
-                return
-        _last_run_at = now
+    token = _in_job_run.set(True)
+    try:
+        async with wakeups.rearm(JOB_ID) as rearming:
+            now = datetime.now(UTC)
+            if await anything_to_do(now):
+                report = await send_pending(now=now)
+                if report.failed_steps:
+                    rearming.no_sooner_than(AFTER_FAILED_STEP)
+                    return
+            _last_run_at = now
+    finally:
+        _in_job_run.reset(token)
 
 
 async def next_due_at() -> datetime | None:
@@ -429,6 +438,8 @@ def _wake_after_commit(session: Session) -> None:
     # A savepoint released is not the commit: wait for the transaction's own.
     if session.in_nested_transaction() or not session.info.pop(_CHANGED, False):
         return
+    if _in_job_run.get():
+        return  # the job's own write: its run sets the next wake-up when it ends
     global _changed_at
     _changed_at = datetime.now(UTC)
     try:

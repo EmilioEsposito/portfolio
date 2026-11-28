@@ -346,6 +346,37 @@ async def test_marking_attendance_wakes_the_job(world, monkeypatch):  # noqa: F8
 
 
 @pytest.mark.asyncio
+async def test_the_jobs_own_writes_do_not_wake_it_again(world, monkeypatch):  # noqa: F811
+    """A run that sends something, or reads a text's status back, must not count
+    its own write as a change: that would run it again every 5 seconds."""
+    import asyncio
+
+    from sqlalchemy import update
+
+    await book_event(world, on_tuesday(18), lambda: booking(at(16)), ALEX_MOBILE)
+    wake = AsyncMock()
+    monkeypatch.setattr(holds.wakeups, "wake", wake)
+    monkeypatch.setattr(holds, "_changed_at", None)
+
+    async def writes(**_kwargs):
+        async with AsyncSessionFactory() as session, session.begin():
+            await session.execute(update(ShowingNotice).values(provider_status="sent"))
+        return holds.SendPendingReport()
+
+    monkeypatch.setattr(holds, "send_pending", writes)
+    monkeypatch.setattr(holds, "anything_to_do", AsyncMock(return_value=True))
+    holds._wake_on_notice_changes()
+    try:
+        await holds.scheduled_run()
+        await asyncio.sleep(0)
+    finally:
+        holds._stop_waking_on_notice_changes()
+    assert holds._changed_at is None
+    # Only the run's own re-arm, nothing from its write.
+    assert [call.kwargs["min_delay"] for call in wake.await_args_list] == [wakeups.RERUN_GAP]
+
+
+@pytest.mark.asyncio
 async def test_a_savepoint_released_is_not_the_commit(world, monkeypatch):  # noqa: F811
     import asyncio
 
