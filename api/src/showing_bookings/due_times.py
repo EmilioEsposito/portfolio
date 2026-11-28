@@ -14,7 +14,11 @@ Rows with a time of their own:
 - a held notice, when its confirmation's report is no longer waited for
   (``holds.REPORT_WAIT``);
 - the team's alerts: a notice that failed or may have gone, when it did; a
-  pending or held one, when it counts as stuck (``alerts.py``).
+  pending or held one, when it counts as stuck (``alerts.py``); and, until the
+  team is alerted, any notice that needs it, a minute after the last run;
+- a committed change to the showings, their people or their notices
+  (``holds._wake_on_notice_changes``): a person marked as having come after all
+  is owed the apply text at once.
 
 Notices made only once they are due, from the showings:
 
@@ -25,7 +29,9 @@ Notices made only once they are due, from the showings:
 - a unit whose residents were looked up with no one to text, when it is looked
   up again (``reminders.LOOK_AGAIN_AFTER``).
 
-``last`` is when the last run started. A run takes everything due by its own
+``last`` is when the last complete run started (a run with a step that failed
+does not count, so its moments stay due); None until one has, after startup,
+when the job is due at once. A run takes everything due by its own
 ``now``, so a moment at or before ``last`` is done and only later ones count:
 a moment that passed and is still owed nothing (a reminder for someone who
 booked after 8 AM, say) does not wake the job again. Work that was due by the
@@ -41,7 +47,7 @@ nothing waiting, it is idle.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -75,10 +81,16 @@ def _sweep(last: datetime, timezone: str) -> datetime:
     return residents.next_daytime(moment, timezone) or moment
 
 
-async def next_due(last: datetime) -> datetime | None:
+async def next_due(last: datetime | None, *, changed_at: datetime | None = None) -> datetime | None:
     """The earliest moment after ``last`` when the job has something to do, or a
     minute after ``last`` while work due by then is still waiting; None when
-    nothing waits and no showing is near."""
+    nothing waits and no showing is near.
+
+    ``last`` is None until a run in this process has completed: then it is due
+    at once. ``changed_at`` is when a committed change last touched the showings,
+    their people or their notices (``holds``), a moment of its own."""
+    if last is None:
+        return datetime.now(UTC)
     times: list[datetime] = []
     waiting = False
     near = False
@@ -129,6 +141,16 @@ async def next_due(last: datetime) -> datetime | None:
             )
         )
         times.extend(moment for moment in failed if moment is not None)
+        # The team not yet alerted about a notice that needs it, by the alerts' own
+        # rule: more than one run's worth, or one saved by a request in between.
+        unalerted = await session.scalar(
+            select(ShowingNotice.id)
+            .outerjoin(holder, holder.id == ShowingNotice.waits_for_notice_id)
+            .where(ShowingNotice.alerted_at.is_(None), alerts.needs_team(last, holder))
+            .limit(1)
+        )
+        if unalerted is not None:
+            waiting = True
 
         showings = await session.execute(
             select(Showing.starts_at, Showing.status).where(
@@ -145,6 +167,7 @@ async def next_due(last: datetime) -> datetime | None:
                 at(starts_at + delivery_checks.APPLY_AFTER)
                 near = near or starts_at + delivery_checks.APPLY_AFTER > last
 
+    at(changed_at)
     today = _today(last, timezone)
     for (_unit, day), looked in reminders.looked_up().items():
         if day >= today:

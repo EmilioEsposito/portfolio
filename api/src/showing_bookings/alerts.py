@@ -59,7 +59,7 @@ def attention_of(
     notice: ShowingNotice, now: datetime, *, holder_delivered_at: datetime | None = None
 ) -> str | None:
     """ "failed", "stuck" or None for one notice; ``holder_delivered_at`` is when the
-    confirmation a held notice waits for went out. The same rule as ``_needs_team``."""
+    confirmation a held notice waits for went out. The same rule as ``needs_team``."""
     if notice.status in FAILED_STATUSES:
         refused = (
             notice.status == "failed"
@@ -77,7 +77,7 @@ def attention_of(
     return None
 
 
-def _needs_team(now: datetime, holder):
+def needs_team(now: datetime, holder):
     """The SQL for ``attention_of``, over the last two days."""
     since = now - LOOKBACK
     failed = and_(
@@ -113,7 +113,7 @@ async def check(*, now: datetime, alerter: TeamAlerter | None = None) -> int:
                 select(ShowingNotice, Showing, holder.delivered_at)
                 .join(Showing, Showing.id == ShowingNotice.showing_id)
                 .outerjoin(holder, holder.id == ShowingNotice.waits_for_notice_id)
-                .where(ShowingNotice.alerted_at.is_(None), _needs_team(now, holder))
+                .where(ShowingNotice.alerted_at.is_(None), needs_team(now, holder))
                 .order_by(ShowingNotice.id)
                 .limit(PER_RUN)
             )

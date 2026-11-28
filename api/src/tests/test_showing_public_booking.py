@@ -379,6 +379,7 @@ async def test_the_job_runs_the_release_and_the_drain(world, monkeypatch):
 
     async def recorded(**kwargs):
         seen.append(kwargs)
+        return holds.SendPendingReport()
 
     monkeypatch.setattr(holds, "send_pending", recorded)
     assert await holds.anything_to_do(NOW) is True

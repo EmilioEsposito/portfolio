@@ -9,11 +9,11 @@ Names and numbers are made up.
 """
 
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from api.src.apscheduler_service import wakeups
 from api.src.database.database import AsyncSessionFactory
@@ -85,22 +85,27 @@ def cancelled(mobile: str):
     return step
 
 
-async def sent() -> dict[tuple, tuple[datetime, str]]:
-    """What went: by kind, recipient and showing start, when and its words."""
+async def sent() -> dict[tuple, list[tuple[datetime, str]]]:
+    """What went: by kind, recipient and showing start, each one's time and words,
+    in the order they went (a host gets two texts about one showing when two
+    people join it)."""
     async with AsyncSessionFactory() as session:
         rows = (
             await session.execute(
                 select(ShowingNotice, Showing.starts_at)
                 .join(Showing, Showing.id == ShowingNotice.showing_id)
                 .where(ShowingNotice.status == "sent")
+                .order_by(ShowingNotice.delivered_at, ShowingNotice.id)
             )
         ).all()
-    went: dict[tuple, tuple[datetime, str]] = {}
+    went: dict[tuple, list[tuple[datetime, str]]] = {}
     for notice, starts_at in rows:
         words = notice.payload.get("body") or notice.payload.get("summary") or ""
         # Each booking's cancel link is random; the rest of the words must match.
         words = re.sub(r"/cancel/[A-Za-z0-9_-]+", "/cancel/…", words)
-        went[(notice.kind, notice.recipient, starts_at)] = (notice.delivered_at, words)
+        went.setdefault((notice.kind, notice.recipient, starts_at), []).append(
+            (notice.delivered_at, words)
+        )
     return went
 
 
@@ -133,14 +138,17 @@ async def woken(world, events, end: datetime) -> tuple[dict, list[datetime]]:  #
     wake_at: datetime | None = None
     runs: list[datetime] = []
 
+    changed_at: datetime | None = None
+
     async def placed(not_sooner: datetime) -> datetime | None:
-        due = await due_times.next_due(last)
+        due = await due_times.next_due(last, changed_at=changed_at)
         return None if due is None else max(due, not_sooner)
 
     while events or wake_at is not None:
         if events and (wake_at is None or events[0][0] <= wake_at):
             when, step = events.pop(0)
             await act(world, when, step)
+            changed_at = when
             wake_at = await placed(when + holds.AFTER_CHANGE)
             continue
         if wake_at > end:
@@ -163,10 +171,12 @@ async def both_ways(world, monkeypatch, events, windows) -> None:  # noqa: F811
 
     assert before, "nothing went: the scenario is wrong"
     assert set(after) == set(before)
-    for key, (when, words) in before.items():
-        woke_when, woke_words = after[key]
-        assert woke_words == words, key
-        assert abs(woke_when - when) <= SAME_TIME, (key, when, woke_when)
+    for key, went in before.items():
+        woke = after[key]
+        assert len(woke) == len(went), key
+        for (when, words), (woke_when, woke_words) in zip(went, woke, strict=True):
+            assert woke_words == words, key
+            assert abs(woke_when - when) <= SAME_TIME, (key, when, woke_when)
     # The point: a run when something is due, not one a minute.
     minutes = (windows[-1][1] - events[0][0]) / STEP
     assert len(runs) < minutes / 20, len(runs)
@@ -314,6 +324,50 @@ async def test_a_committed_booking_wakes_the_job_a_minute_out(world, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_marking_attendance_wakes_the_job(world, monkeypatch):  # noqa: F811
+    """Only the person's row changes, no notice: still a change that wakes it."""
+    import asyncio
+
+    from sqlalchemy import update
+
+    await book_event(world, on_tuesday(18), lambda: booking(at(16)), ALEX_MOBILE)
+    wake = AsyncMock()
+    monkeypatch.setattr(holds.wakeups, "wake", wake)
+    monkeypatch.setattr(holds, "_changed_at", None)
+    holds._wake_on_notice_changes()
+    try:
+        async with AsyncSessionFactory() as session, session.begin():
+            await session.execute(update(ShowingAttendee).values(attendance="attended"))
+        await asyncio.sleep(0)
+    finally:
+        holds._stop_waking_on_notice_changes()
+    wake.assert_awaited_with(holds.JOB_ID, min_delay=holds.AFTER_CHANGE)
+    assert holds._changed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_a_savepoint_released_is_not_the_commit(world, monkeypatch):  # noqa: F811
+    import asyncio
+
+    from sqlalchemy import update
+
+    wake = AsyncMock()
+    monkeypatch.setattr(holds.wakeups, "wake", wake)
+    holds._wake_on_notice_changes()
+    try:
+        async with AsyncSessionFactory() as session, session.begin():
+            await session.execute(update(ShowingAttendee).values(attendance="attended"))
+            async with session.begin_nested():
+                pass  # released here: nothing is committed yet
+            await asyncio.sleep(0)
+            wake.assert_not_awaited()
+        await asyncio.sleep(0)
+    finally:
+        holds._stop_waking_on_notice_changes()
+    wake.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_a_rolled_back_change_wakes_nothing(world, monkeypatch):  # noqa: F811
     import asyncio
 
@@ -338,8 +392,70 @@ async def test_each_run_records_its_time_and_sets_the_next_wake_up(monkeypatch):
     wake = AsyncMock()
     monkeypatch.setattr(holds.wakeups, "wake", wake)
     monkeypatch.setattr(holds, "anything_to_do", AsyncMock(return_value=False))
-    before = holds._last_run_at
+    monkeypatch.setattr(holds, "_last_run_at", None)
     await holds.scheduled_run()
-    assert holds._last_run_at > before
+    assert holds._last_run_at is not None
     wake.assert_awaited_once()
     assert wake.await_args.args == (holds.JOB_ID,)
+    assert wake.await_args.kwargs["min_delay"] == wakeups.RERUN_GAP
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_a_failed_step_keeps_its_moments_and_tries_again_in_a_minute(
+    monkeypatch,
+):
+    """The 1-hour text's 15 minutes must not be used up by a database blip."""
+    from api.src.showing_bookings.holds import SendPendingReport
+
+    wake = AsyncMock()
+    monkeypatch.setattr(holds.wakeups, "wake", wake)
+    monkeypatch.setattr(holds, "anything_to_do", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        holds,
+        "send_pending",
+        AsyncMock(return_value=SendPendingReport(failed_steps=["daily_texts"])),
+    )
+    before = at(18, 29)
+    monkeypatch.setattr(holds, "_last_run_at", before)
+    await holds.scheduled_run()
+    assert holds._last_run_at == before
+    assert wake.await_args.kwargs["min_delay"] == holds.AFTER_FAILED_STEP
+
+
+@pytest.mark.asyncio
+async def test_after_startup_the_job_is_due_at_once():
+    """Whatever came due while the API was down: no run has completed here yet."""
+    before = datetime.now(UTC)
+    assert await due_times.next_due(None) >= before
+
+
+@pytest.mark.asyncio
+async def test_a_change_is_a_moment_of_its_own(world):  # noqa: F811
+    """Marked as having come after all, 3 hours after the start: the apply text is
+    owed now, though its moment has passed."""
+    await book_event(world, on_tuesday(18), lambda: booking(at(16)), ALEX_MOBILE)
+    await run(world, at(19))
+    changed = at(19, 10)
+    assert await due_times.next_due(at(19), changed_at=changed) == changed
+    assert await due_times.next_due(at(19, 11), changed_at=changed) != changed
+
+
+@pytest.mark.asyncio
+async def test_a_notice_the_team_was_not_alerted_about_is_looked_at_again(world):  # noqa: F811
+    from sqlalchemy import update
+
+    await book_event(world, on_tuesday(18), lambda: booking(at(16)), ALEX_MOBILE)
+    await run(world, on_tuesday(18, 1))
+    async with AsyncSessionFactory() as session, session.begin():
+        await session.execute(
+            update(ShowingNotice)
+            .where(ShowingNotice.kind == "prospect_reminder")
+            .values(status="failed")
+        )
+        await session.execute(
+            update(ShowingNotice)
+            .where(ShowingNotice.id == select(func.min(ShowingNotice.id)).scalar_subquery())
+            .values(status="failed", delivered_at=on_tuesday(18, 1), alerted_at=None)
+        )
+    last = on_tuesday(18, 5)
+    assert await due_times.next_due(last) == last + due_times.RECHECK

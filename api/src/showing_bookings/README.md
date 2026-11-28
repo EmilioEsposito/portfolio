@@ -946,14 +946,21 @@ something is due (`due_times.next_due`):
 - a minute after the last run while work due by then still waits (a held invite
   whose confirmation has no report yet, a text waiting for a lead's reply to
   settle), as the job did every minute;
-- a minute after any committed change to `showing_notices` (a booking, a
-  cancellation, a corrected mobile, a message sent by hand): `holds` listens
-  for it on every session. A request delivers what it can itself first;
+- a minute after any committed change to `showings`, `showing_attendees` or
+  `showing_notices` (a booking, a cancellation, a corrected mobile, a message
+  sent by hand, attendance marked): `holds` listens for it on every session,
+  savepoints aside. A request delivers what it can itself first. The change is
+  a moment of its own, since it can make something due with no time of its own
+  (a person marked as having come after all is owed the apply text);
+- until the team is alerted about a notice that needs it (`alerts.needs_team`),
+  a minute after the last run;
 - while a showing is within two days, every 30 minutes from 8 AM to 9 PM, as a
   safety net.
 
-Only moments after the last run count: a moment that passed owed nothing (a
-reminder for someone booked after 8 AM) does not wake it again. With no showing
+Only moments after the last complete run count: a moment that passed owed
+nothing (a reminder for someone booked after 8 AM) does not wake it again. A
+run with a step that failed is not complete: its moments stay due, and it runs
+again a minute later. After startup, until a run completes, it is due at once. With no showing
 near and nothing waiting, it is idle. `test_showing_due_times.py` replays two
 real-looking days both ways, the job every minute and woken only at these
 moments (without the safety net), and checks that the same texts, invites and

@@ -85,6 +85,8 @@ class SendPendingReport(DrainReport):
     apply_texts: int = 0
     hour_texts: int = 0
     alerts: int = 0
+    # The steps that raised; each was logged, and the others still ran.
+    failed_steps: list[str] = []
 
 
 async def stop_waiting_on(
@@ -292,13 +294,18 @@ async def anything_to_do(now: datetime) -> bool:
         )
 
 
-async def _step(name: str, run: Callable[[], Awaitable[T]], fallback: T) -> T:
+async def _step(
+    name: str, run: Callable[[], Awaitable[T]], fallback: T, failed: list[str] | None = None
+) -> T:
     """Run one step of the job. A step that raises is logged at error level, naming
-    the step, and counts as having done nothing, so the steps after it still run."""
+    the step, and counts as having done nothing, so the steps after it still run.
+    Its name is added to ``failed``."""
     try:
         return await run()
     except Exception:
         logfire.exception("showing notices job step failed: {step}", step=name)
+        if failed is not None:
+            failed.append(name)
         return fallback
 
 
@@ -320,32 +327,48 @@ async def send_pending(
     # Imported here: they import modules that import this one.
     from api.src.showing_bookings import alerts, daily_texts, reminders
 
-    held = await _step("release_held", lambda: release_held(now=now, texts=texts), HoldReport())
+    failed: list[str] = []
+    held = await _step(
+        "release_held", lambda: release_held(now=now, texts=texts), HoldReport(), failed
+    )
     queued = await _step(
-        "reminders", lambda: reminders.queue_due(now=now), reminders.ReminderReport()
+        "reminders", lambda: reminders.queue_due(now=now), reminders.ReminderReport(), failed
     )
     daily = await _step(
-        "daily_texts", lambda: daily_texts.queue_due(now=now), daily_texts.DailyTextReport()
+        "daily_texts",
+        lambda: daily_texts.queue_due(now=now),
+        daily_texts.DailyTextReport(),
+        failed,
     )
     drained = await _step(
         "drain",
         lambda: outbox.drain(now=now, texts=texts, calendar=calendar, emails=emails),
         DrainReport(),
+        failed,
     )
-    alerted = await _step("alerts", lambda: alerts.check(now=now, alerter=alerter), 0)
+    alerted = await _step("alerts", lambda: alerts.check(now=now, alerter=alerter), 0, failed)
     return SendPendingReport(
         **drained.model_dump(),
         **held.model_dump(),
         **queued.model_dump(),
         **daily.model_dump(),
         alerts=alerted,
+        failed_steps=failed,
     )
 
 
-# When the last run of the job started, in this process: ``due_times`` counts
-# only the moments after it. Set at registration, since the run 30 seconds
-# after startup takes everything due before it.
-_last_run_at = datetime.now(UTC)
+# When the last complete run of the job started, in this process: ``due_times``
+# counts only the moments after it. None until the first one, so the job is due
+# at once after startup, whatever came due while the API was down. A run with a
+# step that failed does not count: its moments stay due.
+_last_run_at: datetime | None = None
+# When a committed change to the showings, their people or their notices last
+# happened in this process (``_wake_on_changes``): a moment of its own, since a
+# change can make something due without a time of its own (a person marked as
+# having come after all, owed the apply text now).
+_changed_at: datetime | None = None
+# A run with a failed step is tried again this soon, as the job every minute was.
+AFTER_FAILED_STEP = timedelta(minutes=1)
 
 
 @scheduled_job
@@ -355,26 +378,33 @@ async def scheduled_run() -> None:
     has anything to do. Its import path is stored with the job; do not move or
     rename it."""
     global _last_run_at
-    async with wakeups.rearm(JOB_ID):
+    async with wakeups.rearm(JOB_ID) as rearming:
         now = datetime.now(UTC)
+        if await anything_to_do(now):
+            report = await send_pending(now=now)
+            if report.failed_steps:
+                rearming.no_sooner_than(AFTER_FAILED_STEP)
+                return
         _last_run_at = now
-        if not await anything_to_do(now):
-            return
-        await send_pending(now=now)
 
 
 async def next_due_at() -> datetime | None:
     """When the job's wake-up should run next (``due_times.next_due``)."""
     from api.src.showing_bookings import due_times  # it reads this module's constants
 
-    return await due_times.next_due(_last_run_at)
+    return await due_times.next_due(_last_run_at, changed_at=_changed_at)
 
 
 # ---------------------------------------------------------------------------
-# A committed change to the notices wakes the job
+# A committed change to the showings wakes the job
 # ---------------------------------------------------------------------------
 
-_CHANGED = "showing_notices_changed"
+_CHANGED = "showings_changed"
+# The tables whose changes may make something due.
+_WATCHED = frozenset(
+    {ShowingNotice.__tablename__, ShowingAttendee.__tablename__, Showing.__tablename__}
+)
+_WATCHED_ROWS = (ShowingNotice, ShowingAttendee, Showing)
 # A request that changes the notices delivers what it can itself, for up to 45
 # seconds; the job takes the rest. The wake-up a change sets is no sooner than
 # this, as the job every minute used to be.
@@ -383,7 +413,7 @@ AFTER_CHANGE = timedelta(minutes=1)
 
 def _note_flush(session: Session, _context) -> None:
     if any(
-        isinstance(row, ShowingNotice) for row in (*session.new, *session.dirty, *session.deleted)
+        isinstance(row, _WATCHED_ROWS) for row in (*session.new, *session.dirty, *session.deleted)
     ):
         session.info[_CHANGED] = True
 
@@ -391,13 +421,16 @@ def _note_flush(session: Session, _context) -> None:
 def _note_statement(state) -> None:
     if state.is_insert or state.is_update or state.is_delete:
         table = getattr(state.statement, "table", None)
-        if getattr(table, "name", None) == ShowingNotice.__tablename__:
+        if getattr(table, "name", None) in _WATCHED:
             state.session.info[_CHANGED] = True
 
 
 def _wake_after_commit(session: Session) -> None:
-    if not session.info.pop(_CHANGED, False):
+    # A savepoint released is not the commit: wait for the transaction's own.
+    if session.in_nested_transaction() or not session.info.pop(_CHANGED, False):
         return
+    global _changed_at
+    _changed_at = datetime.now(UTC)
     try:
         create_logged_task(
             wakeups.wake(JOB_ID, min_delay=AFTER_CHANGE), name="showing notices: wake-up"
@@ -407,17 +440,20 @@ def _wake_after_commit(session: Session) -> None:
 
 
 def _forget_change(session: Session) -> None:
-    session.info.pop(_CHANGED, None)
+    # A savepoint rolled back keeps what the transaction changed before it.
+    if not session.in_nested_transaction():
+        session.info.pop(_CHANGED, None)
 
 
 _listening = False
 
 
 def _wake_on_notice_changes() -> None:
-    """Wake the job whenever a transaction that changed ``showing_notices``
-    commits: a booking, a cancellation, a corrected mobile, a message sent by hand,
-    and any path added later. Inserts and updates through ``session.execute``
-    count as well as changed rows. Registered once, with the job."""
+    """Wake the job whenever a transaction that changed ``showings``,
+    ``showing_attendees`` or ``showing_notices`` commits: a booking, a cancellation,
+    a corrected mobile, a message sent by hand, attendance marked, and any path
+    added later. Inserts and updates through ``session.execute`` count as well as
+    changed rows. Registered once, with the job."""
     global _listening
     if _listening:
         return
@@ -491,7 +527,5 @@ def register_job() -> None:
     """Register the job's wake-up and wake it on every change to the notices.
     Called at startup when background automation is on (``api/index.py``); it
     replaces the every-minute job it had before."""
-    global _last_run_at
-    _last_run_at = datetime.now(UTC)
     _wake_on_notice_changes()
     wakeups.register_queue(QUEUE)
