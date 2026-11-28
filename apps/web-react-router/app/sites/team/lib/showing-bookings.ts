@@ -415,7 +415,7 @@ export function summarizeSend(results: SendResult[]): string {
   return parts.length ? `${parts.join(", ")}.` : "Nothing was sent.";
 }
 
-/** One line for the result of one run of the every-minute job. */
+/** One line for the result of one run of the sending job. */
 export function describeDrain(report: DrainReport): string {
   const parts: string[] = [];
   const add = (count: number, words: string) => {

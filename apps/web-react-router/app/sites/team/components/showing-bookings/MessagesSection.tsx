@@ -191,7 +191,7 @@ export function MessagesSection({
               ) : (
                 <Play className="size-4" aria-hidden="true" />
               )}
-              Run the every-minute job once
+              Run the sending job once
             </Button>
           )}
         </div>

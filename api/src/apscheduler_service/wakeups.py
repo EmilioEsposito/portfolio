@@ -306,23 +306,37 @@ async def wake(
     _ensure_catch_up(scheduler)
 
 
+@dataclass
+class Rearming:
+    """What a run tells ``rearm`` about its next wake-up."""
+
+    gap: timedelta | None = None
+
+    def no_sooner_than(self, gap: timedelta) -> None:
+        """Make the next wake-up no sooner than ``gap`` from the end of the run: a
+        run that caught a failure itself, say, and wants to retry as an error does."""
+        self.gap = max(self.gap or gap, gap)
+
+
 @asynccontextmanager
-async def rearm(job_id: str) -> AsyncGenerator[None]:
+async def rearm(job_id: str) -> AsyncGenerator[Rearming]:
     """Wrap a queue's run: when it ends, set the next wake-up from the table.
 
     Not sooner than ``RERUN_GAP`` from now, or ``AFTER_ERROR`` when the run
-    raised (the exception still propagates).
+    raised (the exception still propagates), or the gap the run asked for.
     """
     failed = False
+    rearming = Rearming()
     _RUNNING.add(job_id)
     try:
-        yield
+        yield rearming
     except BaseException:
         failed = True
         raise
     finally:
         _RUNNING.discard(job_id)
-        await wake(job_id, min_delay=AFTER_ERROR if failed else RERUN_GAP)
+        gap = AFTER_ERROR if failed else RERUN_GAP
+        await wake(job_id, min_delay=max(gap, rearming.gap or gap))
 
 
 def run_soon(job_id: str) -> bool:

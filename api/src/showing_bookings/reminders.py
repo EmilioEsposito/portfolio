@@ -105,6 +105,12 @@ def forget_lookups() -> None:
     _looked_up.clear()
 
 
+def looked_up() -> dict[tuple[str, date], datetime]:
+    """The units looked up with no one to text, by (unit, day): when. A copy, read
+    by ``due_times`` to wake the job when each may be looked up again."""
+    return dict(_looked_up)
+
+
 def local_day(moment: datetime, timezone: str) -> date:
     return moment.astimezone(ZoneInfo(timezone)).date()
 

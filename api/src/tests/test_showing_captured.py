@@ -581,7 +581,7 @@ async def test_sending_them_all_sends_the_text_and_then_what_waits_for_it(world,
     # While they wait, they are not on the list any more.
     assert await listed(world) == []
 
-    # The every-minute job: the report arrives, and they go, still in capture mode.
+    # The job's next run: the report arrives, and they go, still in capture mode.
     world.texts.report(ALEX_MOBILE, "delivered")
     report = await job(world, NOW + timedelta(minutes=1))
 

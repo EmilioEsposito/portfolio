@@ -369,7 +369,8 @@ async def test_the_wake_up_is_set_once_the_booking_commits(world, monkeypatch):
     await live()
     await book(world)
     await asyncio.sleep(0)  # the task the commit started
-    wake.assert_awaited_with(lead_contacts.JOB_ID)
+    # The showing job is woken by the booking too, when its listeners are on.
+    wake.assert_any_await(lead_contacts.JOB_ID)
 
 
 @pytest.mark.asyncio

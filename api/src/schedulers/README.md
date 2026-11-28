@@ -29,7 +29,7 @@ its full description when opened. They are written beside each registration
 | `zillow-email-queue` | Zillow lead emails: process the queue | Wake-up: when a lead email's wait ends, or a retry is due | `zillow_leads/queue.py` (`JOB_INFO`, `QUEUE`) |
 | `wake-up-catch-up` | Wake-ups: catch up on waiting work | 2 minutes after startup, then every 15 minutes | `apscheduler_service/wakeups.py` (`CATCH_UP_JOB_INFO`) |
 | `escalation-outbox` | Emergency escalations: retry checks and calls | Wake-up: when a check or call is due for another try | `open_phone/escalation_delivery.py` (`RECOVERY_JOB_INFO`, `QUEUE`) |
-| `showing-notices` | Showings: send due texts, invites and alerts | Every minute | `showing_bookings/holds.py` (`JOB_INFO`) |
+| `showing-notices` | Showings: send due texts, invites and alerts | Wake-up: at the next moment a showing text is due (`showing_bookings/due_times.py`) | `showing_bookings/holds.py` (`JOB_INFO`, `QUEUE`) |
 | `quo-lead-contacts` | Showings: Quo Lead contacts | Wake-up: when a contact job is due (10 minutes after a booking) | `showing_bookings/lead_contacts.py` (`JOB_INFO`, `QUEUE`) |
 | `hello_world_apscheduler_job` | Test job: hello world (local only) | Once, 30 seconds after startup | `apscheduler_service/service.py` (`HELLO_WORLD_JOB_INFO`) |
 
