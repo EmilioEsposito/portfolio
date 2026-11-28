@@ -3,10 +3,10 @@
 Two sources, each queued as a job in ``lead_contact_jobs``:
 
 - a booking with a mobile: booked on the page, by the team, or a lead adding
-  their details, and a corrected mobile too. ``queue_bookings`` finds every
-  attendee of a showing from 7 days ago on whose mobile has no job yet, so the
-  bookings made before this existed are queued on its first run. The contact
-  is for the person whose number it is, whoever booked.
+  their details, and a corrected mobile too. ``queue_attendee`` queues it in
+  the booking's own transaction, under a savepoint so a failure here never
+  undoes the booking (``bookings.py``, ``lead_details.py``). The contact is
+  for the person whose number it is, whoever booked.
 - a Zillow lead whose thread gave a phone number: the lead agent's outcome
   (``queue_zillow_lead``, called from ``zillow_leads/handle.py``), with the
   name and unit the thread gave. No email: a lead's address in the thread is
@@ -32,14 +32,16 @@ How a job is worked (``sync``), the number looked up in Quo first:
 
 A booking job waits ``SETTLE`` after it is queued, and is skipped when the
 booking's confirmation text found the number wrong
-(``delivery_checks.WRONG_NUMBER``) or its mobile has changed since (the new one
-has its own job). Quo out of reach, rate limited or failing is tried again
+(``delivery_checks.WRONG_NUMBER``), Quo refused the number and the booking was
+withdrawn, or its mobile has changed since (the new one has its own job). Quo out of reach, rate limited or failing is tried again
 later, up to ``MAX_ATTEMPTS``; any other refusal fails at once. A job never
 touches the booking, and a failure is logged, never raised. A job's phone, name
 and email are emptied once it is done or has failed.
 
-``scheduled_run`` is the job every minute, registered at startup only when
-background automation is on. Outside production the writes go to an in-memory
+``scheduled_run`` is the queue's wake-up job (``apscheduler_service/wakeups.py``),
+registered at startup only when background automation is on: it runs when a
+job is due (``next_due_at``), set after each enqueue commits and at the end of
+each run, and is idle otherwise. Outside production the writes go to an in-memory
 stand-in (``contact_store``), so nothing reaches the real Quo; tests install
 their own.
 """
@@ -50,9 +52,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 import logfire
-from sqlalchemy import String, cast, exists, func, literal, select, update
+from sqlalchemy import String, cast, event, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.apscheduler_service import wakeups
+from api.src.apscheduler_service.tracing import scheduled_job
 from api.src.database.database import AsyncSessionFactory
 from api.src.schedulers.job_info import JobInfo
 from api.src.showing_bookings import residents
@@ -61,6 +66,7 @@ from api.src.showing_bookings.models import LeadContactJob, Showing, ShowingAtte
 from api.src.showing_bookings.quo_lead_contacts import ContactsUnavailable, QuoLeadContacts
 from api.src.showing_bookings.schema import normalize_email, normalize_us_mobile
 from api.src.showing_bookings.settings import current_environment
+from api.src.utils.background_tasks import create_logged_task
 
 JOB_ID = "quo-lead-contacts"
 MAX_ATTEMPTS = 5
@@ -70,8 +76,8 @@ RUN_LIMIT = 20
 SETTLE = timedelta(minutes=10)
 # While a run works a job, no other run takes it.
 LEASE = timedelta(minutes=10)
-# Bookings for showings from this long ago on are queued.
-LOOKBACK = timedelta(days=7)
+# A booking withdrawn because Quo refused its number (``bookings.withdraw``).
+NUMBER_REFUSED = "number_refused"
 
 ROLE = "Lead"
 ZILLOW_TAG = "Zillow Lead"
@@ -349,9 +355,15 @@ def digest(phone: str) -> str:
     return hashlib.md5(phone.encode()).hexdigest()[:16]
 
 
-async def queue_bookings(*, now: datetime) -> int:
-    """Queue every attendee of a showing from ``LOOKBACK`` ago on whose mobile has no
-    job yet. Returns how many were queued."""
+async def queue_attendee(session: AsyncSession, attendee_id: int, *, now: datetime) -> None:
+    """Queue the contact for an attendee's mobile, in the caller's transaction.
+
+    Call it once the attendee's row, with its mobile, is flushed: on a booking,
+    and on a corrected mobile (a new number is a new job; the old one's job is
+    skipped when worked). Under a savepoint: a failure is logged and undoes
+    only this, never the booking. Once the caller's transaction commits, the
+    queue's wake-up is set for the job.
+    """
     key = (
         literal("attendee:")
         + cast(ShowingAttendee.id, String)
@@ -372,11 +384,7 @@ async def queue_bookings(*, now: datetime) -> int:
             literal(now),
         )
         .join(Showing, Showing.id == ShowingAttendee.showing_id)
-        .where(
-            ShowingAttendee.mobile.is_not(None),
-            Showing.starts_at >= now - LOOKBACK,
-            ~exists().where(LeadContactJob.key == key),
-        )
+        .where(ShowingAttendee.id == attendee_id, ShowingAttendee.mobile.is_not(None))
     )
     statement = (
         insert(LeadContactJob)
@@ -396,13 +404,24 @@ async def queue_bookings(*, now: datetime) -> int:
             rows,
         )
         .on_conflict_do_nothing(index_elements=["key"])
-        .returning(LeadContactJob.id)
     )
-    async with AsyncSessionFactory() as session, session.begin():
-        queued = len((await session.execute(statement)).all())
-    if queued:
-        logfire.info("lead contacts: bookings queued", count=queued)
-    return queued
+    try:
+        async with session.begin_nested():
+            await session.execute(statement)
+    except Exception:
+        logfire.exception("lead contacts: booking not queued", attendee_id=attendee_id)
+        return
+    _wake_after_commit(session)
+
+
+def _wake_after_commit(session: AsyncSession) -> None:
+    """Set the queue's wake-up once ``session``'s transaction commits, without
+    holding up the request that made it."""
+
+    def committed(_sync_session) -> None:
+        create_logged_task(wakeups.wake(JOB_ID), name="lead contacts: wake-up")
+
+    event.listen(session.sync_session, "after_commit", committed, once=True)
 
 
 async def queue_zillow_lead(
@@ -429,6 +448,8 @@ async def queue_zillow_lead(
             )
     except Exception:
         logfire.exception("lead contacts: Zillow lead not queued", thread_id=thread_id)
+        return
+    await wakeups.wake(JOB_ID)
 
 
 @dataclass
@@ -491,6 +512,7 @@ async def _claim(job_id: int, now: datetime) -> Claimed | None:
                 attendee is None
                 or attendee.mobile != job.phone
                 or attendee.attention_reason in WRONG_NUMBER
+                or attendee.cancel_reason == NUMBER_REFUSED
             )
         job.attempts += 1
         job.next_attempt_at = now + LEASE
@@ -555,11 +577,24 @@ async def _work(job_id: int, *, now: datetime, store: LeadContactStore) -> str |
     return values.get("result") or "retrying"
 
 
+async def next_due_at() -> datetime | None:
+    """When the queue's wake-up should run: its earliest pending job. A job being
+    worked has ``next_attempt_at`` moved a lease ahead, so a run that dies is
+    taken up again then. None when nothing waits."""
+    async with AsyncSessionFactory() as session:
+        return await session.scalar(
+            select(func.min(LeadContactJob.next_attempt_at)).where(
+                LeadContactJob.status == "pending"
+            )
+        )
+
+
+@scheduled_job
 async def scheduled_run() -> None:
-    """The job every minute: queue new bookings, then work what is due."""
-    now = datetime.now(UTC)
-    await queue_bookings(now=now)
-    await run_due(now=now)
+    """The wake-up's run: work what is due, then set the next wake-up. Its import
+    path is stored with the job; do not move or rename it."""
+    async with wakeups.rearm(JOB_ID):
+        await run_due(now=datetime.now(UTC))
 
 
 # Shown on the team's Scheduler page (api/src/schedulers/job_info.py).
@@ -568,30 +603,31 @@ JOB_INFO = JobInfo(
     summary="Makes or fills in a Quo Lead contact for each person booked with a mobile "
     "and each Zillow lead who gave a phone number.",
     description=(
-        "Queues everyone booked for a showing with a mobile, and works each queued "
-        "person: it looks the number up in Quo, leaves alone any contact that is not a "
-        "Lead (a tenant, vendor, partner or staff), fills in only what an existing Lead "
-        "lacks (an email, a last name, the tags), and otherwise makes a Lead contact as "
-        "the team's quo-contact skill writes them. Quo out of reach is tried again later, "
-        "up to five times. It never sends a text and never changes a booking."
+        "A booking with a mobile, a corrected mobile, and a Zillow lead who gave a number "
+        "each queue a job as they are saved. A booking's job waits 10 minutes, so a "
+        "confirmation text that finds the number wrong stops it first."
         "\n\n"
-        "Paused or removed, no Lead contacts are made; the queued people wait."
+        "Each run works the jobs that are due: it looks the number up in Quo, leaves alone "
+        "any contact that is not a Lead (a tenant, vendor, partner or staff), fills in only "
+        "what an existing Lead lacks (an email, a last name, the tags), and otherwise makes "
+        "a Lead contact as the team's quo-contact skill writes them. Quo out of reach is "
+        "tried again later, up to five times. It never sends a text and never changes a "
+        "booking."
+        "\n\n"
+        "It is not on a timer: it runs when a job is due, and is idle otherwise. Removed, "
+        "the catch-up job sets it again; the queued people wait until then."
     ),
+)
+
+QUEUE = wakeups.WakeQueue(
+    job_id=JOB_ID,
+    info=JOB_INFO,
+    run=scheduled_run,
+    next_due_at=next_due_at,
 )
 
 
 def register_job() -> None:
-    """Schedule ``scheduled_run`` every minute. Called at startup when background
-    automation is on (``api/index.py``)."""
-    from api.src.apscheduler_service.service import get_scheduler, upsert_job
-
-    upsert_job(
-        get_scheduler(),
-        info=JOB_INFO,
-        id=JOB_ID,
-        func=scheduled_run,
-        trigger="interval",
-        seconds=60,
-        max_instances=1,
-        coalesce=True,
-    )
+    """Register the queue's wake-up. Called at startup when background automation
+    is on (``api/index.py``); it replaces the every-minute job it had before."""
+    wakeups.register_queue(QUEUE)

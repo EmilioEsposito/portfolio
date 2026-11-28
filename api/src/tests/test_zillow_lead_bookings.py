@@ -31,7 +31,7 @@ from api.src.agent_conversations.models import (
 )
 from api.src.database.database import AsyncSessionFactory
 from api.src.showing_bookings import lead_bookings, open_times
-from api.src.showing_bookings.models import ShowingAttendee, ShowingNotice
+from api.src.showing_bookings.models import LeadContactJob, ShowingAttendee, ShowingNotice
 from api.src.tests.showing_helpers import clear_showing_data, store_settings
 from api.src.tests.showing_public import (
     ALEX_EMAIL,
@@ -775,6 +775,31 @@ async def test_completing_the_details_sends_the_confirmation_and_the_invite(lead
     kinds = by_kind(notices)
     assert [n.status for n in kinds["prospect_invite"]] == ["captured"]
     assert kinds["prospect_invite"][0].payload["attendees"] == [ALEX_EMAIL]
+
+
+@pytest.mark.asyncio
+async def test_completing_the_details_queues_the_quo_lead_contact_for_the_mobile(lead):
+    """The lead's mobile arrives with their details: its contact job is queued in
+    the same transaction, as a booking's is."""
+    token = await provisional(lead)
+
+    async with lead.world.client() as client:
+        answer = await client.post(
+            f"{PUBLIC}/units/{UNIT}/lead-booking/details", json=details(token)
+        )
+
+    assert answer.status_code == 201, answer.text
+    _, (jordan,), _ = await rows()
+    async with AsyncSessionFactory() as session:
+        jobs = (
+            await session.scalars(
+                select(LeadContactJob).where(LeadContactJob.attendee_id == jordan.id)
+            )
+        ).all()
+    # The number the lead gave in the thread, queued when they were booked by
+    # email, and the mobile they confirmed now.
+    thread_number, confirmed = (job.phone for job in sorted(jobs, key=lambda job: job.id))
+    assert confirmed == ALEX_MOBILE and thread_number != ALEX_MOBILE
 
 
 @pytest.mark.asyncio

@@ -39,6 +39,7 @@ conversation_id = lead_conversation_id
 
 PHONE = "+14125550131"
 THREAD = "thread-lead-contacts-1"
+PUBLIC = "/api/showing-bookings/public"
 
 
 def claimed(**fields) -> Claimed:
@@ -210,8 +211,7 @@ async def test_a_booking_with_a_mobile_becomes_a_lead_contact_once(world):
     await book(world)
     store = StandInLeadContacts()
 
-    assert await lead_contacts.queue_bookings(now=world.now) == 1
-    assert await lead_contacts.queue_bookings(now=world.now) == 0
+    # The booking queued it, in its own transaction.
     (job,) = await jobs()
     assert (job.phone, job.unit, job.status) == (ALEX_MOBILE, UNIT, "pending")
     assert job.key == f"attendee:{job.attendee_id}:{lead_contacts.digest(ALEX_MOBILE)}"
@@ -228,7 +228,10 @@ async def test_a_booking_with_a_mobile_becomes_a_lead_contact_once(world):
     assert (job.status, job.result, job.contact_id) == ("done", "created", made["id"])
     # The person's details are not kept once the job is done.
     assert (job.phone, job.name, job.email) == (None, None, None)
-    assert await lead_contacts.queue_bookings(now=world.now) == 0
+    # Queuing the same attendee and number again adds nothing.
+    async with AsyncSessionFactory() as session, session.begin():
+        await lead_contacts.queue_attendee(session, job.attendee_id, now=world.now)
+    assert len(await jobs()) == 1
 
 
 @pytest.mark.asyncio
@@ -236,7 +239,6 @@ async def test_a_number_found_wrong_or_changed_is_skipped_and_the_new_one_queued
     await live()
     await book(world)
     await book(world, booking(name="Robin Lee", mobile=ROBIN_MOBILE, email="robin@example.com"))
-    await lead_contacts.queue_bookings(now=world.now)
     async with AsyncSessionFactory() as session:
         alex, robin = await session.scalars(select(ShowingAttendee).order_by(ShowingAttendee.id))
         await session.execute(
@@ -255,7 +257,9 @@ async def test_a_number_found_wrong_or_changed_is_skipped_and_the_new_one_queued
     report = await lead_contacts.run_due(now=world.now + lead_contacts.SETTLE, store=store)
 
     assert (report.skipped, store.created) == (2, [])
-    assert await lead_contacts.queue_bookings(now=world.now) == 1  # Robin's new number
+    async with AsyncSessionFactory() as session, session.begin():
+        await lead_contacts.queue_attendee(session, robin.id, now=world.now)  # Robin's new number
+    assert len(await jobs()) == 3
     report = await lead_contacts.run_due(now=world.now + 2 * lead_contacts.SETTLE, store=store)
     assert report.created == 1
 
@@ -266,7 +270,6 @@ async def test_quo_out_of_reach_is_tried_again_and_a_refusal_fails_without_touch
 ):
     await live()
     await book(world)
-    await lead_contacts.queue_bookings(now=world.now)
     store = StandInLeadContacts()
     store.unavailable = "out of reach"
     due = world.now + lead_contacts.SETTLE
@@ -292,7 +295,6 @@ async def test_quo_out_of_reach_is_tried_again_and_a_refusal_fails_without_touch
 async def test_retries_stop_after_the_last_attempt(world):
     await live()
     await book(world)
-    await lead_contacts.queue_bookings(now=world.now)
     store = StandInLeadContacts()
     store.unavailable = "out of reach"
     now = world.now + lead_contacts.SETTLE
@@ -305,11 +307,91 @@ async def test_retries_stop_after_the_last_attempt(world):
 
 
 @pytest.mark.asyncio
-async def test_a_showing_long_past_is_not_queued(world):
+async def test_a_corrected_mobile_queues_the_new_number(world):
+    """The person fixes their number from the link in their text: the new number
+    gets its own job in that same transaction; the old one is skipped."""
+    await live()
+    token = (await book(world))["cancel_token"]
+    async with world.client() as client:
+        fixed = await client.post(
+            f"{PUBLIC}/bookings/mobile", json={"cancel_token": token, "mobile": ROBIN_MOBILE}
+        )
+    assert fixed.status_code == 200, fixed.text
+    old, new = await jobs()
+    assert (old.phone, new.phone) == (ALEX_MOBILE, ROBIN_MOBILE)
+    store = StandInLeadContacts()
+    report = await lead_contacts.run_due(now=world.now + lead_contacts.SETTLE, store=store)
+    assert (report.skipped, report.created) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_booking_withdrawn_because_quo_refused_the_number_is_skipped(world):
     await live()
     await book(world)
-    later = world.now + timedelta(days=2) + lead_contacts.LOOKBACK
-    assert await lead_contacts.queue_bookings(now=later) == 0
+    async with AsyncSessionFactory() as session, session.begin():
+        await session.execute(
+            update(ShowingAttendee).values(
+                status="cancelled", cancel_reason=lead_contacts.NUMBER_REFUSED
+            )
+        )
+    store = StandInLeadContacts()
+    report = await lead_contacts.run_due(now=world.now + lead_contacts.SETTLE, store=store)
+    assert (report.skipped, store.created) == (1, [])
+
+
+@pytest.mark.asyncio
+async def test_a_failure_to_queue_never_undoes_the_booking(world, monkeypatch):
+    """Queued under a savepoint: the booking is saved, the contact job is not."""
+    from sqlalchemy import text
+
+    class Broken:
+        def from_select(self, *args, **kwargs):
+            return self
+
+        def on_conflict_do_nothing(self, *args, **kwargs):
+            return text("SELECT 1 / 0")
+
+    monkeypatch.setattr(lead_contacts, "insert", lambda *args: Broken())
+    await live()
+    await book(world)
+    async with AsyncSessionFactory() as session:
+        assert len((await session.scalars(select(ShowingAttendee))).all()) == 1
+    assert await jobs() == []
+
+
+@pytest.mark.asyncio
+async def test_the_wake_up_is_set_once_the_booking_commits(world, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    wake = AsyncMock()
+    monkeypatch.setattr(lead_contacts.wakeups, "wake", wake)
+    await live()
+    await book(world)
+    await asyncio.sleep(0)  # the task the commit started
+    wake.assert_awaited_with(lead_contacts.JOB_ID)
+
+
+@pytest.mark.asyncio
+async def test_the_queue_is_due_at_its_earliest_pending_job(world):
+    assert await lead_contacts.next_due_at() is None
+    await live()
+    await book(world)
+    assert await lead_contacts.next_due_at() == world.now + lead_contacts.SETTLE
+    await lead_contacts.run_due(now=world.now + lead_contacts.SETTLE, store=StandInLeadContacts())
+    assert await lead_contacts.next_due_at() is None
+
+
+@pytest.mark.asyncio
+async def test_each_run_sets_the_next_wake_up(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    wake = AsyncMock()
+    monkeypatch.setattr(lead_contacts.wakeups, "wake", wake)
+    monkeypatch.setattr(lead_contacts, "run_due", AsyncMock())
+    await lead_contacts.scheduled_run()
+    wake.assert_awaited_once()
+    assert wake.await_args.args == (lead_contacts.JOB_ID,)
 
 
 @pytest.mark.asyncio
@@ -524,7 +606,6 @@ async def test_a_second_job_for_a_number_uses_the_contact_the_first_made(world):
         )
     store = LaggingQuo()
 
-    await lead_contacts.queue_bookings(now=world.now)
     report = await lead_contacts.run_due(now=world.now + lead_contacts.SETTLE, store=store)
 
     assert (report.created, len(store.contacts)) == (1, 1)
