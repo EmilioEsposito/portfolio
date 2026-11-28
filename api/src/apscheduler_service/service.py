@@ -143,6 +143,29 @@ def get_scheduler() -> AsyncIOScheduler:
         return _scheduler
 
 
+# Jobs no longer registered whose rows may still be in the production job store.
+# Each is deleted by id once the scheduler has started, without loading it: its
+# function is gone, and APScheduler would log an error on loading it before
+# deleting it itself.
+RETIRED_JOB_IDS = (
+    # Removing prospects' details 12 months after their showing: dropped, since
+    # the same details stay in Gmail and Quo, and no policy promises it.
+    "showing-details-removal",
+)
+
+
+def remove_retired_jobs(scheduler: AsyncIOScheduler) -> None:
+    """Delete the rows of retired jobs. Called after the scheduler starts."""
+    if not scheduler.running:
+        return
+    for job_id in RETIRED_JOB_IDS:
+        try:
+            scheduler.remove_job(job_id)
+        except JobLookupError:
+            continue
+        logfire.info("Removed retired scheduled job {job_id}", job_id=job_id)
+
+
 # Kept under its old name for callers and tests; see ``tracing.py``.
 _new_trace = scheduled_job
 

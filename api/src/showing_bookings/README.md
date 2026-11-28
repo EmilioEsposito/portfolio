@@ -13,7 +13,7 @@ calendar connections, the showing agents, the open times, the public
 booking API, cancelling, the residents' texts, the team's actions, the
 reminders (including the reminder by email in a Zillow lead's thread), the
 host's texts, the team's alerts, the host's morning text, the apply text,
-joins until 2 hours before, and removing prospects' details after 12 months.
+and joins until 2 hours before.
 Nothing is sent unless a person switches it on or sends it: the setting starts
 in capture mode, outside production only the test list can ever be reached, and
 the public booking API is off in production until the team opens it.
@@ -1341,8 +1341,7 @@ hour at 1:30 PM"
 - Any hour of the day; never once less than 45 minutes are left (`HOUR_LAST`),
   after the start, or after a cancellation, which stops it with the booking's
   other notices. Checked again when delivered, to the mobile on the booking then.
-- One per person, never repeated. Behind the guard and capture mode, and its
-  details are removed after 12 months like every notice's.
+- One per person, never repeated. Behind the guard and capture mode.
 - Wording: `wording.hour_reminder_text` (the first name as given, the address
   up to the first comma, the time in the "1:30 PM" style), version
   `HOUR_REMINDER_VERSION`.
@@ -1406,36 +1405,6 @@ external id.
   (`quo_lead_contacts.py`), which sends no text.
 - No contact note: Quo's v1 API, which the rest of the code uses, has no
   note endpoint.
-
-### Removing prospects' details after 12 months
-
-`retention.py`. The design keeps a prospect's details for 12 months after the
-showing unless they apply. Applications live in another system, which keeps an
-applicant's details itself, so here everyone's are removed.
-
-For each showing that started 12 months ago or more and still holds details:
-
-| Row | Changed | Kept |
-| --- | --- | --- |
-| `showing_attendees` | `name` becomes "Removed"; `mobile`, `email`, `user_agent`, `signature_agent`, `client_ip_hash`, `lead_token` and `texts_consent_page` emptied; `requirement_confirmations` emptied; `cancel_token` replaced by a new random value (`removed-<uuid>`) that was never sent, so the old link answers 404 `unknown_booking` | the row and its id, status, attendance, source, `texts_accepted`, consent time and version, cancel reason, `attention_reason`, Zillow thread and conversation ids, calendar event id and times |
-| `showing_notices` of the showing, to anyone (prospects, residents, the host, a lead's reminder by email) | `recipient` becomes `removed` (for the email reminder, the Zillow relay address); `payload` becomes `{"body" or "summary": "Removed 12 months after the showing.", "removed": true}` (for the email reminder, its subject, conversation id and message id go too); `last_error`, when set, becomes that same marker, since a provider's message can quote a number or an address | the row and its kind, channel, status, mode, guard reason, attempts, provider id and status (codes and opaque ids), who sent it by hand (a Sernia email, the team's own) and times |
-| `showings` | nothing | everything |
-
-- 12 months is `interval '12 months'` before the database's own clock
-  (`now()`). A test may pass an earlier `now`, never a later one: the cut-off
-  is 12 months before whichever is earlier.
-- In batches of 100 showings, one transaction each, up to 50 batches a run;
-  the next run carries on. A showing is taken while any attendee or notice of
-  it still holds one of the fields above, so a row cleared before a field was
-  covered is taken again; a cleared showing is not, so running it twice
-  changes nothing.
-- The free-form fields on these rows: a notice's `last_error` (the one that
-  can quote a provider's message), the attendee fields above, and payloads.
-  Everything else is a code (`cancel_reason`, `attention_reason`,
-  `resident_attention`, `guard_reason`, `alert_reason`, `provider_status`), an
-  opaque id, or the unit's own address.
-- No route calls it. The APScheduler job `showing-details-removal` runs it
-  daily at 3:30 AM Eastern, registered only when background automation is on.
 
 ### Alerts to the team
 
@@ -1770,11 +1739,7 @@ hosting none, an agent without a mobile, a showing cancelled before and after
 it is queued, never twice) and the apply text (at two hours, held to the
 daytime, a no-show marked before and after it is queued, a cancelled person or
 showing, no consent, no mobile, a wrong number, a showing long past, never
-twice), and the Messages list's labels. `test_showing_retention.py` covers
-removing details (not at 12 months less a day, every field at 12 months,
-counts and history kept, a showing 11 months old untouched, twice, the cancel
-link answering not found, a later clock unable to remove a younger showing,
-the daily job on the database's clock). `test_showing_late_joins.py` covers
+twice), and the Messages list's labels. `test_showing_late_joins.py` covers
 joins until 2 hours before (offered 3 hours ahead and not 1, booking,
 the team, a new time still refused, the re-check, a full showing, the lead
 agent's times unchanged).
