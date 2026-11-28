@@ -114,7 +114,11 @@ test("book a showing through to the confirmation screen", async ({ page }) => {
     ["host_event", "held"],
     ["prospect_invite", "held"],
     ["resident_new_showing", "held"],
+    // Every booking texts the host at once in the daytime; it waits for nothing.
+    ["host_late_join", "captured"],
   ]);
+  expect(rows.notices[4].body).toContain("booked your showing of");
+  expect(rows.notices[4].body).toContain("Your upcoming showings:");
   const text = rows.notices[0];
   expect(text.recipient).toBe("+14125550117");
   expect(text.body).toContain(`Sernia Capital: your in-person showing is booked for ${picked}`);
@@ -237,15 +241,18 @@ test("cancel from the confirmation screen's link", async ({ page }) => {
     ["Sam Rivera", "cancelled", "prospect"],
   ]);
   // The event, invite and resident text were still held, so they are stopped, and the
-  // resident, never told, gets no cancellation text.
+  // resident, never told, gets no cancellation text. The host's text about the booking
+  // went (captured here), so the host is told of the cancellation too.
   expect(rows.notices.map((n) => [n.kind, n.status])).toEqual([
     ["prospect_confirmation", "captured"],
     ["host_event", "cancelled"],
     ["prospect_invite", "cancelled"],
     ["resident_new_showing", "cancelled"],
+    ["host_late_join", "captured"],
     ["prospect_cancelled", "captured"],
+    ["host_late_cancel", "captured"],
   ]);
-  const text = rows.notices[4];
+  const text = rows.notices[5];
   expect(text.recipient).toBe("+14125550121");
   expect(text.body).toBe(
     `Sernia Capital: your showing on ${picked} at 900 Example Ave (unit 900-01) is cancelled. ` +
