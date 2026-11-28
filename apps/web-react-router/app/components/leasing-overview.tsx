@@ -10,8 +10,8 @@ const told: { when: string; lead: string; host: string; residents: string }[] = 
   {
     when: "A showing is booked",
     lead: "At once, any hour: a confirmation text with a link to cancel, then a calendar invite. Booked by email: the confirming email only, until they add their details.",
-    host: "An event on their calendar, listing who is coming, and a text saying who booked, then their upcoming showings.",
-    residents: "A text listing every upcoming showing they have been told of, the new one marked. Nothing more when another lead joins.",
+    host: "An event on their calendar, listing who is coming. A text saying who booked, then their upcoming showings: at once from 8 AM to 9 PM, otherwise at 8 AM.",
+    residents: "A text listing every upcoming showing they have been told of, the new one marked: at once from 8 AM to 9 PM, otherwise at 8 AM. Nothing more when another lead joins.",
   },
   {
     when: "8 AM on the day",
@@ -45,6 +45,13 @@ const told: { when: string; lead: string; host: string; residents: string }[] = 
   },
 ];
 
+// The table's columns, with the line that texts each person.
+const columns = [
+  { label: "The lead", line: "Texted from the team line", width: "w-[33%]" },
+  { label: "The showing agent", line: "Texted from the AI line", width: "w-[24%]" },
+  { label: "Current residents", line: "Texted from the team line", width: "w-[24%]" },
+];
+
 // What the system does not do, by who does it.
 const left: { who: string; items: string[] }[] = [
   {
@@ -74,16 +81,19 @@ export function LeasingOverview() {
       <section aria-labelledby="told-title" className="mt-9">
         <h2 id="told-title" className="font-semibold">Who hears what, and when</h2>
         <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">
-          Every text, invite and calendar event below is sent by the system. Leads and residents are texted from the team line, showing agents from the AI line. Texts to showing agents and residents go at once from 8 AM to 9 PM; later ones wait for 8 AM and go together in one text. Texts go only to a lead who agreed to them.
+          Every text, invite and calendar event below is sent by the system. Texts to showing agents and residents go at once from 8 AM to 9 PM; later ones wait for 8 AM and go together in one text. Texts go only to a lead who agreed to them.
         </p>
         <div className="mt-4 overflow-x-auto rounded-xl border">
           <table className="w-full min-w-[44rem] border-collapse text-left text-sm">
             <thead className="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th scope="col" className="w-[19%] px-4 py-3 font-semibold">When</th>
-                <th scope="col" className="w-[33%] px-4 py-3 font-semibold">The lead</th>
-                <th scope="col" className="w-[24%] px-4 py-3 font-semibold">The showing agent</th>
-                <th scope="col" className="w-[24%] px-4 py-3 font-semibold">Current residents</th>
+                {columns.map((column) => (
+                  <th key={column.label} scope="col" className={`${column.width} px-4 py-3 font-semibold`}>
+                    {column.label}
+                    <span className="mt-0.5 block font-normal normal-case tracking-normal">{column.line}</span>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="align-top leading-6">
