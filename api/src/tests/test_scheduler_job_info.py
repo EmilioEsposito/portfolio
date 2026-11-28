@@ -6,6 +6,7 @@ scheduler that is never started, so a job added there without
 existing job's id or schedule.
 """
 
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 
 import pytest
@@ -39,7 +40,7 @@ NOT_YET_TRACED: set[str] = set()
 
 
 @pytest.fixture
-def scheduler(monkeypatch) -> AsyncIOScheduler:
+def scheduler(monkeypatch) -> Iterator[AsyncIOScheduler]:
     """A scheduler that is never started, in place of the app's, and an empty registry."""
     fresh = AsyncIOScheduler(jobstores={"default": MemoryJobStore()})
     monkeypatch.setattr(fresh, "start", lambda *args, **kwargs: None)
@@ -48,7 +49,11 @@ def scheduler(monkeypatch) -> AsyncIOScheduler:
     monkeypatch.setattr(wakeups, "_QUEUES", {})
     monkeypatch.setattr(wakeups, "_listening_to", None)
     monkeypatch.setattr(wakeups, "_catch_up_registered", False)
-    return fresh
+    yield fresh
+    # The startup registration listens on every session for showing changes.
+    from api.src.showing_bookings import holds
+
+    holds._stop_waking_on_notice_changes()
 
 
 async def _register_as_production(monkeypatch) -> None:
