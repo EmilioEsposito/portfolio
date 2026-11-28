@@ -27,18 +27,16 @@ from api.src.sernia_ai.triggers import scheduled_triggers
 PRODUCTION_JOBS = {
     "clickup_peppino_tasks_scheduled": "cron[hour='8,17', minute='0']",
     "sernia_scheduled_checks": "cron[day_of_week='0,1,2,3,4', hour='8,11,14,17', minute='0']",
-    "showing-notices": "interval[0:01:00]",
     "wake-up-catch-up": "interval[0:15:00]",
 }
 # Queues with a wake-up job (apscheduler_service/wakeups.py): at startup each is
 # a one-time job set for shortly after the scheduler starts.
-WAKE_UP_QUEUES = {"escalation-outbox", "zillow-email-queue"}
+WAKE_UP_QUEUES = {"escalation-outbox", "showing-notices", "zillow-email-queue"}
 # Jobs whose function is not yet decorated with @scheduled_job, so their runs
 # from the production job store have no span. Each is fixed where its feature
 # is next changed; do not add to this.
 NOT_YET_TRACED = {
     "quo-lead-contacts",
-    "showing-notices",
 }
 
 

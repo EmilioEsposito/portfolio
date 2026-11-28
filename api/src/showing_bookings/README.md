@@ -198,7 +198,7 @@ each row is locked, must still be captured and ready, and becomes `pending` (or
 answered as that. From there the outbox delivers it like any other, with every
 check again as it goes (`_prepare`, and `delivery_checks.by_hand_problem`), so
 two people pressing at once send nothing twice, and a process that stops midway
-leaves rows the job every minute finishes. A request delivers for up to 45
+leaves rows the job finishes. A request delivers for up to 45
 seconds and leaves the rest to the job. It answers what happened to each:
 `sent`, `waiting` (until when), `unknown`, `not_sent` (why), `kept` (outside
 production, not on the test list) or `handled`.
@@ -858,7 +858,7 @@ because phones and mail scanners open links to preview them.
   the invite is still withdrawn. Nor is a lead about a place whose reply never
   went (`delivery_checks.reply_unsettled`), which they never heard of. A
   prospect's or the team's cancellation text is delivered at once; calendar
-  changes go with the job every minute. Off-market cancellations queue
+  changes go with the job's next run. Off-market cancellations queue
   everything for the job.
 - A showing that moved texts the lead no cancellation: the old place is
   cancelled with `moved` (`cancelling.cancel_attendee`), which leaves out that
@@ -927,11 +927,37 @@ The status is read from Quo through `outbox.refresh_text_status`.
 `holds.send_pending(now=)` runs, in order, `release_held`,
 `reminders.queue_due`, `daily_texts.queue_due` (the host's morning text, the text 1 hour before and
 the apply text), `outbox.drain` and `alerts.check`. The APScheduler job
-`showing-notices` runs it every minute, registered only when background
-automation is on; with nothing held, due, recently failed, coming up in the
-next two days or owed an apply text it returns after one query. Outside
-production, where the job is off, "Run the every-minute job once" on the tab runs
-the same steps. Each step runs on its own: one that raises
+`showing-notices` runs it, registered only when background automation is on;
+with nothing held, due, recently failed, coming up in the next two days or owed
+an apply text it returns after one query. Outside production, where the job is
+off, "Run the sending job once" on the tab runs the same steps.
+
+The job is not on a timer: it is the queue's wake-up
+([wake-up jobs](../schedulers/README.md#wake-up-jobs)), set for the next moment
+something is due (`due_times.next_due`):
+
+- a pending notice's `not_before`; a send cut off midway, 10 minutes on; a held
+  notice's 5-minute wait for its confirmation's report; the team's alerts
+  (a failure when it happens, a pending or held notice when it counts as stuck);
+- 8 AM on each day with a scheduled showing (the reminders, the host's morning
+  text); 1 hour before each scheduled showing; 2 hours after each showing that
+  went ahead (the apply text); a unit to look up for residents again, an hour
+  after it was found empty;
+- a minute after the last run while work due by then still waits (a held invite
+  whose confirmation has no report yet, a text waiting for a lead's reply to
+  settle), as the job did every minute;
+- a minute after any committed change to `showing_notices` (a booking, a
+  cancellation, a corrected mobile, a message sent by hand): `holds` listens
+  for it on every session. A request delivers what it can itself first;
+- while a showing is within two days, every 30 minutes from 8 AM to 9 PM, as a
+  safety net.
+
+Only moments after the last run count: a moment that passed owed nothing (a
+reminder for someone booked after 8 AM) does not wake it again. With no showing
+near and nothing waiting, it is idle. `test_showing_due_times.py` replays two
+real-looking days both ways, the job every minute and woken only at these
+moments (without the safety net), and checks that the same texts, invites and
+emails go, with the same words, within a minute of each other. Each step runs on its own: one that raises
 is logged at error level (`logfire.exception`, naming the step) and the rest
 still run, so held notices are always released and due notices always
 delivered.
@@ -1117,7 +1143,7 @@ read again under the booking locks; one that changed meanwhile holds the reply
   never go while the reply is unsettled, and neither does a reminder, an apply
   text or a cancellation text about the place. A process that stopped before
   the send therefore texts the lead nothing until a person decides the card.
-  The run every minute leaves such a text and invite out before its limit, so
+  Each run of the job leaves such a text and invite out before its limit, so
   they never hold up other messages, and stops them once the showing starts.
 - A definite failure cancels the place before anything went, with no text.
 - If Quo refuses the number, or the text is undelivered, the place stands,
@@ -1160,9 +1186,9 @@ address, with a link to the conversation.
 
 `reminders.py`. "On the day" is 8 AM in the showing rules' time zone on the
 showing's day (`reminders.due_at`). `reminders.queue_due(now=)` is a step of
-the job every minute: it queues every reminder due by `now` that is not queued
-yet, so it is safe to run every minute and catches up after a missed morning
-while the showing is still ahead.
+the job, which runs at 8 AM on the day (`due_times`): it queues every reminder
+due by `now` that is not queued yet, so it is safe to run at any time and
+catches up after a missed morning while the showing is still ahead.
 
 | Reminder | Kind | Goes to | Says |
 | --- | --- | --- | --- |
@@ -1308,7 +1334,7 @@ showings in order, each with its time, place and how many people are booked.
   showings today, Wed, Apr 14:" and the list, as before.
   The step looks for it by kind and key, so it is queued once whichever
   showing comes first.
-- Safe every minute and after a missed run: queued from 8 AM up to noon. A
+- Safe to run at any time and after a missed run: queued from 8 AM up to noon. A
   morning missed past noon is not sent, and one queued before noon but
   delivered from noon is cancelled ("the morning had passed").
 - Written again when it is delivered (`delivery_checks`): the agent's
@@ -1466,7 +1492,7 @@ Mounted at `/api/showing-bookings`, every route behind the Sernia sign-in:
   them: see Captured messages, and sending them by hand.
 - `POST /notices/send-pending`: run `holds.send_pending` once (release or
   stop held notices, queue the reminders due, `drain`, alert the team) and
-  answer its counts. 403 in production, where the job does this every minute.
+  answer its counts. 403 in production, where the job does this on its own.
 - `PUT /settings/public-booking`: `{public_booking_enabled: true | false}`,
   changing nothing else.
 - `GET /calendar/connections`: each connection with its last read and whether
@@ -1761,7 +1787,7 @@ several notices, mode switches, alerts, the logs and removing details.
 `test_showing_told.py` covers what follows a message that was only captured, in
 live and capture mode. `test_showing_unit_gate.py` covers which units may be
 booked on every public and lead path, and what stays untouched.
-`test_showing_job_steps.py` makes each step of the every-minute job raise in
+`test_showing_job_steps.py` makes each step of the job raise in
 turn and checks the release and the drain still deliver and the failure is
 logged with the step's name.
 

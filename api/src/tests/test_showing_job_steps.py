@@ -1,4 +1,4 @@
-"""One step of the every-minute job never stops the others.
+"""One step of the showing notices job never stops the others.
 
 A step made to raise is logged at error level with its name, and the rest of
 ``holds.send_pending`` still runs: held notices are released and due notices

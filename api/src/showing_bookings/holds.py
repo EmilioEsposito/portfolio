@@ -21,10 +21,10 @@ confirmation that holds something:
 ``send_pending`` runs ``release_held``, ``reminders.queue_due``,
 ``daily_texts.queue_due`` (the host's morning text, the text 1 hour before and
 the apply text),
-``outbox.drain`` and ``alerts.check``, in that order: the job every minute
-(``scheduled_run``, registered by ``register_job`` only when background
-automation is on), and outside production, where that job is off, the team's
-button on the tab. Each step runs
+``outbox.drain`` and ``alerts.check``, in that order: the job (``scheduled_run``,
+a wake-up run when ``due_times.next_due`` says something is due, registered by
+``register_job`` only when background automation is on), and outside
+production, where that job is off, the team's button on the tab. Each step runs
 on its own: one that raises is logged at error level with the step's name and
 the rest still run, so held notices are always released and due notices always
 delivered. With nothing
@@ -40,10 +40,12 @@ from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
 import logfire
-from sqlalchemy import exists, or_, select, update
+from sqlalchemy import event, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import Session, aliased
 
+from api.src.apscheduler_service import wakeups
+from api.src.apscheduler_service.tracing import scheduled_job
 from api.src.database.database import AsyncSessionFactory
 from api.src.schedulers.job_info import JobInfo
 from api.src.showing_bookings import delivery_checks, outbox, resident_notices
@@ -55,6 +57,7 @@ from api.src.showing_bookings.providers import (
     TextSender,
 )
 from api.src.showing_bookings.schema import DrainReport, HoldReport
+from api.src.utils.background_tasks import create_logged_task
 
 JOB_ID = "showing-notices"
 T = TypeVar("T")
@@ -339,12 +342,102 @@ async def send_pending(
     )
 
 
+# When the last run of the job started, in this process: ``due_times`` counts
+# only the moments after it. Set at registration, since the run 30 seconds
+# after startup takes everything due before it.
+_last_run_at = datetime.now(UTC)
+
+
+@scheduled_job
 async def scheduled_run() -> None:
-    """The job every minute. Returns after one query when no step has anything to do."""
-    now = datetime.now(UTC)
-    if not await anything_to_do(now):
+    """The job's run, when its wake-up comes due: every step, then the next
+    wake-up from the tables (``due_times``). Returns after one query when no step
+    has anything to do. Its import path is stored with the job; do not move or
+    rename it."""
+    global _last_run_at
+    async with wakeups.rearm(JOB_ID):
+        now = datetime.now(UTC)
+        _last_run_at = now
+        if not await anything_to_do(now):
+            return
+        await send_pending(now=now)
+
+
+async def next_due_at() -> datetime | None:
+    """When the job's wake-up should run next (``due_times.next_due``)."""
+    from api.src.showing_bookings import due_times  # it reads this module's constants
+
+    return await due_times.next_due(_last_run_at)
+
+
+# ---------------------------------------------------------------------------
+# A committed change to the notices wakes the job
+# ---------------------------------------------------------------------------
+
+_CHANGED = "showing_notices_changed"
+# A request that changes the notices delivers what it can itself, for up to 45
+# seconds; the job takes the rest. The wake-up a change sets is no sooner than
+# this, as the job every minute used to be.
+AFTER_CHANGE = timedelta(minutes=1)
+
+
+def _note_flush(session: Session, _context) -> None:
+    if any(
+        isinstance(row, ShowingNotice) for row in (*session.new, *session.dirty, *session.deleted)
+    ):
+        session.info[_CHANGED] = True
+
+
+def _note_statement(state) -> None:
+    if state.is_insert or state.is_update or state.is_delete:
+        table = getattr(state.statement, "table", None)
+        if getattr(table, "name", None) == ShowingNotice.__tablename__:
+            state.session.info[_CHANGED] = True
+
+
+def _wake_after_commit(session: Session) -> None:
+    if not session.info.pop(_CHANGED, False):
         return
-    await send_pending(now=now)
+    try:
+        create_logged_task(
+            wakeups.wake(JOB_ID, min_delay=AFTER_CHANGE), name="showing notices: wake-up"
+        )
+    except RuntimeError:
+        pass  # no event loop: a synchronous session, outside the app's requests
+
+
+def _forget_change(session: Session) -> None:
+    session.info.pop(_CHANGED, None)
+
+
+_listening = False
+
+
+def _wake_on_notice_changes() -> None:
+    """Wake the job whenever a transaction that changed ``showing_notices``
+    commits: a booking, a cancellation, a corrected mobile, a message sent by hand,
+    and any path added later. Inserts and updates through ``session.execute``
+    count as well as changed rows. Registered once, with the job."""
+    global _listening
+    if _listening:
+        return
+    event.listen(Session, "after_flush", _note_flush)
+    event.listen(Session, "do_orm_execute", _note_statement)
+    event.listen(Session, "after_commit", _wake_after_commit)
+    event.listen(Session, "after_rollback", _forget_change)
+    _listening = True
+
+
+def _stop_waking_on_notice_changes() -> None:
+    """Undo ``_wake_on_notice_changes``. For tests."""
+    global _listening
+    if not _listening:
+        return
+    event.remove(Session, "after_flush", _note_flush)
+    event.remove(Session, "do_orm_execute", _note_statement)
+    event.remove(Session, "after_commit", _wake_after_commit)
+    event.remove(Session, "after_rollback", _forget_change)
+    _listening = False
 
 
 # Shown on the team's Scheduler page (api/src/schedulers/job_info.py).
@@ -371,29 +464,34 @@ JOB_INFO = JobInfo(
         "\n\n"
         "Who can receive anything follows the send mode on the Booking settings tab: in "
         "capture mode notices are only recorded for the team to see, and outside "
-        "production only the test list can be reached. With nothing held, due, recently "
-        "failed, coming up in the next two days or owed an apply text, a run ends after "
-        "one database query."
+        "production only the test list can be reached."
         "\n\n"
-        "Paused or removed, held invites stay held, reminders, morning texts and apply "
-        "texts are not sent, what a request left unfinished stays unfinished, and the team "
-        "is not alerted about failures."
+        "It is not on a timer. It runs at the next moment something is due: a text's "
+        "own time, 8 AM on a showing's day, 1 hour before a showing, 2 hours after one, "
+        "or a minute after a booking or other change, and again each minute while an "
+        "invite waits for its confirmation's report. While a showing is within two days it "
+        "also runs at least every 15 minutes, as a safety net. With no showing near and "
+        "nothing waiting, it is idle."
+        "\n\n"
+        "Removed, the catch-up job sets it again within 15 minutes; until then held "
+        "invites stay held, reminders, morning texts and apply texts are not sent, and "
+        "the team is not alerted about failures."
     ),
+)
+
+QUEUE = wakeups.WakeQueue(
+    job_id=JOB_ID,
+    info=JOB_INFO,
+    run=scheduled_run,
+    next_due_at=next_due_at,
 )
 
 
 def register_job() -> None:
-    """Schedule ``scheduled_run`` every minute. Called at startup when background
-    automation is on (``api/index.py``)."""
-    from api.src.apscheduler_service.service import get_scheduler, upsert_job
-
-    upsert_job(
-        get_scheduler(),
-        info=JOB_INFO,
-        id=JOB_ID,
-        func=scheduled_run,
-        trigger="interval",
-        seconds=60,
-        max_instances=1,
-        coalesce=True,
-    )
+    """Register the job's wake-up and wake it on every change to the notices.
+    Called at startup when background automation is on (``api/index.py``); it
+    replaces the every-minute job it had before."""
+    global _last_run_at
+    _last_run_at = datetime.now(UTC)
+    _wake_on_notice_changes()
+    wakeups.register_queue(QUEUE)
