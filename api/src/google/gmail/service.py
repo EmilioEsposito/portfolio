@@ -50,11 +50,12 @@ def _build_mime(message_text: str, message_html: str | None):
     """Build the body as multipart/alternative: the text, then an HTML part.
 
     With no HTML given, the HTML part is the same words as very plain HTML
-    (``content.plain_text_as_html``). Gmail re-wraps every text/plain part at
-    about 70 columns on its way out, whatever encoding it was given, which
-    reads as ragged lines on a phone. A client that shows the HTML part wraps
-    to its own width instead. The text part stays as the fallback for readers
-    that take it, per RFC 2046; Zillow's relay is one (see the README).
+    (``content.plain_text_as_html``). Gmail re-wraps a text-only body at about
+    70 columns on its way out, whatever encoding it was given, which reads as
+    ragged lines on a phone. The HTML part arrives as written, so a client that
+    shows it wraps to its own width. Gmail replaces the text part with its own
+    text version of the HTML (see the README), so the HTML is what decides how
+    the message reads.
     """
     part = MIMEMultipart("alternative")
     part.attach(MIMEText(message_text, "plain"))

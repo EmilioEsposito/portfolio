@@ -21,10 +21,19 @@ General-agent tools remain in `sernia_ai/tools/google_tools.py`.
 
 ## Line breaks in sent email
 
-Gmail re-wraps the `text/plain` part of every message it sends, at about 70
-columns through the API and about 76 from its own compose window. The words
-are right but a phone shows them as ragged lines. Base64 and quoted-printable
-do not prevent it: Gmail decodes the part, wraps it, and encodes it again.
+Gmail rewrites the body of every message sent through its API. Three live sends
+on 2026-11-29 from the shared mailbox to an outside Gmail address showed:
+
+| Sent | Arrived |
+| --- | --- |
+| `text/plain` only | the text, re-wrapped at about 70 columns |
+| text + HTML | the HTML as sent (Gmail adds `mailto:` links), and a text part Gmail wrote from the HTML, wrapped at about 76 columns |
+| `text/html` only | the same as text + HTML: Gmail adds the text part |
+
+So no shape delivers unwrapped plain text, and base64 or quoted-printable does
+not prevent it: Gmail decodes the part, wraps it, and encodes it again. On a
+phone the wrapped text reads as ragged lines. The HTML part is the only one
+that arrives as written.
 
 `service._build_mime` therefore always sends `multipart/alternative`. When a
 caller gives no HTML, the HTML part is `content.plain_text_as_html(text)`: the
@@ -32,10 +41,11 @@ same words with one `<br>` per line break and links on web addresses, the shape
 Gmail's compose produces. Mail clients show that part and wrap to their own
 width.
 
-Zillow's relay (`@convo.zillow.com`) is the exception. It keeps the text part
-and ignores the HTML, so a lead reading on Zillow still gets the wrapped lines,
-from a reply typed in Gmail as much as from one sent here. Checked on
-2026-11-29 against the Zillow Rental Manager inbox.
+Zillow's relay (`@convo.zillow.com`) uses both parts. The email it sends the
+lead embeds our HTML part under "Sernia Capital says:" (seen in a February 2025
+test thread, read from the lead's mailbox). Its inbox, in Rental Manager, shows
+the text part, so replies there keep the mid-sentence breaks, from a reply typed
+in Gmail as much as from one sent here.
 
 ## Watch renewal and Railway cron
 

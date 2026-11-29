@@ -541,8 +541,8 @@ async def send_thread_email(
     captures: both callers check first, so this is the backstop.
 
     ``body`` is plain text. The Gmail service adds the same words as a very
-    plain HTML part, so the reply reads unwrapped in our own mailbox. Zillow
-    takes the text part (see the Gmail README).
+    plain HTML part, which is the part Zillow puts in the email it sends the
+    lead (see the Gmail README).
     """
     if captures_lead_email(route["to"]):
         raise NotProduction("A lead's email goes out only from production; nothing was sent.")
