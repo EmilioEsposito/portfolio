@@ -19,6 +19,24 @@ mailbox, watch, or lead-reply behavior changed as part of that removal.
 owns reply headers and Gmail scopes. Both agents use these integration helpers.
 General-agent tools remain in `sernia_ai/tools/google_tools.py`.
 
+## Line breaks in sent email
+
+Gmail re-wraps the `text/plain` part of every message it sends, at about 70
+columns through the API and about 76 from its own compose window. The words
+are right but a phone shows them as ragged lines. Base64 and quoted-printable
+do not prevent it: Gmail decodes the part, wraps it, and encodes it again.
+
+`service._build_mime` therefore always sends `multipart/alternative`. When a
+caller gives no HTML, the HTML part is `content.plain_text_as_html(text)`: the
+same words with one `<br>` per line break and links on web addresses, the shape
+Gmail's compose produces. Mail clients show that part and wrap to their own
+width.
+
+Zillow's relay (`@convo.zillow.com`) is the exception. It keeps the text part
+and ignores the HTML, so a lead reading on Zillow still gets the wrapped lines,
+from a reply typed in Gmail as much as from one sent here. Checked on
+2026-11-29 against the Zillow Rental Manager inbox.
+
 ## Watch renewal and Railway cron
 
 Renew with `users.watch` directly; never call `users.stop` first. Google recommends

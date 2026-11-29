@@ -539,6 +539,10 @@ async def send_thread_email(
     on a lead conversation, never anything typed or written by a lead. Raises
     ``NotProduction``, with nothing sent, for an address ``captures_lead_email``
     captures: both callers check first, so this is the backstop.
+
+    ``body`` is plain text. The Gmail service adds the same words as a very
+    plain HTML part, so the reply reads unwrapped in our own mailbox. Zillow
+    takes the text part (see the Gmail README).
     """
     if captures_lead_email(route["to"]):
         raise NotProduction("A lead's email goes out only from production; nothing was sent.")
@@ -546,7 +550,6 @@ async def send_thread_email(
         to=route["to"],
         subject=route["subject"],
         message_text=body,
-        message_html=None,
         sender=GOOGLE_DELEGATION_EMAIL,
         credentials=get_delegated_credentials(
             user_email=SHARED_EXTERNAL_EMAIL, scopes=GMAIL_SCOPES
