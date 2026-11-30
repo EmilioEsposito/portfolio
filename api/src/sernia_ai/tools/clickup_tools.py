@@ -181,6 +181,7 @@ async def get_tasks(
             view ID (hyphenated slug). Must be a real **ID** — a list or view
             *name* is rejected, so call list_clickup_lists first if you only
             know the name. Defaults to the main Sernia task view if omitted.
+            This is not a task ID — to fetch a single task, use get_task.
     """
     target_id = list_or_view_id or DEFAULT_CLICKUP_VIEW_ID
 
@@ -229,6 +230,84 @@ async def get_tasks(
             f"  Assignees: {_format_assignees(task)}\n"
             f"  URL: {url_link}"
         )
+    return "\n".join(lines)
+
+
+# Keep a single task's description bounded so one verbose task can't flood
+# the model's context.
+_TASK_DESCRIPTION_MAX_CHARS = 2000
+
+
+def _format_custom_field_value(field: dict) -> str | None:
+    """Render a custom field's value, resolving drop-down option IDs to names."""
+    value = field.get("value")
+    if value is None or value == "" or value == []:
+        return None
+    if field.get("type") == "drop_down":
+        options = (field.get("type_config") or {}).get("options") or []
+        for option in options:
+            if value == option.get("orderindex") or value == option.get("id"):
+                return str(option.get("name", value))
+    if isinstance(value, list):
+        return f"{len(value)} item(s)"
+    return str(value)
+
+
+@clickup_toolset.tool
+async def get_task(ctx: RunContext[SerniaDeps], task_id: str) -> str:
+    """Get one ClickUp task by its task ID, with its description and custom fields.
+
+    Use this to re-check a specific task you already know the ID of (e.g. one
+    you just created, or one recorded in a state file). To list the tasks in a
+    list or view, use get_tasks instead.
+
+    Args:
+        task_id: The ClickUp task ID (e.g. '17tm4679y54').
+    """
+    task_id = task_id.strip()
+    if not _looks_like_clickup_id(task_id):
+        return (
+            f"{task_id!r} is not a ClickUp task ID. Task IDs look like "
+            "'17tm4679y54'. Use search_tasks to find a task by name."
+        )
+
+    resp = await _clickup_request("GET", f"/task/{task_id}")
+    if resp.status_code != 200:
+        return f"ClickUp API error (HTTP {resp.status_code}): {resp.text[:200]}"
+
+    task = resp.json()
+    status = (task.get("status") or {}).get("status", "?")
+    priority = task.get("priority")
+    priority_str = priority.get("priority", "none") if priority else "none"
+    due_date = task.get("due_date")
+    due_str = "no due date"
+    if due_date:
+        due_str = datetime.fromtimestamp(int(due_date) / 1000).strftime("%Y-%m-%d")
+    list_info = task.get("list") or {}
+
+    lines = [
+        f"{task.get('name', '(untitled)')} (id: {task.get('id', task_id)})",
+        f"Status: {status} | Priority: {priority_str} | Due: {due_str}",
+        f"Assignees: {_format_assignees(task)}",
+        f"List: {list_info.get('name', '?')} (id: {list_info.get('id', '?')})",
+        f"URL: {task.get('url', '')}",
+    ]
+
+    description = (task.get("text_content") or task.get("description") or "").strip()
+    if description:
+        if len(description) > _TASK_DESCRIPTION_MAX_CHARS:
+            description = description[:_TASK_DESCRIPTION_MAX_CHARS] + " …(truncated)"
+        lines.append(f"Description:\n{description}")
+
+    field_lines = []
+    for field in task.get("custom_fields") or []:
+        rendered = _format_custom_field_value(field)
+        if rendered is not None:
+            field_lines.append(f"- {field.get('name', '?')}: {rendered}")
+    if field_lines:
+        lines.append("Custom fields:")
+        lines.extend(field_lines)
+
     return "\n".join(lines)
 
 
