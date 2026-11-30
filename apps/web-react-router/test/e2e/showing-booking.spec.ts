@@ -40,6 +40,18 @@ function ticks(page: Page) {
   return page.getByRole("group", { name: "To book online, tick each box" }).getByRole("checkbox");
 }
 
+/**
+ * Whether the API texts a host now: from 8 AM to 9 PM in the showing rules'
+ * time zone (api/src/showing_bookings/residents.py next_daytime). Later, the
+ * text waits for 8 AM, and the run's clock is the real one.
+ */
+function hostTextsNow(): boolean {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" }).format(new Date()),
+  );
+  return hour >= 8 && hour < 21;
+}
+
 test("book a showing through to the confirmation screen", async ({ page }) => {
   const tokens = sentTokens(page);
   const response = await page.goto(`${PAGE}?t=lead-token-123`);
@@ -109,16 +121,18 @@ test("book a showing through to the confirmation screen", async ({ page }) => {
     ["pets", PETS],
   ]);
 
+  const daytime = hostTextsNow();
   expect(rows.notices.map((n) => [n.kind, n.status])).toEqual([
     ["prospect_confirmation", "captured"],
     ["host_event", "held"],
     ["prospect_invite", "held"],
     ["resident_new_showing", "held"],
-    // Every booking texts the host at once in the daytime; it waits for nothing.
-    ["host_late_join", "captured"],
+    // Every booking texts the host at once in the daytime, and at 8 AM after 9 PM.
+    ["host_late_join", daytime ? "captured" : "pending"],
   ]);
   expect(rows.notices[4].body).toContain("booked your showing of");
-  expect(rows.notices[4].body).toContain("Your upcoming showings:");
+  // The upcoming showings are added when the text goes.
+  if (daytime) expect(rows.notices[4].body).toContain("Your upcoming showings:");
   const text = rows.notices[0];
   expect(text.recipient).toBe("+14125550117");
   expect(text.body).toContain(`Sernia Capital: your in-person showing is booked for ${picked}`);
@@ -241,16 +255,25 @@ test("cancel from the confirmation screen's link", async ({ page }) => {
     ["Sam Rivera", "cancelled", "prospect"],
   ]);
   // The event, invite and resident text were still held, so they are stopped, and the
-  // resident, never told, gets no cancellation text. The host's text about the booking
-  // went (captured here), so the host is told of the cancellation too.
+  // resident, never told, gets no cancellation text. In the daytime the host's text
+  // about the booking went (captured here), so the host is told of the cancellation
+  // too; after 9 PM it was still waiting, so it is stopped and the host hears nothing.
+  const hostTold = hostTextsNow();
   expect(rows.notices.map((n) => [n.kind, n.status])).toEqual([
     ["prospect_confirmation", "captured"],
     ["host_event", "cancelled"],
     ["prospect_invite", "cancelled"],
     ["resident_new_showing", "cancelled"],
-    ["host_late_join", "captured"],
-    ["prospect_cancelled", "captured"],
-    ["host_late_cancel", "captured"],
+    ...(hostTold
+      ? [
+          ["host_late_join", "captured"],
+          ["prospect_cancelled", "captured"],
+          ["host_late_cancel", "captured"],
+        ]
+      : [
+          ["host_late_join", "cancelled"],
+          ["prospect_cancelled", "captured"],
+        ]),
   ]);
   const text = rows.notices[5];
   expect(text.recipient).toBe("+14125550121");

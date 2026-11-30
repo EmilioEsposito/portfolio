@@ -1,9 +1,21 @@
 import type { ChatRunStatus } from "./sernia-chat-recovery";
 
+/** A tool call waiting for a person, as the API stores it. */
+export interface PendingCall {
+  tool_call_id: string;
+  tool_name: string;
+  args: Record<string, unknown> | null;
+}
+
 export interface ConversationSummary {
   conversation_id: string;
   modality: string;
+  /** What names the conversation when its first message does not: a lead run's "Casey Lee · 324-11". */
+  title?: string | null;
+  /** A lead run's: the lead email it answered. Otherwise the first message, or an SMS thread's last. */
   preview: string;
+  /** The pending list only: the calls waiting for a person. */
+  pending?: PendingCall[];
   has_pending: boolean;
   trigger_source: string | null;
   trigger_contact_name: string | null;

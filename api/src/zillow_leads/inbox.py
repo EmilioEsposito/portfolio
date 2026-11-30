@@ -774,6 +774,54 @@ def thread_row(
     )
 
 
+class RunLabel(BaseModel):
+    """One run as the team's conversation lists name it.
+
+    A run's first message is its case prompt ("Current time: ..."), which names
+    neither the lead nor the email, so the lists show this instead.
+    """
+
+    # Who and which unit, as the lead inbox names them: "Casey Lee · 324-11".
+    title: str
+    # The words of the lead's email the run answered, else its subject.
+    email: str
+
+
+def run_label(metadata: dict[str, Any]) -> RunLabel:
+    """The lead, unit and email of one run, read from its saved metadata alone."""
+    case = _dict(metadata.get("case"))
+    theirs = [
+        message
+        for message in map(_dict, _list(_dict(case.get("thread")).get("messages")))
+        if not message.get("from_sernia")
+    ]
+    subjects = [str(message.get("subject") or "") for message in theirs]
+    subjects += [str(item) for item in _list(metadata.get("subjects"))]
+    subject = next((item for item in subjects if item), "")
+    inquiry = _INQUIRY.match(subject)
+    facts: dict[str, str] = {}
+    for message in theirs:
+        for fact in split_form(str(message.get("body") or ""))[1]:
+            facts.setdefault(fact.label.casefold(), fact.value)
+    lead = _dict(_dict(metadata.get("outcome")).get("lead"))
+    # Zillow's form first: the agent's own note of the name can carry asides.
+    name = (
+        facts.get("name")
+        or (inquiry["name"].strip() if inquiry else "")
+        or str(lead.get("name") or "").strip()
+        or "Zillow lead"
+    )
+    address = inquiry["address"].strip() if inquiry else ""
+    listings = [_dict(item) for item in _list(case.get("listings"))]
+    listing = _listing_for(listings, lead.get("unit"), address)
+    unit = str((listing or {}).get("unit") or "") or address.split(",")[0].strip()
+    words = split_form(str(theirs[-1].get("body") or ""))[0] if theirs else ""
+    return RunLabel(
+        title=" · ".join(part for part in (name, unit) if part),
+        email=snippet(words or re.sub(r"^(?:(?:re|fwd?):\s*)+", "", subject, flags=re.I)),
+    )
+
+
 def showing_changes(views: list[LeadShowing], since: datetime) -> list[ShowingChange]:
     """What happened to the thread's showings after ``since``, in the order it happened."""
     changes = []
