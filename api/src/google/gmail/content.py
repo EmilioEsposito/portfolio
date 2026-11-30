@@ -1,9 +1,46 @@
 """Deterministic email cleanup shared by the general and Zillow agents."""
 
+import html as html_lib
 import re
 from email.utils import parseaddr
 
 from api.src.google.common.config import INTERNAL_EMAIL_DOMAIN
+
+_URL = re.compile(r"https?://[^\s<>\"]+")
+# Punctuation that ends a sentence, not a link.
+_AFTER_URL = ".,;:!?'"
+
+
+def _linked(line: str) -> str:
+    """One line of text as HTML, with each web address made a link."""
+    out: list[str] = []
+    at = 0
+    for match in _URL.finditer(line):
+        url = match.group(0).rstrip(_AFTER_URL)
+        # "(see https://example.com/page)" closes the sentence's bracket, not the link's.
+        while url.endswith(")") and url.count(")") > url.count("("):
+            url = url[:-1].rstrip(_AFTER_URL)
+        out.append(html_lib.escape(line[at : match.start()], quote=False))
+        out.append(f'<a href="{html_lib.escape(url)}">{html_lib.escape(url, quote=False)}</a>')
+        at = match.start() + len(url)
+    out.append(html_lib.escape(line[at:], quote=False))
+    return "".join(out)
+
+
+def plain_text_as_html(text: str) -> str:
+    """The same words as very plain HTML, the shape Gmail's own compose sends.
+
+    One ``<br>`` per line break and nothing else: no paragraphs, lists or
+    styles, so a reader that turns the HTML back into text gets the lines it
+    started from. Indentation is kept (nested bullets), and a web address
+    becomes a link so it stays clickable where a client does not link bare text.
+    """
+    lines = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        body = line.lstrip(" \t")
+        indent = line[: len(line) - len(body)].replace("\t", "    ")
+        lines.append("&nbsp;" * len(indent) + _linked(body))
+    return '<div dir="ltr">' + "<br>\n".join(lines) + "</div>"
 
 
 def _html_to_markdown(html: str) -> str:
