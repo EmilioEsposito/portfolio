@@ -106,3 +106,81 @@ async def test_lists_only_calls_waiting_in_the_last_response(agent):
         assert [p["tool_call_id"] for p in chat["pending"]] == [
             p["tool_call_id"] for p in listed.get(cid, {}).get("pending", [])
         ], cid
+
+
+# A lead run as the lead agent saves it: its first message is the case prompt,
+# so the list names the lead, the unit and the email instead. Invented lead.
+FORM = "Zillow form details (not written by the lead):"
+INQUIRY = "Casey is requesting information about 12 Example St #3, Pittsburgh, PA, 15224"
+
+
+def lead_metadata(messages: list[dict], **outcome_lead: str) -> dict:
+    return {
+        "handler": "zillow_lead_agent",
+        "trigger_source": "zillow_email_event",
+        "lead_thread_id": "1a2b3c4d5e6f7a8b",
+        "subjects": [f"Re: {INQUIRY}"],
+        "outcome": {"action": "reply", "lead": outcome_lead},
+        "case": {
+            "thread": {"messages": messages},
+            "listings": [
+                {"unit": "12-3", "address": "12 Example St Apt 3, Pittsburgh, PA 15224"},
+                {"unit": "40-1", "address": "40 Sample Ave Apt 1, Pittsburgh, PA 15206"},
+            ],
+        },
+    }
+
+
+FIRST = {
+    "from_sernia": False,
+    "subject": INQUIRY,
+    "body": f"I would like to schedule a tour.\n\n{FORM}\n- Name: Casey Lee\n- Pets: No",
+}
+OURS = {"from_sernia": True, "subject": f"Re: {INQUIRY}", "body": "Hi Casey, here are times."}
+SECOND = {
+    "from_sernia": False,
+    "subject": f"Re: {INQUIRY}",
+    "body": f"Does   Saturday\nwork?\n\n{FORM}\n- Listing: 12 Example St #3, Pittsburgh, PA 15224",
+}
+
+
+@pytest.mark.asyncio
+async def test_a_lead_run_is_named_by_its_lead_unit_and_email(agent):
+    prompt = ModelRequest(parts=[UserPromptPart("Current time: Sunday, November 29, 2026")])
+    draft = ModelResponse(
+        parts=[ToolCallPart("send_lead_reply", {"body": "Yes"}, tool_call_id="l1")]
+    )
+    # The agent's note of the name carries an aside; Zillow's form is used instead.
+    metadata = lead_metadata(
+        [FIRST, OURS, SECOND], name="Casey Lee (signs as C.)", unit="12 Example St Apt 3"
+    )
+    await save(agent, "zillow-lead-2", [prompt, draft], metadata)
+    check = ModelRequest(parts=[UserPromptPart("Scheduled inbox check. Follow the skill.")])
+    text = ModelResponse(
+        parts=[ToolCallPart("send_sms", {"to": "+14125550123"}, tool_call_id="s1")]
+    )
+    await save(agent, "check", [check, text], {"trigger_source": "scheduled_check"})
+
+    listed = {item["conversation_id"]: item for item in await list_pending_conversations(agent)}
+
+    lead = listed["zillow-lead-2"]
+    assert lead["title"] == lead["participant"] == "Casey Lee · 12-3"
+    # The newest email from the lead, without Zillow's form, on one line.
+    assert lead["preview"] == "Does Saturday work?"
+    assert lead["lead_thread_id"] == "1a2b3c4d5e6f7a8b"
+    assert listed["check"]["title"] is None
+    assert listed["check"]["participant"] == "Scheduled check"
+
+
+def test_a_lead_run_label_falls_back_to_the_subject():
+    from api.src.zillow_leads.inbox import run_label
+
+    # No saved case: the subject still names the lead and the street.
+    bare = {"handler": "zillow_lead_agent", "subjects": [f"Re: {INQUIRY}"], "outcome": {}}
+    assert run_label(bare).model_dump() == {"title": "Casey · 12 Example St #3", "email": INQUIRY}
+    # An email with only Zillow's form: its subject stands in for its words.
+    only_form = {"from_sernia": False, "subject": INQUIRY, "body": f"{FORM}\n- Name: Casey Lee"}
+    label = run_label(lead_metadata([only_form]))
+    assert label.model_dump() == {"title": "Casey Lee · 12-3", "email": INQUIRY}
+    # Nothing to go on at all.
+    assert run_label({}).model_dump() == {"title": "Zillow lead", "email": ""}

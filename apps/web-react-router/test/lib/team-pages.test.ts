@@ -9,9 +9,11 @@ import { TeamChecking, TeamSignIn, TeamWrongAccount } from "~/sites/team/compone
 import { TEAM_SERVICE_WORKER_SCOPE, TEAM_SERVICE_WORKER_URL } from "~/sites/team/lib/push-subscription";
 import { endsPush, isTeamAdmin, teamAccess, teamEmails } from "~/sites/team/lib/team-access";
 import {
+  approvalCard,
   approvalsFrom,
   approvalsText,
   conversationHref,
+  describeCall,
   openText,
   taskCounts,
   tasksText,
@@ -160,6 +162,70 @@ test("the team home lists the conversations with something to approve, most rece
   // A Zillow lead's run is decided on the lead's page.
   assert.equal(conversationHref("zillow-1a2b-40", "1a2b3c4d5e6f7a8b"), "/team/leads/threads/1a2b3c4d5e6f7a8b");
   assert.equal(conversationHref("zillow-1a2b-40", null), "/team/chat?id=zillow-1a2b-40");
+});
+
+test("an approval card names what waits and where it came from", () => {
+  const waiting = (tool_name: string, args: Record<string, unknown> = {}) => ({ tool_call_id: "t", tool_name, args });
+  // A lead's run: the lead and unit, then the draft and the email it answers.
+  const lead: ConversationSummary = {
+    ...conversation("zillow-1a2b-41", true, "2026-11-29T01:11:00Z"),
+    title: "Casey Lee · 12-3",
+    participant: "Casey Lee · 12-3",
+    preview: "Does Saturday work?",
+    trigger_source: "zillow_email_event",
+    lead_thread_id: "1a2b3c4d5e6f7a8b",
+    pending: [waiting("send_lead_reply", { body: "Yes" })],
+  };
+  assert.deepEqual(approvalCard(lead), { title: "Casey Lee · 12-3", detail: "Draft reply to “Does Saturday work?”" });
+  assert.deepEqual(
+    approvalCard({ ...lead, pending: [waiting("lead_needs_a_person", { question: "May they bring a dog?" })] }),
+    { title: "Casey Lee · 12-3", detail: "Needs the team: May they bring a dog?" },
+  );
+  // Anything else: the waiting call, then how the conversation started.
+  const check: ConversationSummary = {
+    ...conversation("check", true, null),
+    preview: "Scheduled inbox check. Follow the scheduled-checks skill.",
+    participant: "Scheduled check",
+    trigger_source: "scheduled_check",
+    pending: [waiting("send_sms", { to: "+14125550123", message: "Hi,  the plumber\ncomes at 2." }), waiting("send_email")],
+  };
+  assert.deepEqual(approvalCard(check), {
+    title: "Text to (412) 555-0123 and 1 more",
+    detail: "“Hi, the plumber comes at 2.”",
+  });
+  // With nothing to quote, where it came from.
+  assert.deepEqual(approvalCard({ ...check, pending: [waiting("rental_listing_update", { unit: "12-3" })] }), {
+    title: "Change listing 12-3",
+    detail: "Scheduled check",
+  });
+  const chat: ConversationSummary = {
+    ...conversation("chat", true, null),
+    preview: "Email the tenant about the renewal",
+    participant: "ana",
+    pending: [waiting("send_email", { to: ["tenant@example.com"], subject: "Lease renewal" })],
+  };
+  assert.deepEqual(approvalCard(chat), {
+    title: "Email to tenant@example.com",
+    detail: "“Lease renewal”",
+  });
+  assert.deepEqual(approvalCard({ ...chat, pending: [waiting("delete_calendar_event_tool")] }), {
+    title: "Delete a calendar event",
+    detail: "ana: Email the tenant about the renewal",
+  });
+  // An older API without the waiting calls, and no one to name.
+  assert.deepEqual(approvalCard({ ...chat, pending: undefined, participant: "Unknown" }), {
+    title: "Email the tenant about the renewal",
+    detail: "",
+  });
+  assert.deepEqual(describeCall(waiting("send_sms", { to: ["+14125550123", "+14125550124"], message: "Hello" })), {
+    action: "Text to 2 people",
+    says: "Hello",
+  });
+  assert.deepEqual(describeCall(waiting("create_calendar_event", { event: { summary: "Showing" } })), {
+    action: "Calendar invite",
+    says: "Showing",
+  });
+  assert.deepEqual(describeCall(waiting("some_new_tool")), { action: "Some new tool", says: "" });
 });
 
 function task(id: string, due: string | null, completed = false): TeamTask {

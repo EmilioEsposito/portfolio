@@ -7,9 +7,9 @@ import { cn } from "~/lib/utils";
 import { useTeamCounts } from "~/sites/team/components/team-counts";
 import { useTeamAdmin } from "~/sites/team/components/team-nav";
 import {
+  approvalCard,
   approvalsText,
   conversationHref,
-  conversationWith,
   openText,
   type Approvals,
 } from "~/sites/team/lib/team-home";
@@ -76,7 +76,8 @@ function ApprovalsList({ approvals }: { approvals: Approvals }) {
       </h2>
       <ul className="divide-y rounded-lg border">
         {approvals.first.map((conversation) => {
-          const who = conversationWith(conversation);
+          const card = approvalCard(conversation);
+          const when = conversation.updated_at ?? conversation.created_at;
           return (
             <li key={conversation.conversation_id}>
               <Link
@@ -84,10 +85,15 @@ function ApprovalsList({ approvals }: { approvals: Approvals }) {
                 className="flex items-center gap-3 px-4 py-3 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{conversation.preview || "Empty conversation"}</span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {[who, formatWhen(conversation.updated_at ?? conversation.created_at)].filter(Boolean).join(" · ")}
+                  <span className="flex items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{card.title}</span>
+                    {when && (
+                      <time dateTime={when} className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                        {formatWhen(when)}
+                      </time>
+                    )}
                   </span>
+                  {card.detail && <span className="block truncate text-xs text-muted-foreground">{card.detail}</span>}
                 </span>
                 <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </Link>

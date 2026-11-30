@@ -1,5 +1,6 @@
+import { LEAD_NEEDS_A_PERSON, LEAD_REPLY } from "~/sites/team/lib/lead-hand-off";
 import { leadThreadPath } from "~/sites/team/lib/lead-inbox";
-import type { ConversationSummary } from "~/sites/team/lib/sernia-conversations";
+import type { ConversationSummary, PendingCall } from "~/sites/team/lib/sernia-conversations";
 import { dueLabel, type TasksView, type TaskSource } from "~/sites/team/lib/team-tasks";
 
 // What the team home and the navigation count: the approvals waiting on a
@@ -81,5 +82,99 @@ export function conversationHref(conversationId: string, leadThreadId?: string |
 
 /** Who a conversation is with, when it says. */
 export function conversationWith(conversation: ConversationSummary): string | null {
-  return conversation.trigger_contact_name || conversation.participant || null;
+  const who = conversation.trigger_contact_name || conversation.participant || null;
+  return who === "Unknown" ? null : who;
+}
+
+/** An approval on the team home: what waits, and where it came from. */
+export type ApprovalCard = { title: string; detail: string };
+
+/**
+ * A lead's run: "Casey Lee · 324-11", then the draft or question and the email
+ * it answers. Anything else: the waiting call ("Text to (412) 555-0123"), then
+ * what it says, else how the conversation started.
+ */
+export function approvalCard(conversation: ConversationSummary): ApprovalCard {
+  const calls = conversation.pending ?? [];
+  const email = conversation.preview ? `“${conversation.preview}”` : "";
+  if (conversation.lead_thread_id) {
+    const question = calls.find((call) => call.tool_name === LEAD_NEEDS_A_PERSON);
+    const draft = calls.some((call) => call.tool_name === LEAD_REPLY);
+    return {
+      title: conversation.title || conversation.participant || "Zillow lead",
+      detail:
+        draft || !question
+          ? email
+            ? `Draft reply to ${email}`
+            : "Draft reply"
+          : `Needs the team: ${text(question.args?.question) || email}`.trim(),
+    };
+  }
+  const who = conversationWith(conversation);
+  const from =
+    conversation.trigger_source === "scheduled_check"
+      ? "Scheduled check"
+      : [who, conversation.preview].filter(Boolean).join(": ");
+  if (!calls.length) {
+    return { title: conversation.preview || "Empty conversation", detail: who ?? "" };
+  }
+  const first = describeCall(calls[0]);
+  const more = calls.length > 1 ? ` and ${calls.length - 1} more` : "";
+  return { title: `${first.action}${more}`, detail: first.says ? `“${first.says}”` : from };
+}
+
+/** One waiting call: what it does ("Email to ana@example.com") and what it says ("Lease renewal"). */
+export function describeCall(call: PendingCall): { action: string; says: string } {
+  const args = call.args ?? {};
+  const does = (action: string, says: unknown = "") => ({ action, says: text(says) });
+  switch (call.tool_name) {
+    case "send_email":
+    case "schedule_email":
+      return does(
+        `${call.tool_name === "schedule_email" ? "Scheduled email" : "Email"} to ${list(args.to).join(", ")}`.trim(),
+        args.subject,
+      );
+    case "send_sms":
+    case "schedule_sms": {
+      const to = list(args.to);
+      const whom = to.length > 1 ? `${to.length} people` : phoneText(to[0] ?? "");
+      return does(`${call.tool_name === "schedule_sms" ? "Scheduled text" : "Text"} to ${whom}`.trim(), args.message);
+    }
+    case "rental_listing_update":
+      return does(`${args.create ? "Add" : "Change"} listing ${text(args.unit)}`.trim());
+    case "create_calendar_event":
+      return does("Calendar invite", (args.event as { summary?: unknown } | undefined)?.summary);
+    case "delete_calendar_event_tool":
+      return does("Delete a calendar event");
+    case "update_task":
+      return does("Change a Quo task");
+    case "set_task_custom_field":
+      return does("Change a ClickUp task");
+    case "update_contact":
+      return does("Change a Quo contact");
+    case "deleteContact_v1":
+      return does("Delete a Quo contact");
+    case LEAD_REPLY:
+      return does("Draft reply to a lead");
+    case LEAD_NEEDS_A_PERSON:
+      return does("Lead needs the team", args.question);
+    default: {
+      const words = call.tool_name.replace(/_/g, " ").trim();
+      return does(words ? words[0].toUpperCase() + words.slice(1) : "Approve a step");
+    }
+  }
+}
+
+/** "+14125550123" as "(412) 555-0123"; any other number as given. */
+export function phoneText(value: string): string {
+  const us = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(value.trim());
+  return us ? `(${us[1]}) ${us[2]}-${us[3]}` : value.trim();
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+function list(value: unknown): string[] {
+  return (Array.isArray(value) ? value : [value]).map(text).filter(Boolean);
 }
