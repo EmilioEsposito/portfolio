@@ -41,11 +41,19 @@ same words with one `<br>` per line break and links on web addresses, the shape
 Gmail's compose produces. Mail clients show that part and wrap to their own
 width.
 
-Zillow's relay (`@convo.zillow.com`) uses both parts. The email it sends the
-lead embeds our HTML part under "Sernia Capital says:" (seen in a February 2025
-test thread, read from the lead's mailbox). Its inbox, in Rental Manager, shows
-the text part, so replies there keep the mid-sentence breaks, from a reply typed
-in Gmail as much as from one sent here.
+Zillow's relay (`@convo.zillow.com`) passes on whichever part it is given. Two
+replies sent to a test lead's relay address the same day, read from the lead's
+mailbox:
+
+| Sent to the relay | The email Zillow sent the lead |
+| --- | --- |
+| `text/plain` only | a bare text email with no HTML part, keeping Gmail's 70-column breaks |
+| text + HTML | Zillow's HTML email ("New message from a landlord") with our HTML part inside it: paragraphs whole, line breaks and links kept, attributes such as `dir` removed |
+
+So a text-only reply reaches the lead with the ragged lines, and the HTML part
+is what removes them. Zillow's own inbox, in Rental Manager, stores the text
+part, so a reply there keeps Gmail's 76-column breaks, from a reply typed in
+Gmail as much as from one sent here.
 
 ## Watch renewal and Railway cron
 
