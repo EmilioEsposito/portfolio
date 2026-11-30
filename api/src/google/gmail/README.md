@@ -19,6 +19,42 @@ mailbox, watch, or lead-reply behavior changed as part of that removal.
 owns reply headers and Gmail scopes. Both agents use these integration helpers.
 General-agent tools remain in `sernia_ai/tools/google_tools.py`.
 
+## Line breaks in sent email
+
+Gmail rewrites the body of every message sent through its API. Three live sends
+on 2026-11-29 from the shared mailbox to an outside Gmail address showed:
+
+| Sent | Arrived |
+| --- | --- |
+| `text/plain` only | the text, re-wrapped at about 70 columns |
+| text + HTML | the HTML as sent (Gmail adds `mailto:` links), and a text part Gmail wrote from the HTML, wrapped at about 76 columns |
+| `text/html` only | the same as text + HTML: Gmail adds the text part |
+
+So no shape delivers unwrapped plain text, and base64 or quoted-printable does
+not prevent it: Gmail decodes the part, wraps it, and encodes it again. On a
+phone the wrapped text reads as ragged lines. The HTML part is the only one
+that arrives as written.
+
+`service._build_mime` therefore always sends `multipart/alternative`. When a
+caller gives no HTML, the HTML part is `content.plain_text_as_html(text)`: the
+same words with one `<br>` per line break and links on web addresses, the shape
+Gmail's compose produces. Mail clients show that part and wrap to their own
+width.
+
+Zillow's relay (`@convo.zillow.com`) passes on whichever part it is given. Two
+replies sent to a test lead's relay address the same day, read from the lead's
+mailbox:
+
+| Sent to the relay | The email Zillow sent the lead |
+| --- | --- |
+| `text/plain` only | a bare text email with no HTML part, keeping Gmail's 70-column breaks |
+| text + HTML | Zillow's HTML email ("New message from a landlord") with our HTML part inside it: paragraphs whole, line breaks and links kept, attributes such as `dir` removed |
+
+So a text-only reply reaches the lead with the ragged lines, and the HTML part
+is what removes them. Zillow's own inbox, in Rental Manager, stores the text
+part, so a reply there keeps Gmail's 76-column breaks, from a reply typed in
+Gmail as much as from one sent here.
+
 ## Watch renewal and Railway cron
 
 Renew with `users.watch` directly; never call `users.stop` first. Google recommends
