@@ -87,6 +87,16 @@ async def test_lists_only_calls_waiting_in_the_last_response(agent):
     await save(agent, "answered", answered)
     await save(agent, "interrupted", interrupted)
     await save(agent, "running", running, {"web_chat_run": {"id": "r", "status": "running"}})
+    failed_reads = [
+        ToolCallPart("clickup_get_tasks", {"task_id": task_id}, tool_call_id=task_id)
+        for task_id in ("t1", "t2")
+    ]
+    await save(
+        agent,
+        "failed-check",
+        [ASK, ModelResponse(parts=failed_reads), ModelRequest(parts=[])],
+        {"trigger_source": "scheduled_check", "partial": True, "error": True},
+    )
     await save(agent, "empty", [])
 
     listed = {item["conversation_id"]: item for item in await list_pending_conversations(agent)}
@@ -101,7 +111,7 @@ async def test_lists_only_calls_waiting_in_the_last_response(agent):
         {"tool_call_id": "b2", "tool_name": "send_external_sms", "args": {"message": "Bye"}}
     ]
     # The same answer the chat's approval card gets for each conversation.
-    for cid in ("waiting", "partly", "answered", "interrupted"):
+    for cid in ("waiting", "partly", "answered", "interrupted", "failed-check"):
         chat = await get_conversation_with_pending(cid)
         assert [p["tool_call_id"] for p in chat["pending"]] == [
             p["tool_call_id"] for p in listed.get(cid, {}).get("pending", [])

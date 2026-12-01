@@ -122,7 +122,11 @@ async def get_conversation_messages(
         if conversation and conversation.messages:
             messages = ModelMessagesTypeAdapter.validate_python(conversation.messages)
             return _repair_orphaned_tool_calls(
-                messages, conversation_id, include_terminal=include_terminal
+                messages,
+                conversation_id,
+                # A failed run saves its history before its last tool calls can finish.
+                include_terminal=include_terminal
+                or bool((conversation.metadata_ or {}).get("partial")),
             )
         return []
 
@@ -217,7 +221,8 @@ def _repair_orphaned_tool_calls(
                 synthetic_parts = [
                     ToolReturnPart(
                         tool_name=tc.tool_name,
-                        content="[Tool call was interrupted — approval timed out or session ended.]",
+                        content="[Tool call was interrupted before a result was recorded.]",
+                        outcome="failed",
                         tool_call_id=tc.tool_call_id,
                     )
                     for tc in orphans
@@ -774,6 +779,7 @@ _PENDING_APPROVALS = text("""
             FROM json_array_elements(c.messages) WITH ORDINALITY AS m(msg, ord)
         ) x
         WHERE c.id IN :ids AND x.ord >= x.last_response
+          AND (c.metadata_ ->> 'partial') IS DISTINCT FROM 'true'
     ),
     parts AS (
         SELECT t.id, t.ord, t.msg->>'kind' AS kind, p.part, p.part_ord

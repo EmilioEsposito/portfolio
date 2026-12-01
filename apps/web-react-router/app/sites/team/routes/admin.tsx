@@ -375,6 +375,7 @@ function ConversationDetail({
                       <ToolResultCard
                         key={seg.toolCallId}
                         toolName={seg.toolName}
+                        failed={seg.failed}
                         args={seg.args}
                         result={
                           typeof seg.result === "string"
