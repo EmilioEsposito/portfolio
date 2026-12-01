@@ -630,6 +630,7 @@ export function ToolResultCard({
   args,
   result,
   denied,
+  failed,
 }: {
   toolName: string;
   args?: Record<string, any>;
@@ -641,6 +642,7 @@ export function ToolResultCard({
    * before the flag existed.
    */
   denied?: boolean;
+  failed?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const isDenied =
@@ -649,6 +651,7 @@ export function ToolResultCard({
       result === "The tool call was denied." ||
       result.startsWith("Denied:"));
 
+  const isError = isDenied || failed;
   const isTruncated = result.length > RESULT_TRUNCATE_LIMIT;
   const displayResult = isTruncated
     ? result.slice(0, RESULT_TRUNCATE_LIMIT) + "…"
@@ -664,7 +667,7 @@ export function ToolResultCard({
     <div
       className={cn(
         "rounded-lg border text-sm overflow-hidden",
-        isDenied
+        isError
           ? "border-red-300 bg-red-50/50 dark:bg-red-950/10"
           : "border-green-300 bg-green-50/50 dark:bg-green-950/10"
       )}
@@ -674,13 +677,13 @@ export function ToolResultCard({
         onClick={() => setIsOpen(!isOpen)}
         className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted/30 transition-colors"
       >
-        {isDenied ? (
+        {isError ? (
           <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
         ) : (
           <CheckCircle2 className="w-3.5 h-3.5 text-green-500 shrink-0" />
         )}
         <span className="text-xs font-medium flex-1 text-left">
-          {isDenied ? "Denied" : "Completed"}
+          {isDenied ? "Denied" : failed ? "Failed" : "Completed"}
         </span>
         <Badge variant="outline" className="text-[10px] px-1.5 py-0">
           {toolName}
@@ -698,7 +701,7 @@ export function ToolResultCard({
             label="Output"
             content={displayResult + (isTruncated ? " (truncated)" : "")}
             color={
-              isDenied
+              isError
                 ? "text-red-600 dark:text-red-400"
                 : "text-green-700 dark:text-green-400"
             }

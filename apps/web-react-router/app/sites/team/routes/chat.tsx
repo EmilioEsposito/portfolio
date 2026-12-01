@@ -1514,6 +1514,7 @@ function ChatView({
                                   : JSON.stringify(seg.result)
                               }
                               denied={seg.denied}
+                              failed={seg.failed}
                             />
                           ) : null,
                         )}
