@@ -35,7 +35,7 @@ SETTINGS_KEY = "zillow_lead_config"
 class LeadSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    debounce_seconds: int = Field(default=DEFAULT_ZILLOW_DEBOUNCE_SECONDS, ge=60, le=3600)
+    debounce_seconds: int = Field(default=DEFAULT_ZILLOW_DEBOUNCE_SECONDS, ge=0, le=3600)
     require_approval: StrictBool = DEFAULT_ZILLOW_REQUIRE_APPROVAL
     # With approval off only: send a reply that books a new showing, moves one
     # or cancels one without a person. Off, such a reply waits on its card.
