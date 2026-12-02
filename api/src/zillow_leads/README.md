@@ -386,7 +386,7 @@ Shared services have independent owners:
 
 Queue lifecycle, gates, and recovery queries are in the
 [queue guide](QUEUE.md).
-`zillow_lead_config` owns `debounce_seconds` (60–3,600) and
+`zillow_lead_config` owns `debounce_seconds` (0–3,600) and
 `require_approval`. The authenticated GET/PATCH endpoint is
 `/api/zillow-leads/settings`; the former `/api/sernia-ai/zillow-leads/settings`
 URL remains an authenticated alias. PATCH includes `settings` and `based_on`
