@@ -53,7 +53,7 @@ function LeadSettingsForm() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const dirty = Boolean(saved && form && settingKeys.some((key) => saved[key] !== form[key]));
-  const valid = Boolean(form && Number.isInteger(form.debounce_seconds) && form.debounce_seconds >= 60 && form.debounce_seconds <= 3600);
+  const valid = Boolean(form && Number.isInteger(form.debounce_seconds) && form.debounce_seconds >= 0 && form.debounce_seconds <= 3600);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -157,9 +157,9 @@ function LeadSettingsForm() {
             </div>
             <div className="space-y-2">
               <Label htmlFor="lead-debounce">Wait before processing a thread (seconds)</Label>
-              <p id="debounce-help" className="text-sm leading-6 text-muted-foreground">Group messages arriving close together into one response. Choose 60–3,600 seconds.</p>
-              <Input id="lead-debounce" type="number" min={60} max={3600} step={1} required className="max-w-40" value={form.debounce_seconds} aria-describedby="debounce-help" aria-invalid={!valid} onChange={(event) => { setForm({ ...form, debounce_seconds: Number(event.target.value) }); setSuccess(false); }} />
-              {!valid && <p className="text-sm text-destructive">Enter a whole number from 60 to 3,600.</p>}
+              <p id="debounce-help" className="text-sm leading-6 text-muted-foreground">Group messages arriving close together into one response. Choose 0–3,600 seconds. Use 0 to skip the wait.</p>
+              <Input id="lead-debounce" type="number" min={0} max={3600} step={1} required className="max-w-40" value={Number.isNaN(form.debounce_seconds) ? "" : form.debounce_seconds} aria-describedby="debounce-help" aria-invalid={!valid} onChange={(event) => { setForm({ ...form, debounce_seconds: event.target.valueAsNumber }); setSuccess(false); }} />
+              {!valid && <p className="text-sm text-destructive">Enter a whole number from 0 to 3,600.</p>}
             </div>
           </fieldset>
           {automationEnabled === false && <p className="rounded-lg bg-muted p-3 text-sm leading-6 text-muted-foreground">Automated runs are currently disabled. Saving these settings does not enable the <Link to="/team/settings" className="text-foreground underline underline-offset-4">shared automation switch</Link>.</p>}

@@ -87,7 +87,7 @@ async def test_legacy_off_never_enables_dedicated_auto_sends(client):
 @pytest.mark.asyncio
 async def test_explicit_save_controls_only_dedicated_settings(client):
     old = {"debounce_seconds": 300, "require_approval": True}
-    new = {"debounce_seconds": 120, "require_approval": False}
+    new = {"debounce_seconds": 0, "require_approval": False}
     result = await client.patch("/zillow-leads/settings", json={"settings": new, "based_on": old})
     assert result.status_code == 200
     assert result.json() == {**new, **BOOKING_OFF}
@@ -168,7 +168,7 @@ async def test_two_first_saves_cannot_silently_overwrite_each_other(client):
     [
         {"require_approval": "false"},
         {"require_approval": 0},
-        {"debounce_seconds": 0},
+        {"debounce_seconds": -1},
         {"debounce_seconds": 3601},
         {"auto_send_new_booking": "true"},
         {"auto_send_cancellation": 1},
