@@ -9,9 +9,12 @@ from pprint import pprint
 import logfire
 import requests
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
+from starlette.datastructures import Headers
+from starlette.types import Message, Receive, Scope, Send
 
 from api.src.contact.service import get_contact_by_slug
 from api.src.database.database import DBSession
@@ -75,12 +78,44 @@ async def contains_emoji(text):
     return bool(emoji_pattern.search(text))
 
 
+# Quo includes dialogue entries in call transcript events.
+MAX_WEBHOOK_BYTES = 1024 * 1024
+
+
+class OpenPhoneWebhookRoute(APIRoute):
+    """Bound the body before FastAPI reads JSON or resolves signature dependencies."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self.methods and scope["method"] not in self.methods:
+            return await super().handle(scope, receive, send)
+
+        length = Headers(scope=scope).get("content-length")
+        if length is not None:
+            try:
+                declared_bytes = int(length)
+            except ValueError:
+                raise HTTPException(400, "Invalid Content-Length") from None
+            if declared_bytes > MAX_WEBHOOK_BYTES:
+                raise HTTPException(413, "Webhook body too large")
+
+        received = 0
+
+        async def bounded_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > MAX_WEBHOOK_BYTES:
+                raise HTTPException(413, "Webhook body too large")
+            return message
+
+        await super().handle(scope, bounded_receive, send)
+
+
 async def verify_open_phone_signature(request: Request):
     # signing_key = os.getenv(env_var_name)
     signing_key = os.getenv("QUO_WEBHOOK_SECRET")
     if not signing_key:
         raise HTTPException(403, "QUO_WEBHOOK_SECRET not configured")
-    data = await request.body()
     # Parse the fields from the openphone-signature header.
     # Missing or malformed headers come from unsigned callers (scanners, rogue
     # clients); reject them as 403 rather than surfacing a 500 KeyError/IndexError.
@@ -96,6 +131,7 @@ async def verify_open_phone_signature(request: Request):
     provided_digest = fields[3]
 
     # Compute the data covered by the signature as bytes.
+    data = await request.body()
     signed_data_bytes = b"".join([timestamp.encode(), b".", data])
 
     # Convert the base64-encoded signing key to bytes.
@@ -163,10 +199,6 @@ def extract_event_data(payload: OpenPhoneWebhookPayload) -> dict:
     return event_data
 
 
-@router.post(
-    "/webhook",
-    dependencies=[Depends(verify_open_phone_signature)],
-)
 async def webhook(
     payload: OpenPhoneWebhookPayload, background_tasks: BackgroundTasks, session: DBSession
 ):
@@ -262,6 +294,15 @@ async def webhook(
         logfire.exception(detailed_error_message)
         await session.rollback()
         raise HTTPException(status_code=500, detail=detailed_error_message)
+
+
+router.add_api_route(
+    "/webhook",
+    webhook,
+    methods=["POST"],
+    dependencies=[Depends(verify_open_phone_signature)],
+    route_class_override=OpenPhoneWebhookRoute,
+)
 
 
 class SendMessageRequest(BaseModel):
