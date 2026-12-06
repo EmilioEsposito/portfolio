@@ -71,6 +71,27 @@ def later(**delta) -> datetime:
 
 class TestEnqueue:
     @pytest.mark.asyncio
+    async def test_market_update_newsletter_does_not_queue_or_wake_worker(self, monkeypatch):
+        wake = AsyncMock()
+        monkeypatch.setattr(queue.wakeups, "wake", wake)
+        subject = "Housing market updates: Pittsburgh, 15224"
+
+        assert not await queue.enqueue_zillow_email(
+            message_id="newsletter",
+            thread_id="newsletter-thread",
+            subject=subject,
+            from_address='"Zillow" <Market-Updates@mail.zillow.com>',
+        )
+        assert await rows() == {}
+        wake.assert_not_awaited()
+
+        assert await queue.enqueue_zillow_email(
+            message_id="lead", thread_id="lead-thread", subject=subject, from_address=LEAD
+        )
+        assert list(await rows()) == ["lead"]
+        wake.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_redelivery_of_the_same_email_queues_it_once(self):
         """Pub/Sub is at-least-once and label changes re-notify the same email."""
         assert await queue.enqueue_zillow_email(
