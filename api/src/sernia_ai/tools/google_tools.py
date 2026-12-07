@@ -69,6 +69,39 @@ UserEmailAccount = Annotated[
     ),
 ]
 
+# How an email's body is written. The rule lives here and nowhere else: every
+# tool that writes an email takes these two types, so the model reads the same
+# wording on each of them.
+EmailBodyText = Annotated[
+    str,
+    Field(
+        description=(
+            "The whole email as plain text. Required even when body_html is given, "
+            "because some mail apps show only this: write the same content, with each "
+            "list item or table row on its own line and each link's URL written out."
+        ),
+    ),
+]
+EmailBodyHtml = Annotated[
+    str,
+    Field(
+        description=(
+            "The same email as HTML. Give it whenever the email has structure: steps "
+            "or items to list, the same details for several items (lay those out as a "
+            "table), more than one section, or a link shown as link text. Leave it "
+            "empty for a note of one or two sentences; the text body is then sent as "
+            "written. Write simple HTML (p, ul, ol, table, a, b, with a bold line to "
+            "head a section), styled only with inline style attributes and only where "
+            "needed, such as table borders and cell padding. No images, no <style> "
+            "block, and colour only where it carries meaning. Write only the body's "
+            "content, the way an email written in Gmail looks: no <html>, <head>, "
+            "<body> or other element around the whole email, and no padding, margin, "
+            "width, background, font or colour for the email as a whole; the reader's "
+            "mail app sets those."
+        ),
+    ),
+]
+
 
 # ---------------------------------------------------------------------------
 # LLM summarization fallback
@@ -258,8 +291,8 @@ async def send_email(
     ctx: RunContext[SerniaDeps],
     to: list[EmailStr],
     subject: str,
-    body: str,
-    body_html: str = "",
+    body: EmailBodyText,
+    body_html: EmailBodyHtml = "",
     reply_to_message_id: str = "",
 ) -> str:
     """Send an email to any recipient.
@@ -273,13 +306,6 @@ async def send_email(
         to: List of recipient email addresses (e.g. ["tenant@gmail.com"]
             or ["emilio@serniacapital.com"]).
         subject: Email subject line.
-        body: Plain-text body. Always required — used as the text/plain
-            alternative for clients that don't render HTML.
-        body_html: Optional HTML body. When provided, the email is sent as
-            multipart/alternative with both parts. Use for rich formatting
-            (tables, hyperlinks, headings, lists). Inline CSS only — many
-            mail clients strip <style> blocks. Always also provide a
-            sensible plain-text ``body``; don't rely on HTML alone.
         reply_to_message_id: Optional Gmail message ID to reply to (threads the email).
     """
     logfire.info("send_email called", to=to, subject=subject[:80], html=bool(body_html))
@@ -367,8 +393,8 @@ async def save_email_draft(
     ctx: RunContext[SerniaDeps],
     to: list[EmailStr],
     subject: str,
-    body: str,
-    body_html: str = "",
+    body: EmailBodyText,
+    body_html: EmailBodyHtml = "",
     cc: list[EmailStr] | None = None,
     reply_to_message_id: str = "",
     draft_id: str = "",
@@ -394,10 +420,6 @@ async def save_email_draft(
             recipient for the person to fill in.
         subject: Email subject line. For a reply, use the original subject
             with "Re: " in front, or Gmail will not keep it in the thread.
-        body: Plain-text body. Always required.
-        body_html: Optional HTML body, for rich formatting (tables, links,
-            headings, lists). Inline CSS only. Always also give a sensible
-            plain-text ``body``.
         cc: Optional Cc email addresses.
         reply_to_message_id: Optional Gmail message ID to reply to (from
             search_emails, read_email or read_email_thread).
