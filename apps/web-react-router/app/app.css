@@ -537,6 +537,63 @@ body {
   }
 }
 
+/*
+ * An HTML email on an approval card, shown the way its recipient's mail
+ * program shows it: dark text on white in either theme, with the browser's
+ * own look for headings, lists, links and tables instead of the app's reset.
+ * The HTML is cleaned first (app/sites/team/lib/email-html.ts); `contain`
+ * is a second fence: nothing inside paints outside the box, and a wide table
+ * scrolls inside it instead of widening the card and the page around it.
+ */
+.email-paper {
+  background: #fff;
+  color: #202124;
+  color-scheme: light;
+  font-family: Arial, Helvetica, sans-serif;
+  line-height: 1.5;
+  /* A long address breaks, but a table column is never squeezed to one letter. */
+  overflow-wrap: break-word;
+  contain: inline-size paint;
+}
+
+.email-paper * {
+  all: revert;
+}
+
+.email-paper > :first-child {
+  margin-top: 0;
+}
+
+.email-paper > :last-child {
+  margin-bottom: 0;
+}
+
+.email-paper img {
+  max-width: 100%;
+  height: auto;
+}
+
+.email-paper table {
+  max-width: 100%;
+}
+
+.email-paper pre {
+  white-space: pre-wrap;
+}
+
+/* The note that stands in for an image the page will not fetch. */
+.email-paper [data-held-image] {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.125rem 0.5rem;
+  border: 1px dashed #9aa0a6;
+  border-radius: 0.25rem;
+  background: #f1f3f4;
+  color: #5f6368;
+  font: 0.75rem/1.4 Arial, Helvetica, sans-serif;
+  vertical-align: middle;
+}
+
 @keyframes sernia-thinking-orbit {
   to {
     transform: rotate(360deg);
