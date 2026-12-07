@@ -86,13 +86,14 @@ EmailBodyHtml = Annotated[
     str,
     Field(
         description=(
-            "The same email as HTML. Give it whenever the email has structure: a list "
-            "of steps or items, more than one section, a table, or a link shown as "
-            "link text. Leave it empty for a note of one or two sentences; the text "
-            "body is then sent as written. Write simple HTML (p, ul, ol, table, a, b, "
-            "with a bold line to head a section), styled only with inline style "
-            "attributes and only where needed, such as table borders and cell padding. "
-            "No images, no <style> block, and colour only where it carries meaning."
+            "The same email as HTML. Give it whenever the email has structure: steps "
+            "or items to list, the same details for several items (lay those out as a "
+            "table), more than one section, or a link shown as link text. Leave it "
+            "empty for a note of one or two sentences; the text body is then sent as "
+            "written. Write simple HTML (p, ul, ol, table, a, b, with a bold line to "
+            "head a section), styled only with inline style attributes and only where "
+            "needed, such as table borders and cell padding. No images, no <style> "
+            "block, and colour only where it carries meaning."
         ),
     ),
 ]

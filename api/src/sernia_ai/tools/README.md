@@ -189,13 +189,19 @@ them again; `test_email_body_rule.py` fails for one that does not.
 
 | Email | `body_html` |
 |-------|-------------|
-| Has structure: a list of steps or items, more than one section, a table, a link shown as link text | Given, as simple HTML (`p`, `ul`, `ol`, `table`, `a`, `b`) with inline styles only where needed, such as table borders. No images, no `<style>` block. |
+| Has structure: steps or items to list, the same details for several items (a table), more than one section, a link shown as link text | Given, as simple HTML (`p`, `ul`, `ol`, `table`, `a`, `b`) with inline styles only where needed, such as table borders. No images, no `<style>` block. |
 | A note of one or two sentences | Left empty. The Gmail service sends the text with a matching plain HTML part. |
 
 Styles are inline because mail apps drop `<style>` blocks, and there are no
-images so the email reads in full without anything being fetched. A change to
-the wording changes what the agent writes, so check it against the real model.
+images so the email reads in full without anything being fetched.
 `schedule_email` takes plain text only.
+
+A change to the wording changes what the agent writes, so check it against the
+real model, more than once per email. The first version named "a table" as a
+reason for HTML, and a three-unit rent summary came back as plain lines in one
+run of two: the model had to decide on a table before the rule applied.
+Describing the content instead ("the same details for several items") gave a
+table in ten runs of ten across the two tools.
 
 ## Other Tool Modules
 
