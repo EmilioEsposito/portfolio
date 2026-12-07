@@ -201,7 +201,7 @@ real model, more than once per email. The first version named "a table" as a
 reason for HTML, and a three-unit rent summary came back as plain lines in one
 run of two: the model had to decide on a table before the rule applied.
 Describing the content instead ("the same details for several items") gave a
-table in ten runs of ten across the two tools.
+table in eight runs of eight across the two tools.
 
 ## Other Tool Modules
 
