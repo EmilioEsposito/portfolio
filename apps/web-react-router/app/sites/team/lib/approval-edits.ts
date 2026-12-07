@@ -1,0 +1,43 @@
+/**
+ * Edits made to a message on an approval card, and what they change in the
+ * tool call when it is approved. The API lays these values over the call's
+ * own arguments (api/src/agent_conversations/hitl.py).
+ */
+
+/** What the person changed on one card. Nothing set means the draft goes as written. */
+export interface MessageEdit {
+  /** The text, for a text message or a plain email; the plain-text version of an edited HTML email. */
+  editedBody?: string;
+  /** The edited HTML body of an email that has one. */
+  editedHtml?: string;
+}
+
+type Args = Record<string, unknown> | null | undefined;
+
+/** The message in a tool call's arguments, and which argument holds it. */
+export function messageFromArgs(args: Args): { key: string; value: string } {
+  if (typeof args?.message === "string") return { key: "message", value: args.message };
+  if (typeof args?.body === "string") return { key: "body", value: args.body };
+  return { key: "", value: "" };
+}
+
+/** An email's HTML body, or "" when the email is plain text or the call is not an email. */
+export function htmlFromArgs(args: Args): string {
+  const html = args?.body_html;
+  return typeof html === "string" && html.trim() !== "" ? html : "";
+}
+
+/**
+ * The arguments to replace when the call is approved, or undefined to send
+ * the draft as written. An HTML email's recipients read the HTML, so its
+ * edit replaces both bodies; changing the text alone would send the old email.
+ */
+export function overrideArgs(args: Args, edit: MessageEdit): Record<string, string> | undefined {
+  const { key, value } = messageFromArgs(args);
+  if (htmlFromArgs(args) !== "") {
+    if (edit.editedHtml === undefined) return undefined;
+    return { body_html: edit.editedHtml, body: edit.editedBody ?? value };
+  }
+  if (key === "" || !edit.editedBody || edit.editedBody === value) return undefined;
+  return { [key]: edit.editedBody };
+}
