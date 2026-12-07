@@ -179,9 +179,10 @@ the automatic SMS-webhook escalation pipeline (`analyze_for_twilio_escalation`).
 
 ## Email bodies (`body`, `body_html`)
 
-`send_email` takes the email twice: `body` as plain text, always, and `body_html`
-when formatting helps the reader. The model reads when to write which from the
-descriptions of those two parameters, and that wording is in one place:
+`send_email` and `save_email_draft` take the email twice: `body` as plain text,
+always, and `body_html` when formatting helps the reader. The model reads when
+to write which from the descriptions of those two parameters, and that wording
+is in one place:
 `EmailBodyText` and `EmailBodyHtml` in `google_tools.py`. A tool that writes an
 email takes those types for its `body` and `body_html` instead of describing
 them again; `test_email_body_rule.py` fails for one that does not.

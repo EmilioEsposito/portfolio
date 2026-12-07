@@ -388,8 +388,8 @@ async def save_email_draft(
     ctx: RunContext[SerniaDeps],
     to: list[EmailStr],
     subject: str,
-    body: str,
-    body_html: str = "",
+    body: EmailBodyText,
+    body_html: EmailBodyHtml = "",
     cc: list[EmailStr] | None = None,
     reply_to_message_id: str = "",
     draft_id: str = "",
@@ -415,10 +415,6 @@ async def save_email_draft(
             recipient for the person to fill in.
         subject: Email subject line. For a reply, use the original subject
             with "Re: " in front, or Gmail will not keep it in the thread.
-        body: Plain-text body. Always required.
-        body_html: Optional HTML body, for rich formatting (tables, links,
-            headings, lists). Inline CSS only. Always also give a sensible
-            plain-text ``body``.
         cc: Optional Cc email addresses.
         reply_to_message_id: Optional Gmail message ID to reply to (from
             search_emails, read_email or read_email_thread).

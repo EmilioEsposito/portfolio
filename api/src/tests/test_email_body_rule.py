@@ -27,7 +27,7 @@ def _schemas_of_tools_with_an_html_body() -> dict[str, dict]:
 
 def test_tools_with_an_html_body_share_one_wording():
     schemas = _schemas_of_tools_with_an_html_body()
-    assert "send_email" in schemas
+    assert {"send_email", "save_email_draft"} <= set(schemas)
 
     for name, schema in schemas.items():
         properties = schema["properties"]
