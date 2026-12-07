@@ -51,6 +51,10 @@ side-by-side.
 | HITL approval | Conditional — internal-only skips, external requires | Unconditional — card every time, even all-internal |
 | Sender display | Always sets display From to `user_email` even when authenticated as shared mailbox (so replies come back to the human) | Just uses `user_email` or `sender_override` |
 
+`google_save_email_draft` (December 2026) has HTML, `cc` and reply threading, so its
+client helpers (`save_draft_via_service`, `get_threading_headers`) are what closing the
+first two rows for the send tool would reuse.
+
 These are real functional regressions, not stylistic differences. If we
 sent a Zillow draft via the MCP `google_send_email` today, it would (a)
 lose HTML formatting, (b) not thread the reply (recipient sees a fresh
@@ -155,7 +159,7 @@ Visible tools currently registered on `sernia_mcp`:
 
 - Memory/skills: `sernia_context`, `read_resource`, `edit_resource`, `write_resource`
 - Quo: `quo_search_contacts`, `quo_get_thread_messages`, `quo_list_active_sms_threads`, `quo_create_contact`, `quo_send_sms` (HITL)
-- Google (Gmail): `google_search_emails`, `google_read_email`, `google_read_email_thread`, `google_send_email` (HITL)
+- Google (Gmail): `google_search_emails`, `google_read_email`, `google_read_email_thread`, `google_save_email_draft`, `google_send_email` (HITL)
 - Google (Drive/Docs/Sheets): `google_search_drive`, `google_read_sheet`, `google_read_doc`, `google_read_pdf`
 - Google (Calendar): `google_list_calendar_events`
 - ClickUp: `clickup_search_tasks`, `clickup_get_tasks`, `clickup_list_lists`, `clickup_get_maintenance_field_options`, `clickup_create_task`, `clickup_update_task`, `clickup_set_task_custom_field`
