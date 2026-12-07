@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { RotateCcw } from "lucide-react";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
+import { browserEmailHtml } from "~/sites/team/lib/email-html";
 
 /**
  * Where the visible part of the page is: the iOS keyboard shrinks it and can
@@ -82,32 +83,107 @@ function revealCaret(textarea: HTMLTextAreaElement) {
 }
 
 /**
- * Full-screen editor for the message on an approval card. On a phone it
- * covers exactly the visible screen and keeps Cancel and Done above the
- * keyboard; on a wider screen it is a large dialog. Edits stay in the editor
- * until Done, so Cancel leaves the card as it was.
+ * Where the caret is on screen. A caret on an empty line, or after the last
+ * block, has no box of its own, so the nearest thing before it stands in.
  */
-export function MessageEditSheet({
-  open,
-  onOpenChange,
-  recipient,
-  draft,
-  value,
-  onSave,
-  author = "Sernia AI",
-}: {
+function caretBox(range: Range, editor: HTMLElement): DOMRect | null {
+  const own = range.getClientRects()[0];
+  if (own) return own;
+  let node: Node | null = range.endContainer;
+  if (node instanceof Element) {
+    node = node.childNodes[range.endOffset - 1] ?? node.childNodes[range.endOffset] ?? node;
+  }
+  while (node && node !== editor) {
+    if (node instanceof Element) {
+      const box = node.getBoundingClientRect();
+      if (box.height > 0) return box;
+    } else {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      const box = text.getClientRects()[0];
+      if (box) return box;
+    }
+    node = node.previousSibling ?? node.parentNode;
+  }
+  return null;
+}
+
+/**
+ * The same for the email editor, where the caret is the page's selection and
+ * the email scrolls inside `scroller`.
+ */
+function revealSelection(scroller: HTMLElement, editor: HTMLElement) {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return;
+  const range = selection.getRangeAt(0);
+  if (!editor.contains(range.endContainer)) return;
+  const caret = caretBox(range, editor);
+  if (!caret) return;
+  const view = scroller.getBoundingClientRect();
+  if (caret.bottom < view.top || caret.bottom > view.bottom) {
+    scroller.scrollTop += caret.bottom - view.top - view.height * 0.6;
+  }
+}
+
+/** An email's HTML body on an approval card, and where its edit goes. */
+export interface HtmlMessage {
+  /** The HTML as its author drafted it, which "Restore draft" puts back. */
+  draft: string;
+  /** The HTML as it stands on the card when the editor opens. */
+  value: string;
+  /** The edited email and its plain-text version, or null when it is the draft again. */
+  onSave: (edit: { html: string; text: string } | null) => void;
+}
+
+interface SheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Who the message goes to, shown under the title. */
   recipient: string;
-  /** Sernia AI's draft, which "Restore draft" puts back. */
+  /** Who wrote the draft: "Sernia AI", or "The lead agent" for a Zillow lead's reply. */
+  author: string;
+}
+
+/**
+ * Full-screen editor for the message on an approval card. On a phone it
+ * covers exactly the visible screen and keeps Cancel and Done above the
+ * keyboard; on a wider screen it is a large dialog. Edits stay in the editor
+ * until Done, so Cancel leaves the card as it was.
+ *
+ * A text message or a plain email is edited as text. An email with an HTML
+ * body is edited in place, looking the way its recipient will see it.
+ */
+export function MessageEditSheet({
+  draft,
+  value,
+  onSave,
+  html,
+  author = "Sernia AI",
+  ...sheet
+}: Omit<SheetProps, "author"> & {
+  /** The draft's text, which "Restore draft" puts back. */
   draft: string;
   /** The message as it stands on the card when the editor opens. */
   value: string;
   onSave: (value: string) => void;
-  /** Who wrote the draft: "Sernia AI", or "The lead agent" for a Zillow lead's reply. */
+  /** Set for an email with an HTML body; the text above is then not edited. */
+  html?: HtmlMessage;
   author?: string;
 }) {
+  return html ? (
+    <EmailSheet {...sheet} author={author} html={html} />
+  ) : (
+    <TextSheet {...sheet} author={author} draft={draft} value={value} onSave={onSave} />
+  );
+}
+
+function TextSheet({
+  draft,
+  value,
+  onSave,
+  ...sheet
+}: SheetProps & { draft: string; value: string; onSave: (value: string) => void }) {
+  const { open, onOpenChange } = sheet;
   const [text, setText] = useState(value);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const viewport = useVisibleViewport(open);
@@ -131,7 +207,187 @@ export function MessageEditSheet({
     onSave(text);
     onOpenChange(false);
   };
-  const edited = text !== draft;
+
+  return (
+    <SheetFrame
+      {...sheet}
+      viewport={viewport}
+      canSave={canSave}
+      onDone={save}
+      edited={text !== draft}
+      onRestore={() => setText(draft)}
+      onFocusEditor={() => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        revealCaret(textarea);
+      }}
+    >
+      <textarea
+        ref={textareaRef}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            save();
+          }
+        }}
+        aria-label="Message"
+        autoCapitalize="sentences"
+        spellCheck
+        className="min-h-0 w-full flex-1 resize-none overflow-y-auto overscroll-contain bg-transparent px-4 py-3 text-base leading-relaxed outline-none placeholder:text-muted-foreground"
+      />
+    </SheetFrame>
+  );
+}
+
+function EmailSheet({ html, ...sheet }: SheetProps & { html: HtmlMessage }) {
+  const { open, onOpenChange } = sheet;
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const viewport = useVisibleViewport(open);
+  const [status, setStatus] = useState({ edited: false, empty: false });
+
+  // The draft and the card's current email, as the page will write them back
+  // out, so that "edited" compares like with like.
+  const shown = useMemo(() => {
+    const email = open ? browserEmailHtml() : null;
+    if (!email) return null;
+    const asWritten = (source: string) => {
+      const template = document.createElement("template");
+      template.innerHTML = email.forDisplay(source);
+      return template.innerHTML;
+    };
+    return { draft: asWritten(html.draft), start: asWritten(html.value) };
+  }, [open, html.draft, html.value]);
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+
+  const readStatus = useCallback(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    setStatus({
+      edited: editor.innerHTML !== shownRef.current?.draft,
+      empty:
+        (editor.textContent ?? "").trim() === "" &&
+        editor.querySelector("img, [data-held-image]") === null,
+    });
+  }, []);
+
+  // The editor owns its content from the moment it mounts; React never
+  // writes into it again, so typing and the caret are left alone.
+  const mountEditor = useCallback(
+    (editor: HTMLDivElement | null) => {
+      editorRef.current = editor;
+      if (!editor) return;
+      editor.innerHTML = shownRef.current?.start ?? "";
+      readStatus();
+    },
+    [readStatus],
+  );
+
+  // Keep the caret in sight as the keyboard opens or the screen turns.
+  useEffect(() => {
+    const editor = editorRef.current;
+    const scroller = scrollerRef.current;
+    if (!editor || !scroller || !editor.contains(document.activeElement)) return;
+    const frame = requestAnimationFrame(() => revealSelection(scroller, editor));
+    return () => cancelAnimationFrame(frame);
+  }, [viewport?.top, viewport?.height]);
+
+  // An empty email is never sent.
+  const canSave = !status.empty;
+  const save = () => {
+    const editor = editorRef.current;
+    const email = browserEmailHtml();
+    if (!editor || !email || !shown || !canSave) return;
+    html.onSave(editor.innerHTML === shown.draft ? null : email.forSending(editor.innerHTML));
+    onOpenChange(false);
+  };
+
+  return (
+    <SheetFrame
+      {...sheet}
+      viewport={viewport}
+      canSave={canSave}
+      onDone={save}
+      edited={status.edited}
+      onRestore={() => {
+        const editor = editorRef.current;
+        if (!editor || !shown) return;
+        editor.innerHTML = shown.draft;
+        readStatus();
+      }}
+      onFocusEditor={() => {
+        const editor = editorRef.current;
+        const scroller = scrollerRef.current;
+        if (!editor || !scroller) return;
+        editor.focus({ preventScroll: true });
+        const selection = window.getSelection();
+        selection?.selectAllChildren(editor);
+        selection?.collapseToEnd();
+        revealSelection(scroller, editor);
+      }}
+    >
+      {/* White in either theme: the email is shown as its recipient's mail program shows it. */}
+      <div
+        ref={scrollerRef}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
+      >
+        <div
+          ref={mountEditor}
+          contentEditable
+          role="textbox"
+          aria-multiline="true"
+          aria-label="Message"
+          autoCapitalize="sentences"
+          spellCheck
+          className="email-paper min-h-full px-4 py-3 text-base outline-none"
+          onInput={readStatus}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              save();
+            }
+          }}
+          onPaste={(event) => {
+            // Text only: a pasted page would bring its own markup and images.
+            event.preventDefault();
+            const text = event.clipboardData.getData("text/plain");
+            if (text) document.execCommand("insertText", false, text);
+          }}
+        />
+      </div>
+    </SheetFrame>
+  );
+}
+
+/** The sheet around either editor: Cancel, the title, Done, and the draft line. */
+function SheetFrame({
+  open,
+  onOpenChange,
+  recipient,
+  author,
+  viewport,
+  canSave,
+  onDone,
+  edited,
+  onRestore,
+  onFocusEditor,
+  children,
+}: SheetProps & {
+  viewport: { top: number; height: number } | null;
+  canSave: boolean;
+  onDone: () => void;
+  /** Whether the editor's content differs from the draft. */
+  edited: boolean;
+  onRestore: () => void;
+  /** Put the caret at the end of the message and bring it into view. */
+  onFocusEditor: () => void;
+  children: React.ReactNode;
+}) {
   const keyboardOpen =
     viewport !== null && window.innerHeight - viewport.height > 120;
 
@@ -161,11 +417,7 @@ export function MessageEditSheet({
             // anyone has picked a spot; a tap in the text puts the caret there.
             if (window.matchMedia("(pointer: coarse)").matches) return;
             event.preventDefault();
-            const textarea = textareaRef.current;
-            if (!textarea) return;
-            textarea.focus();
-            textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-            revealCaret(textarea);
+            onFocusEditor();
           }}
           // A stray click beside the dialog must not throw away an edit.
           onInteractOutside={(event) => event.preventDefault()}
@@ -182,26 +434,12 @@ export function MessageEditSheet({
               </DialogPrimitive.Title>
               <p className="truncate text-xs text-muted-foreground">{recipient}</p>
             </div>
-            <Button className="justify-self-end" onClick={save} disabled={!canSave}>
+            <Button className="justify-self-end" onClick={onDone} disabled={!canSave}>
               Done
             </Button>
           </header>
 
-          <textarea
-            ref={textareaRef}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault();
-                save();
-              }
-            }}
-            aria-label="Message"
-            autoCapitalize="sentences"
-            spellCheck
-            className="min-h-0 w-full flex-1 resize-none overflow-y-auto overscroll-contain bg-transparent px-4 py-3 text-base leading-relaxed outline-none placeholder:text-muted-foreground"
-          />
+          {children}
 
           <footer
             className={cn(
@@ -218,7 +456,7 @@ export function MessageEditSheet({
                     variant="ghost"
                     size="sm"
                     className="-mr-2 shrink-0 gap-1 text-xs"
-                    onClick={() => setText(draft)}
+                    onClick={onRestore}
                   >
                     <RotateCcw className="h-3 w-3" />
                     Restore draft

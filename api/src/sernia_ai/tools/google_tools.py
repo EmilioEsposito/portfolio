@@ -10,6 +10,7 @@ import io
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated
+from urllib.parse import quote
 
 import logfire
 import pytz
@@ -44,6 +45,9 @@ from api.src.google.gmail.service import (
     extract_email_body,
     get_email_content,
     get_gmail_service,
+)
+from api.src.google.gmail.service import (
+    save_draft as _save_draft,
 )
 from api.src.google.gmail.service import (
     send_email as _send_email,
@@ -355,6 +359,126 @@ async def send_email(
     )
     logfire.info("send_email success", to=to_str, is_internal=routing.is_internal)
     return f"Email sent to {to_str} (message ID: {result.get('id', 'unknown')})."
+
+
+def _gmail_link(mailbox: str, place: str) -> str:
+    """A link into ``mailbox`` in Gmail on the web, e.g. ``place="drafts"``.
+
+    ``authuser`` picks the mailbox out of the accounts the browser is signed in
+    to, so the link opens the right one whatever order they were added in.
+    """
+    return f"https://mail.google.com/mail/?authuser={quote(mailbox)}#{place}"
+
+
+async def _find_message_to_reply_to(message_id: str, mailboxes: list[str]) -> tuple[str, dict]:
+    """The first of ``mailboxes`` that holds the message, with its threading headers.
+
+    ``("", {})`` when none of them does. A reply draft has to be saved in the
+    mailbox that holds the thread: Gmail's thread ID means nothing in another.
+    """
+    for mailbox in mailboxes:
+        headers = await _get_threading_headers(message_id, mailbox, missing_ok=True)
+        if headers.get("in_reply_to") and headers.get("thread_id"):
+            return mailbox, headers
+    return "", {}
+
+
+@google_toolset.tool
+async def save_email_draft(
+    ctx: RunContext[SerniaDeps],
+    to: list[EmailStr],
+    subject: str,
+    body: str,
+    body_html: str = "",
+    cc: list[EmailStr] | None = None,
+    reply_to_message_id: str = "",
+    draft_id: str = "",
+    user_email_account: UserEmailAccount = None,
+) -> str:
+    """Save an email as a draft in Gmail for a person to review and send. Nothing is sent.
+
+    Use this when asked for a draft in Gmail, or when the person wants to send
+    the email themselves. It never needs approval, for any recipient. To send
+    the email now, use send_email instead.
+
+    Where the draft is saved:
+    - A new email goes to the current user's own Gmail Drafts, unless
+      user_email_account names another mailbox.
+    - A reply goes into the thread of the message it answers, in the mailbox
+      that holds that message.
+
+    Tell the person which mailbox the draft is in and give them the link from
+    the result.
+
+    Args:
+        to: Recipient email addresses. May be an empty list, to leave the
+            recipient for the person to fill in.
+        subject: Email subject line. For a reply, use the original subject
+            with "Re: " in front, or Gmail will not keep it in the thread.
+        body: Plain-text body. Always required.
+        body_html: Optional HTML body, for rich formatting (tables, links,
+            headings, lists). Inline CSS only. Always also give a sensible
+            plain-text ``body``.
+        cc: Optional Cc email addresses.
+        reply_to_message_id: Optional Gmail message ID to reply to (from
+            search_emails, read_email or read_email_thread).
+        draft_id: Optional draft ID from an earlier save_email_draft result.
+            Given, that draft is replaced whole, so pass every field again,
+            not only what changed. Use it to revise a draft instead of
+            leaving a second one beside it.
+    """
+    user_email = ctx.deps.user_email
+    mailbox = str(user_email_account or user_email)
+    logfire.info(
+        "save_email_draft called",
+        to=to,
+        subject=subject[:80],
+        html=bool(body_html),
+        reply=bool(reply_to_message_id),
+        replaces=bool(draft_id),
+    )
+
+    thread_kwargs: dict = {}
+    if reply_to_message_id:
+        # The mailbox asked for first, then the two a message is usually read from.
+        candidates = list(dict.fromkeys([mailbox, user_email, SHARED_EXTERNAL_EMAIL]))
+        mailbox, thread_kwargs = await _find_message_to_reply_to(reply_to_message_id, candidates)
+        if not mailbox:
+            return (
+                f"No draft was saved: message {reply_to_message_id} was not found in "
+                f"{' or '.join(candidates)}. Check the message ID, or pass "
+                "user_email_account for the mailbox that holds it."
+            )
+
+    try:
+        draft = await _save_draft(
+            to=", ".join(addr.strip() for addr in to),
+            cc=", ".join(addr.strip() for addr in cc or []) or None,
+            subject=subject,
+            message_text=body,
+            message_html=body_html or None,
+            sender=mailbox,
+            credentials=get_delegated_credentials(user_email=mailbox, scopes=GMAIL_SCOPES),
+            draft_id=draft_id or None,
+            **thread_kwargs,
+        )
+    except HttpError as e:
+        if draft_id and e.resp.status == 404:
+            return (
+                f"No draft was saved: draft {draft_id} was not found in {mailbox}. It may "
+                "have been sent or deleted, or it is in another mailbox. Call again "
+                "without draft_id to save a new draft."
+            )
+        raise
+
+    thread_id = (draft.get("message") or {}).get("threadId")
+    link = _gmail_link(mailbox, f"all/{thread_id}" if thread_kwargs and thread_id else "drafts")
+    logfire.info("save_email_draft success", mailbox=mailbox, draft_id=draft.get("id"))
+    return (
+        f"Draft {'replaced' if draft_id else 'saved'} in {mailbox} "
+        f"(draft ID: {draft.get('id', 'unknown')}). Nothing was sent.\n"
+        f"{'It is at the bottom of the thread' if thread_kwargs else 'It is in Drafts'}: {link}"
+    )
 
 
 @google_toolset.tool

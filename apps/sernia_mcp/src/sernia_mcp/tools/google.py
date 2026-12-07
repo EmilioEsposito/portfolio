@@ -1,9 +1,11 @@
-"""MCP wrappers for Gmail read tools (domain-wide delegation).
+"""MCP wrappers for Google read tools and the Gmail draft tool (domain-wide delegation).
 
-Send tools live in ``approvals.py``.
+Send tools live in ``approvals.py``. A draft has no card: it reaches nobody
+until a person sends it from Gmail, and it can be edited or discarded there.
 """
 
 from fastmcp.exceptions import ToolError
+from mcp.types import ToolAnnotations
 
 from sernia_mcp.core.errors import CoreError
 from sernia_mcp.core.google.calendar import list_calendar_events_core
@@ -16,10 +18,17 @@ from sernia_mcp.core.google.drive import (
 from sernia_mcp.core.google.gmail import (
     read_email_core,
     read_email_thread_core,
+    save_email_draft_core,
     search_emails_core,
 )
 from sernia_mcp.identity import resolve_user_email_for_request
 from sernia_mcp.server import mcp
+
+# What a client is told about the draft tool, so its permission settings can
+# tell it from a send: it writes, but only to the team's own mailbox.
+_SAVES_A_DRAFT = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+)
 
 
 @mcp.tool
@@ -148,8 +157,8 @@ async def google_read_email_thread(thread_id: str) -> str:
     """Read all messages in a Gmail thread, in chronological order.
 
     Each message is rendered with From / To / Date / Subject and its
-    Message ID — pass that ID into a future ``google_send_email`` call's
-    ``reply_to_message_id`` to reply within the thread.
+    Message ID — pass that ID as ``reply_to_message_id`` to
+    ``google_save_email_draft`` to draft a reply within the thread.
 
     Args:
         thread_id: Gmail thread ID (from ``google_search_emails`` or
@@ -162,6 +171,65 @@ async def google_read_email_thread(thread_id: str) -> str:
         )
     except CoreError as e:
         raise ToolError(f"google_read_email_thread failed: {e}") from e
+
+
+@mcp.tool(annotations=_SAVES_A_DRAFT)
+async def google_save_email_draft(
+    to: list[str],
+    subject: str,
+    body: str,
+    body_html: str = "",
+    cc: list[str] | None = None,
+    reply_to_message_id: str = "",
+    draft_id: str = "",
+) -> str:
+    """Save an email as a draft in Gmail for a person to review and send. Nothing is sent.
+
+    Use this when asked for a draft in Gmail, or when the person wants to
+    send the email themselves. There is no approval card, for any recipient.
+    To send the email now, use ``google_send_email`` instead.
+
+    A new email is saved in Gmail Drafts. A reply is saved in the thread of
+    the message it answers. Tell the person which mailbox the draft is in and
+    give them the link from the result.
+
+    Args:
+        to: Recipient email addresses. May be an empty list, to leave the
+            recipient for the person to fill in.
+        subject: Email subject. For a reply, use the original subject with
+            "Re: " in front, or Gmail will not keep it in the thread.
+        body: Plain-text body. Always required.
+        body_html: Optional HTML body, for rich formatting (tables, links,
+            headings, lists). Inline CSS only. Always also give a sensible
+            plain-text ``body``.
+        cc: Optional Cc email addresses.
+        reply_to_message_id: Optional Gmail message ID to reply to (from
+            ``google_search_emails``, ``google_read_email`` or
+            ``google_read_email_thread``).
+        draft_id: Optional draft ID from an earlier ``google_save_email_draft``
+            result. Given, that draft is replaced whole, so pass every field
+            again, not only what changed. Use it to revise a draft instead of
+            leaving a second one beside it.
+    """
+    try:
+        draft = await save_email_draft_core(
+            to=to,
+            subject=subject,
+            body=body,
+            user_email=resolve_user_email_for_request(),
+            body_html=body_html or None,
+            cc=cc,
+            reply_to_message_id=reply_to_message_id or None,
+            draft_id=draft_id or None,
+        )
+    except CoreError as e:
+        raise ToolError(f"google_save_email_draft failed: {e}") from e
+    return (
+        f"Draft {'replaced' if draft.replaced else 'saved'} in {draft.mailbox} "
+        f"(draft ID: {draft.draft_id or 'unknown'}). Nothing was sent.\n"
+        f"{'It is at the bottom of the thread' if draft.in_thread else 'It is in Drafts'}: "
+        f"{draft.link}"
+    )
 
 
 @mcp.tool

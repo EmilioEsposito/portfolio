@@ -4,8 +4,8 @@ import os
 
 from dotenv import load_dotenv
 
-# Only the deployed server entry point selects the hosted operations credential.
-# Capture this before dotenv so copied Railway settings cannot select it locally.
+# Only the deployed server entry point is a hosted run. Capture this before
+# dotenv so copied Railway settings cannot claim it locally.
 HOSTED_API = os.getenv("PORTFOLIO_HOSTED_API") == "1" and bool(os.getenv("RAILWAY_REPLICA_ID"))
 
 load_dotenv()
@@ -16,12 +16,12 @@ if _sernia_anthropic_key:
 
 
 def operational_openrouter_key() -> str:
-    name = "PORTFOLIO_OPENROUTER_API_KEY" if HOSTED_API else "LOCAL_PORTFOLIO_OPENROUTER_API_KEY"
+    """The key for operational inference: one name, its own value in each environment."""
+    name = "PORTFOLIO_OPENROUTER_API_KEY"
     key = os.getenv(name, "").strip()
     if not key or not key.strip("* "):
         raise ValueError(f"{name} is required for operational inference")
     if not HOSTED_API and key in (
-        os.getenv("PORTFOLIO_OPENROUTER_API_KEY", "").strip(),
         os.getenv("OPENROUTER_API_KEY", "").strip(),
         os.getenv("PUBLIC_PORTFOLIO_OPENROUTER_API_KEY", "").strip(),
     ):
