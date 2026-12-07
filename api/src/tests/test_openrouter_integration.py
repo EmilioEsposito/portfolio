@@ -1,6 +1,6 @@
 """Live integration tests for the Sernia AI → OpenRouter gateway.
 
-These hit the real OpenRouter API. They require a dedicated `LOCAL_PORTFOLIO_OPENROUTER_API_KEY` and skip otherwise.
+These hit the real OpenRouter API. They require a development `PORTFOLIO_OPENROUTER_API_KEY` and skip otherwise.
 
 Run with:
     pytest -m live api/src/tests/test_openrouter_integration.py -v -s
@@ -35,8 +35,8 @@ from api.src.sernia_ai.model_config import build_run_kwargs  # noqa: E402
 pytestmark = [
     pytest.mark.live,
     pytest.mark.skipif(
-        os.getenv("LOCAL_PORTFOLIO_OPENROUTER_API_KEY", "") in {"", "test-openrouter-key"},
-        reason="Dedicated local OpenRouter key not configured",
+        os.getenv("PORTFOLIO_OPENROUTER_API_KEY", "") in {"", "test-openrouter-key"},
+        reason="Development OpenRouter key not configured",
     ),
 ]
 
