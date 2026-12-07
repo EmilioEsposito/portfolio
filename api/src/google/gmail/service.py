@@ -23,7 +23,7 @@ from api.src.google.common.service_account_auth import (
     get_service_credentials,
 )
 from api.src.google.gmail.config import GMAIL_WATCH_MAILBOX
-from api.src.google.gmail.content import plain_text_as_html
+from api.src.google.gmail.content import email_body_html, plain_text_as_html
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
@@ -73,10 +73,15 @@ def _build_mime(message_text: str, message_html: str | None):
     shows it wraps to its own width. Gmail replaces the text part with its own
     text version of the HTML (see the README), so the HTML is what decides how
     the message reads.
+
+    HTML a caller gives is cut down to the body's content first
+    (``content.email_body_html``), so a model's page wrapper does not indent
+    the message or set its font.
     """
+    html = email_body_html(message_html) if message_html else ""
     part = MIMEMultipart("alternative")
     part.attach(MIMEText(message_text, "plain"))
-    part.attach(MIMEText(message_html or plain_text_as_html(message_text), "html"))
+    part.attach(MIMEText(html or plain_text_as_html(message_text), "html"))
     return part
 
 
