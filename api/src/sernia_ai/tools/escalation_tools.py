@@ -102,5 +102,7 @@ async def trigger_escalation(ctx: RunContext[SerniaDeps], message: str) -> str:
         f"Status: {states or 'requires operator attention'}. "
         "Acceptance does not confirm human receipt. Queued, retry, blocked, sending, and unknown "
         "outcomes are tracked durably; do not repeat this tool call or send duplicate fallback "
-        "notifications for them. Failed/manual outcomes require operator attention."
+        "notifications for them. Suppressed means that person was already called in the "
+        "last 30 minutes, so no new call was placed. Failed/manual outcomes require "
+        "operator attention."
     )

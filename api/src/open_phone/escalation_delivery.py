@@ -23,7 +23,7 @@ from uuid import uuid4
 import httpx
 import logfire
 from pydantic import BaseModel
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,7 +42,13 @@ LEASE_SECONDS = 120
 # is retried when the lease ends.
 BACKSTOP = timedelta(seconds=15)
 EXPIRY_MINUTES = 10
-TERMINAL = {"accepted", "failed", "manual", "duplicate"}
+# Hard cap: one call per phone number in this window, whatever the source.
+# Texts sent in a burst are separate requests; without this cap each one
+# called again as soon as the previous call ended.
+CALL_COOLDOWN = timedelta(minutes=30)
+# Attempt outcomes where a call may have reached the phone.
+CALL_PLACED = ("sending", "accepted", "unknown")
+TERMINAL = {"accepted", "failed", "manual", "duplicate", "suppressed"}
 SID_PATTERN = re.compile(r"FN[0-9a-fA-F]{32}\Z")
 
 
@@ -375,6 +381,30 @@ class StudioClient:
         )
 
 
+async def called_recently(session: AsyncSession, delivery: EscalationDelivery) -> bool:
+    """Whether another delivery may have called this number within ``CALL_COOLDOWN``.
+
+    Runs inside the claim transaction just before a send. The advisory lock is
+    per phone number and held until that transaction commits, so two requests
+    for the same number cannot both pass this check and both call.
+    """
+    await session.execute(
+        select(func.pg_advisory_xact_lock(func.hashtext(f"escalation-call:{delivery.recipient}")))
+    )
+    placed = await session.scalar(
+        select(EscalationAttempt.id)
+        .join(EscalationDelivery, EscalationAttempt.delivery_id == EscalationDelivery.id)
+        .where(
+            EscalationDelivery.recipient == delivery.recipient,
+            EscalationDelivery.id != delivery.id,
+            EscalationAttempt.started_at > utcnow() - CALL_COOLDOWN,
+            EscalationAttempt.outcome.in_(CALL_PLACED),
+        )
+        .limit(1)
+    )
+    return placed is not None
+
+
 async def process_delivery(delivery_id: str, studio: StudioClient) -> None:
     token, now = str(uuid4()), utcnow()
     async with AsyncSessionFactory() as session, session.begin():
@@ -455,28 +485,6 @@ async def process_delivery(delivery_id: str, studio: StudioClient) -> None:
             elif outcome is None and row.conflict_sid:
                 outcome = await studio.check_conflict(row, row.conflict_sid)
             if outcome is None:
-                # Avoid known active-flow conflicts for a later distinct source.
-                async with AsyncSessionFactory() as session:
-                    previous = await session.scalar(
-                        select(EscalationDelivery)
-                        .join(
-                            EscalationRequest, EscalationDelivery.request_id == EscalationRequest.id
-                        )
-                        .where(
-                            EscalationRequest.created_at
-                            > utcnow() - timedelta(minutes=EXPIRY_MINUTES),
-                            EscalationDelivery.recipient == row.recipient,
-                            EscalationDelivery.execution_sid.is_not(None),
-                            EscalationDelivery.id != row.id,
-                        )
-                        .order_by(EscalationDelivery.next_attempt_at.desc())
-                        .limit(1)
-                    )
-                if previous:
-                    check = await studio.check_conflict(row, previous.execution_sid)
-                    if check.state != "retry":
-                        outcome = check
-            if outcome is None:
                 if row.attempts >= MAX_SEND_ATTEMPTS:
                     outcome = Outcome("manual", "retry_limit_exceeded")
                 else:
@@ -498,6 +506,8 @@ async def process_delivery(delivery_id: str, studio: StudioClient) -> None:
                         current_request = await session.get(EscalationRequest, row.request_id)
                         if current_request.expires_at <= utcnow():
                             outcome = Outcome("manual", "delivery_deadline_exceeded")
+                        elif await called_recently(session, claimed):
+                            outcome = Outcome("suppressed", "recipient_called_recently")
                         else:
                             claimed.state = "sending"
                             claimed.attempts += 1
@@ -683,8 +693,8 @@ RECOVERY_JOB_INFO = JobInfo(
         "This job finishes that work when the first attempt did not. Each run takes up to "
         "10 texts whose check is still waiting or was cut off, and up to 20 calls Twilio "
         "has not yet accepted. It asks the model again (at most three tries per text), "
-        "starts the calls that are due, waits while a contact already has a call from the "
-        "flow in progress, and looks up calls whose outcome is uncertain in Twilio instead "
+        "starts the calls that are due, skips a contact already called in the last 30 "
+        "minutes, and looks up calls whose outcome is uncertain in Twilio instead "
         "of placing them a second time. Anything still not done ten minutes after the text "
         "arrived, or out of tries, is left for a person and logged as an error."
         "\n\n"

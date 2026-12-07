@@ -396,13 +396,28 @@ attempt becomes `unknown`, never a fresh send. Per-recipient outcomes are:
 | `failed` | Permanent provider rejection; operator attention required. |
 | `manual` | Deadline/retry budget exhausted; inspect before any manual action. |
 | `duplicate` | Another recipient key in this request already owns this phone. |
+| `suppressed` | This phone was already called (an attempt `sending`, `accepted` or `unknown`) by another delivery in the last 30 minutes. No call is placed. |
 
-Known active executions are checked before a later request. A racing Studio 409
-(`20409`) stores the conflicting SID instead of throwing a failed-send exception.
-Only a matching `flow.data.escalation_delivery_id` can adopt that execution as this
-request's acceptance. A different incident waits; no active flow is ended or
-modified. Once that flow ends, only the blocked recipient retries. This preserves
-new danger reports instead of declaring an unrelated active call a success.
+**One call per phone per 30 minutes (`CALL_COOLDOWN`).** Just before a send, inside
+the claim transaction, a per-number advisory lock is taken and the attempts table
+is checked for any call to that number from another delivery in the window. If
+one exists the delivery is `suppressed`. This is a hard cap across sources: a burst
+of texts, or an agent escalation right after a webhook one, never rings the same
+person twice. Added after 2026-12-07, when two texts 31 seconds apart each placed
+a call round.
+
+The Twilio Studio flow places one call per execution (revision 810). Before that,
+its redial counter read `trigger.parent.parameters.run_num`, which is empty for a
+REST-triggered execution, so the `< 3` cap never tripped and the flow redialed
+until someone pressed 1. Now every no-ack, no-answer, busy or failed path goes
+straight to the "urgent alert" SMS.
+
+A Studio 409 (`20409`, an execution already active for that number) stores the
+conflicting SID instead of throwing a failed-send exception. Only a matching
+`flow.data.escalation_delivery_id` can adopt that execution as this request's
+acceptance. Otherwise the delivery waits as `blocked`; no active flow is ended or
+modified. Once that flow ends, the delivery goes back through the send check, so
+the cooldown above still applies.
 
 Connect/pool failures and 429 rejections retry with bounded backoff and Retry-After.
 Read/write timeouts, 5xx responses, malformed acceptance responses, and crash windows
