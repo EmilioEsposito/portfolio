@@ -154,13 +154,13 @@ def update_env(
     managed = set(values)
     if not destination.exists():
         managed.update(omit_on_copy)
-        # Refuse to propagate a hosted value renamed as the development key.
+        # Refuse to propagate an ambient key reused as the operations key.
         if omit_on_copy:
             settings = env_settings(source)
-            candidate = settings.get("LOCAL_PORTFOLIO_OPENROUTER_API_KEY")
+            candidate = settings.get("PORTFOLIO_OPENROUTER_API_KEY")
             if candidate and any(candidate == settings.get(name) for name in omit_on_copy):
                 raise WorktreeError(
-                    "LOCAL_PORTFOLIO_OPENROUTER_API_KEY must be a separate development credential"
+                    "PORTFOLIO_OPENROUTER_API_KEY must be a separate development credential"
                 )
     keys = "|".join(re.escape(key) for key in managed)
     content = "\n".join(
@@ -311,7 +311,7 @@ def runtime_env(state: dict, *, testing: bool = False) -> dict[str, str]:
             PYTHON_DOTENV_DISABLED="1",
             OPENAI_API_KEY="test-openai-key",
             SERNIA_ANTHROPIC_API_KEY="test-anthropic-key",
-            LOCAL_PORTFOLIO_OPENROUTER_API_KEY="test-openrouter-key",
+            PORTFOLIO_OPENROUTER_API_KEY="test-openrouter-key",
             LOGFIRE_SEND_TO_LOGFIRE="false",
         )
     return env
@@ -453,7 +453,7 @@ def provision(path: Path, *, once: bool = False) -> None:
                 "DATABASE_REQUIRE_SSL": "false",
                 "RAILWAY_ENVIRONMENT_NAME": "",
             },
-            omit_on_copy=("PORTFOLIO_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"),
+            omit_on_copy=("OPENROUTER_API_KEY",),
         )
         update_env(
             checkout.main / WEB_DIR / ".env",

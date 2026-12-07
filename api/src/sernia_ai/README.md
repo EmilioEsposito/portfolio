@@ -65,7 +65,7 @@ unless explicitly stated otherwise.
 
 | Model | Gateway | Key | Model string |
 |-------|---------|-----|--------------|
-| GPT-6 Luna (default) / GPT-5.6 Luna | **OpenRouter** | `PORTFOLIO_OPENROUTER_API_KEY` on Railway, `LOCAL_PORTFOLIO_OPENROUTER_API_KEY` locally | `openrouter:openai/gpt-6-luna` / `openrouter:openai/gpt-5.6-luna` |
+| GPT-6 Luna (default) / GPT-5.6 Luna | **OpenRouter** | `PORTFOLIO_OPENROUTER_API_KEY` (its own value in each environment) | `openrouter:openai/gpt-6-luna` / `openrouter:openai/gpt-5.6-luna` |
 | Claude Sonnet 4.6 / Opus 4.7 | **OpenRouter** | same | `openrouter:anthropic/claude-sonnet-4.6` / `openrouter:anthropic/claude-opus-4.7` |
 | Sub-agents (summarize / compact) | **OpenRouter** | same | `openrouter:anthropic/claude-haiku-4.5` |
 | Default escalation assessor (Luna, low) | **OpenRouter** | Same operations key as above | `openai/gpt-5.6-luna` |
