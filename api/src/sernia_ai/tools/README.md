@@ -181,7 +181,7 @@ the automatic SMS-webhook escalation pipeline (`analyze_for_twilio_escalation`).
 
 | Module | Description |
 |--------|-------------|
-| `google_tools.py` | Gmail (search, read, send), Calendar (list, create), Drive (search, read docs/sheets/PDFs). Core email routing (`EmailRouting`, `resolve_email_routing`) exported for scheduling. Email tools include: Zillow email boilerplate cleanup (`_clean_zillow_email`), and LLM summarization fallback (`_summarize_if_long`) that replaces hard truncation with Haiku-based summarization. Each email/thread message includes its Message ID for daisy-chaining with `send_email`'s `reply_to_message_id`. |
+| `google_tools.py` | Gmail (search, read, send, save a draft), Calendar (list, create), Drive (search, read docs/sheets/PDFs). Core email routing (`EmailRouting`, `resolve_email_routing`) exported for scheduling. Email tools include: Zillow email boilerplate cleanup (`_clean_zillow_email`), and LLM summarization fallback (`_summarize_if_long`) that replaces hard truncation with Haiku-based summarization. Each email/thread message includes its Message ID for daisy-chaining with `send_email`'s `reply_to_message_id`. See [Email drafts](#email-drafts-save_email_draft). |
 | `clickup_tools.py` | Task management and workspace member lookup. Use `clickup_list_members` to resolve names to IDs. Create accepts optional `assignee_ids` and otherwise leaves assignment to ClickUp. Update accepts `add_assignee_ids` and `remove_assignee_ids` together or independently. |
 | `db_search_tools.py` | Search past agent conversations and SMS history; chronological contact SMS history |
 | `code_tools.py` | `run_python`: Python sandbox (pydantic-monty 1.x) for math, formatting, data manipulation. See [Python sandbox](#python-sandbox-code_toolspy). |
@@ -189,6 +189,24 @@ the automatic SMS-webhook escalation pipeline (`analyze_for_twilio_escalation`).
 | `rental_listing_tools.py` | `rental_listings_read`, `rental_listing_update`, `showing_rules_update`, `rental_listing_history`, `rental_listing_zillow_ad_read`: read and change each rental unit's listing, meaning the next lease on offer (`asking_rent`, `next_lease_start_*`, `off_market_on`, `zillow_listing_url_*`, `preferred_showing_times`, `listing_description` (the Zillow ad's description as published), `public_facts`, `internal_notes`) and the showing rules, in the [`rental_listings`](../../rental_listings/README.md) tables. The Zillow lead agent's case is built from this. A deferred capability (`rental-listing-data`), so the tools appear after `load_capability`. Every change must pass the checks in `rental_listings/checks.py`; a new listing, an address, the listing description, a public fact, an internal note, or a Zillow ad link also needs HITL approval, and so does an off-market date that would cancel booked showings (the approval states how many showings and people texted); other typed fields are saved at once. `rental_listing_zillow_ad_read` reads a unit's live Zillow ad as text, through Jina Reader (`rental_listings/zillow_ad.py`), and returns it beside the listing, so the agent can propose changes from it, the ad's description copied into `listing_description` among them. Every save is recorded in `rental_listing_changes` with the user and the conversation. |
 | `showing_tools.py` | `showings_read`, `showing_book`, `showing_cancel`: tour times and showings from the [booking service](../../showing_bookings/README.md), the same code the Booking settings tab uses. A deferred capability (`showing-bookings`). See [Showings](#showings-showing_toolspy). |
 | `_logging.py` | Shared error logging wrapper for tool failures. Workspace file-tool errors (`WorkspaceToolError`) log at warn (not error) so they don't page; a missed edit (`WorkspaceEditMiss`) gets a "re-read the file, don't guess whitespace" hint, and repeated identical recoverable failures escalate with explicit STOP guidance. |
+
+## Email drafts (`save_email_draft`)
+
+`save_email_draft` (the model sees `google_save_email_draft`) saves an email in
+Gmail Drafts through `gmail/service.save_draft`, for a person to review and send
+from Gmail. It never asks for HITL approval, for any recipient: a draft reaches
+nobody until a person sends it, and it can be edited or discarded in Gmail.
+
+| Case | Where the draft is saved |
+|------|--------------------------|
+| A new email | The current user's own mailbox, or the one `user_email_account` names. This is not `send_email`'s routing: an external draft does not go to the shared mailbox unless asked. |
+| A reply (`reply_to_message_id`) | The thread of the message it answers, in the mailbox that holds it. The tool looks in the mailbox asked for, then the user's, then the shared one, because Gmail's thread ID means nothing in another mailbox. A message found in none of them saves nothing. |
+| A revision (`draft_id`) | The same draft, replaced whole. The model passes every field again. A draft that was sent or deleted is reported, not recreated. |
+
+The result names the mailbox and the draft ID, and carries a link: the thread
+for a reply, the Drafts folder otherwise. The link uses `authuser=<mailbox>`, so
+it opens the right account in a browser signed in to several. `to` may be empty
+and `cc` is supported; `send_email` has no `cc`.
 
 ## Showings (`showing_tools.py`)
 

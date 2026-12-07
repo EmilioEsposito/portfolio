@@ -41,7 +41,7 @@ especially [HTTP deployment](https://gofastmcp.com/deployment/http) and
 | Client | Upstream source | Intentional difference |
 | --- | --- | --- |
 | `google_auth.py` | `api/src/google/common/service_account_auth.py` | No FastAPI exceptions. |
-| `gmail.py` | `api/src/google/gmail/service.py` | Send/read primitives, without webhook plumbing. |
+| `gmail.py` | `api/src/google/gmail/service.py` | Send/draft/read primitives, without webhook plumbing. Drafts also carry `plain_text_as_html` (`gmail/content.py`) and the reply lookup (`gmail/threading.py`). |
 | `quo.py` | `api/src/open_phone/service.py` | Contact read/cache, without DB sync. |
 | `_fuzzy.py` | `api/src/utils/fuzzy_json.py` | Shared fuzzy-search helper. |
 | `git_sync.py` | `api/src/sernia_ai/memory/git_sync.py` | MCP commit author/message prefixes. |
@@ -67,7 +67,7 @@ require the email-domain identity check. Preserve the tests in `test_auth.py`.
 
 Which writes need a card: an action that reaches people outside the team or
 cannot be undone (an SMS, an email, a deletion, a showing booked or cancelled). A change that stays inside
-the team and can be put back (a rental listing, a task) is saved at once, and
+the team and can be put back (a rental listing, a task, an email draft) is saved at once, and
 whether the person is asked first is the client's setting, not this service's
 (Claude asks before a tool set to "Always ask", and in its default Auto mode may
 run one without asking); give such tools accurate `ToolAnnotations`. Do not add a card to a reversible internal write,

@@ -378,6 +378,56 @@ class TestInstructionsStableWithinRun:
         )
 
     @pytest.mark.asyncio
+    async def test_an_email_draft_to_an_outside_address_is_saved_without_approval(
+        self, deps, monkeypatch
+    ):
+        """`google_send_email` to this address would pause for a person; a draft must not."""
+        from unittest.mock import AsyncMock
+
+        from pydantic_ai.messages import (
+            ModelMessage,
+            ModelRequest,
+            ModelResponse,
+            TextPart,
+            ToolCallPart,
+            ToolReturnPart,
+        )
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        from api.src.sernia_ai.tools import google_tools
+
+        save = AsyncMock(return_value={"id": "r-1", "message": {"id": "m-1", "threadId": "t-1"}})
+        monkeypatch.setattr(google_tools, "_save_draft", save)
+        monkeypatch.setattr(google_tools, "get_delegated_credentials", lambda **_: object())
+
+        def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            assert "google_save_email_draft" in {tool.name for tool in info.function_tools}
+            if len(messages) == 1:
+                return ModelResponse(
+                    parts=[
+                        ToolCallPart(
+                            "google_save_email_draft",
+                            {"to": ["tenant@example.com"], "subject": "Lease", "body": "Hi"},
+                        )
+                    ]
+                )
+            return ModelResponse(parts=[TextPart("Saved.")])
+
+        with sernia_agent.override(native_tools=[]):
+            result = await sernia_agent.run("Draft it.", deps=deps, model=FunctionModel(model))
+
+        assert result.output == "Saved."  # a str, not a request for approval
+        save.assert_awaited_once()
+        (returned,) = [
+            part
+            for message in result.all_messages()
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        assert "Draft saved in" in returned.content and "Nothing was sent" in returned.content
+
+    @pytest.mark.asyncio
     async def test_agent_offers_skills_and_loads_one_with_load_capability(self, deps):
         """The path a scheduled run takes: read the catalog, load a skill, act on it."""
         from pydantic_ai.messages import (

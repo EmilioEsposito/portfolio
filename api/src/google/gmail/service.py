@@ -63,12 +63,21 @@ def _build_mime(message_text: str, message_html: str | None):
     return part
 
 
+def _set_recipients(message, to: str, cc: str | None) -> None:
+    """Set To and Cc, leaving out an empty one (a draft may have no recipient yet)."""
+    if to:
+        message["to"] = to
+    if cc:
+        message["cc"] = cc
+
+
 def create_message(
     sender: str,
     to: str,
     subject: str,
     message_text: str,
     message_html: str | None = None,
+    cc: str | None = None,
 ):
     """
     Creates a message for an email.
@@ -82,12 +91,13 @@ def create_message(
         message_html: Optional HTML body. Left out, the HTML part is the text
             as very plain HTML; either way the message is sent as
             ``multipart/alternative`` with both parts (see ``_build_mime``).
+        cc: Optional Cc addresses, comma-separated.
 
     Returns:
         An object containing a base64url encoded email object.
     """
     message = _build_mime(message_text, message_html)
-    message["to"] = to
+    _set_recipients(message, to, cc)
     message["from"] = sender
     message["subject"] = subject
 
@@ -105,10 +115,11 @@ def create_reply_message(
     in_reply_to: str,
     references: str,
     message_html: str | None = None,
+    cc: str | None = None,
 ) -> dict:
     """Create a MIME message with threading headers for replying."""
     message = _build_mime(message_text, message_html)
-    message["to"] = to
+    _set_recipients(message, to, cc)
     message["from"] = sender
     message["subject"] = subject
     message["In-Reply-To"] = in_reply_to
@@ -192,6 +203,65 @@ async def send_email(
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to send email: {str(e)}")
+
+
+async def save_draft(
+    to: str,
+    subject: str,
+    message_text: str,
+    sender: str,
+    credentials: Credentials | service_account.Credentials,
+    cc: str | None = None,
+    thread_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+    message_html: str | None = None,
+    draft_id: str | None = None,
+) -> dict:
+    """Save an email as a draft in the mailbox the credentials are for. Nothing is sent.
+
+    The message is built the way ``send_email`` builds it, so a draft a person
+    sends from Gmail reads the same as one sent through the API.
+
+    Args:
+        to: Recipient addresses, comma-separated. May be empty.
+        subject: The subject line.
+        message_text: The plain-text body.
+        sender: The mailbox's own address, used as From.
+        credentials: Credentials for the mailbox that will hold the draft.
+        cc: Optional Cc addresses, comma-separated.
+        thread_id: Optional Gmail thread to keep the draft in. It is specific
+            to the mailbox, so it must come from the same one.
+        in_reply_to: Optional RFC 2822 Message-ID of the email being replied to.
+        references: Optional RFC 2822 References header chain.
+        message_html: Optional HTML body (see ``_build_mime``).
+        draft_id: Optional ID of an existing draft. Given, that draft's whole
+            content is replaced; left out, a new draft is created.
+
+    Returns:
+        Gmail's draft resource: ``{"id": <draft id>, "message": {"id", "threadId", ...}}``.
+
+    Raises:
+        googleapiclient.errors.HttpError: Gmail refused the request (404 when
+            ``draft_id`` names no draft in this mailbox).
+    """
+    if in_reply_to and references:
+        message = create_reply_message(
+            sender, to, subject, message_text, in_reply_to, references, message_html, cc
+        )
+    else:
+        message = create_message(sender, to, subject, message_text, message_html, cc)
+    if thread_id:
+        message["threadId"] = thread_id
+
+    drafts = get_gmail_service(credentials).users().drafts()
+    body = {"message": message}
+    request = (
+        drafts.update(userId="me", id=draft_id, body=body)
+        if draft_id
+        else drafts.create(userId="me", body=body)
+    )
+    return await run_in_threadpool(request.execute)
 
 
 async def get_email_changes(gmail_service, history_id: str, user_id: str = "me"):
