@@ -41,6 +41,15 @@ same words with one `<br>` per line break and links on web addresses, the shape
 Gmail's compose produces. Mail clients show that part and wrap to their own
 width.
 
+HTML a caller gives goes through `content.email_body_html` first. Models tend
+to write a whole page, with a `<body>` styled with padding and a font. Gmail
+keeps the body's styles on a box around the message, so the email arrived
+indented by the padding and in the model's font, unlike mail written in Gmail
+(found on a leasing checklist sent 2026-12-07). The function keeps the body's
+content, drops page-only markup (`<head>`, `<style>`, doctype, comments) and
+takes spacing, width, background, border, font and colour off an element that
+wraps the whole message. Formatting inside the message stays.
+
 Zillow's relay (`@convo.zillow.com`) passes on whichever part it is given. Two
 replies sent to a test lead's relay address the same day, read from the lead's
 mailbox:
