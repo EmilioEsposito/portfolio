@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
 import {
@@ -11,6 +11,13 @@ import { Label } from "~/components/ui/label";
 import { cn } from "~/lib/utils";
 import { LEAD_NEEDS_A_PERSON, LEAD_REPLY } from "~/sites/team/lib/lead-hand-off";
 import { MessageEditSheet } from "~/sites/team/components/chat/message-edit-sheet";
+import {
+  htmlFromArgs,
+  messageFromArgs,
+  overrideArgs,
+  type MessageEdit,
+} from "~/sites/team/lib/approval-edits";
+import { browserEmailHtml } from "~/sites/team/lib/email-html";
 import {
   AlertCircle,
   CheckCircle2,
@@ -61,9 +68,8 @@ export function convertAllPendingFromApi(
 }
 
 /** Decision state for a single pending approval */
-interface ApprovalItemDecision {
+interface ApprovalItemDecision extends MessageEdit {
   approved: boolean | null; // null = undecided
-  editedBody?: string;
 }
 
 export interface ApprovalDecisionPayload {
@@ -123,11 +129,36 @@ function getToolSummary(p: PendingApproval): string {
   return p.toolName;
 }
 
-/** Get the message body from tool args */
-function getMessageFromArgs(args: Record<string, any>): { key: string; value: string } {
-  if (args?.message !== undefined) return { key: "message", value: args.message };
-  if (args?.body !== undefined) return { key: "body", value: args.body };
-  return { key: "", value: "" };
+/**
+ * An email's HTML body as its recipient will see it. Until the page has
+ * cleaned the HTML, and wherever it cannot, the plain-text body shows instead.
+ */
+function EmailHtmlPreview({ html, text }: { html: string; text: string }) {
+  const [safeHtml, setSafeHtml] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    setSafeHtml(browserEmailHtml()?.forDisplay(html) ?? null);
+  }, [html]);
+
+  if (safeHtml === null) {
+    return (
+      <p className="p-2 bg-muted/50 rounded border text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {text}
+      </p>
+    );
+  }
+  return (
+    <div
+      className="email-paper overflow-x-auto rounded border p-3 text-sm"
+      // A link opens beside the conversation, never in place of it.
+      onClick={(event) => {
+        const link = (event.target as Element).closest?.("a[href]");
+        if (!link) return;
+        event.preventDefault();
+        window.open((link as HTMLAnchorElement).href, "_blank", "noopener,noreferrer");
+      }}
+      dangerouslySetInnerHTML={{ __html: safeHtml }}
+    />
+  );
 }
 
 /**
@@ -175,10 +206,14 @@ export function ToolApprovalCard({
     }));
   };
 
-  const setItemEditedBody = (toolCallId: string, editedBody: string) => {
+  const setItemEdit = (toolCallId: string, edit: MessageEdit) => {
     setDecisions((prev) => ({
       ...prev,
-      [toolCallId]: { ...prev[toolCallId], editedBody },
+      [toolCallId]: {
+        approved: prev[toolCallId].approved,
+        editedBody: edit.editedBody,
+        editedHtml: edit.editedHtml,
+      },
     }));
   };
 
@@ -211,16 +246,10 @@ export function ToolApprovalCard({
     await submitDecisions(
       pendingList.map((p) => {
         const d = decisions[p.toolCallId];
-        const { key: msgKey, value: originalValue } = getMessageFromArgs(p.args);
-        const overrideArgs =
-          d.editedBody && d.editedBody !== originalValue
-            ? { [msgKey]: d.editedBody }
-            : undefined;
-
         return {
           tool_call_id: p.toolCallId,
           approved: d.approved === true,
-          override_args: overrideArgs,
+          override_args: overrideArgs(p.args, d),
           reason: d.approved ? undefined : "Denied by user",
         };
       }),
@@ -295,7 +324,7 @@ export function ToolApprovalCard({
             isExpanded={expandedId === p.toolCallId}
             onToggleExpand={() => setExpandedId(expandedId === p.toolCallId ? null : p.toolCallId)}
             onSetDecision={(approved) => setItemDecision(p.toolCallId, approved)}
-            onSetEditedBody={(body) => setItemEditedBody(p.toolCallId, body)}
+            onSetEdit={(edit) => setItemEdit(p.toolCallId, edit)}
             disabled={isDisabled}
             showIndex={hasMultiple}
           />
@@ -432,7 +461,7 @@ function ApprovalItem({
   isExpanded,
   onToggleExpand,
   onSetDecision,
-  onSetEditedBody,
+  onSetEdit,
   disabled,
   showIndex,
 }: {
@@ -442,17 +471,22 @@ function ApprovalItem({
   isExpanded: boolean;
   onToggleExpand: () => void;
   onSetDecision: (approved: boolean) => void;
-  onSetEditedBody: (body: string) => void;
+  /** Replace this card's edit; `{}` puts the draft back. */
+  onSetEdit: (edit: MessageEdit) => void;
   disabled: boolean;
   showIndex: boolean;
 }) {
-  const { value: msgValue } = getMessageFromArgs(item.args);
+  const { value: msgValue } = messageFromArgs(item.args);
   const hasMessageArg = msgValue !== "";
+  // An email with an HTML body is shown and edited as that HTML.
+  const draftHtml = htmlFromArgs(item.args);
+  const isHtml = draftHtml !== "";
+  const subject = typeof item.args?.subject === "string" ? item.args.subject : "";
   // A Zillow lead's reply is the lead agent's draft, not Sernia AI's.
   const author = item.toolName === LEAD_REPLY ? "The lead agent" : "Sernia AI";
   const [isEditing, setIsEditing] = useState(false);
   const editedBody = decision.editedBody ?? msgValue;
-  const isEdited = editedBody !== msgValue;
+  const isEdited = isHtml ? decision.editedHtml !== undefined : editedBody !== msgValue;
 
   // Decision indicator
   const decisionIcon =
@@ -518,9 +552,18 @@ function ApprovalItem({
                   Edit
                 </Button>
               </div>
-              <p className="p-2 bg-muted/50 rounded border text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {editedBody}
-              </p>
+              {subject && (
+                <p className="mb-1 text-xs [overflow-wrap:anywhere]">
+                  <span className="text-muted-foreground">Subject:</span> {subject}
+                </p>
+              )}
+              {isHtml ? (
+                <EmailHtmlPreview html={decision.editedHtml ?? draftHtml} text={editedBody} />
+              ) : (
+                <p className="p-2 bg-muted/50 rounded border text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {editedBody}
+                </p>
+              )}
               {isEdited && (
                 <div className="mt-1 flex items-center justify-between gap-2 text-xs text-amber-600 dark:text-amber-400">
                   <span>Your version replaces {author === "Sernia AI" ? "Sernia AI" : "the lead agent"}&rsquo;s draft.</span>
@@ -528,7 +571,7 @@ function ApprovalItem({
                     variant="ghost"
                     size="sm"
                     className="h-7 shrink-0 gap-1 px-2 text-xs"
-                    onClick={() => onSetEditedBody(msgValue)}
+                    onClick={() => onSetEdit({})}
                     disabled={disabled}
                   >
                     <RotateCcw className="w-3 h-3" />
@@ -542,7 +585,17 @@ function ApprovalItem({
                 recipient={getToolSummary(item)}
                 draft={msgValue}
                 value={editedBody}
-                onSave={onSetEditedBody}
+                onSave={(body) => onSetEdit({ editedBody: body })}
+                html={
+                  isHtml
+                    ? {
+                        draft: draftHtml,
+                        value: decision.editedHtml ?? draftHtml,
+                        onSave: (edit) =>
+                          onSetEdit(edit ? { editedHtml: edit.html, editedBody: edit.text } : {}),
+                      }
+                    : undefined
+                }
                 author={author}
               />
             </div>
