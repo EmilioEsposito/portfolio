@@ -177,6 +177,25 @@ logs the conversation ID + message to Logfire. The underlying flow execution is
 `trigger_twilio_escalation()` in `api/src/open_phone/escalate.py`, shared with
 the automatic SMS-webhook escalation pipeline (`analyze_for_twilio_escalation`).
 
+## Email bodies (`body`, `body_html`)
+
+`send_email` takes the email twice: `body` as plain text, always, and `body_html`
+when formatting helps the reader. The model reads when to write which from the
+descriptions of those two parameters, and that wording is in one place:
+`EmailBodyText` and `EmailBodyHtml` in `google_tools.py`. A tool that writes an
+email takes those types for its `body` and `body_html` instead of describing
+them again; `test_email_body_rule.py` fails for one that does not.
+
+| Email | `body_html` |
+|-------|-------------|
+| Has structure: a list of steps or items, more than one section, a table, a link shown as link text | Given, as simple HTML (`p`, `ul`, `ol`, `table`, `a`, `b`) with inline styles only where needed, such as table borders. No images, no `<style>` block. |
+| A note of one or two sentences | Left empty. The Gmail service sends the text with a matching plain HTML part. |
+
+Styles are inline because mail apps drop `<style>` blocks, and there are no
+images so the email reads in full without anything being fetched. A change to
+the wording changes what the agent writes, so check it against the real model.
+`schedule_email` takes plain text only.
+
 ## Other Tool Modules
 
 | Module | Description |
