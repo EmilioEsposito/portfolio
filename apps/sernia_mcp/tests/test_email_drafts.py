@@ -95,6 +95,34 @@ def test_a_new_draft_is_created_with_both_body_parts():
     assert '<a href="https://example.com/lease">' in html.get_payload(decode=True).decode()
 
 
+def test_a_page_of_html_is_saved_as_the_body_content_alone():
+    """Gmail keeps a <body>'s styles on a box around the message, indenting it."""
+    service = _service()
+    gmail_client.save_draft_via_service(
+        service,
+        to=TENANT,
+        subject="Checklist",
+        message_text="Hi Jane!",
+        message_html=(
+            "<!DOCTYPE html><html><head><style>p{color:red}</style></head>"
+            '<body style="margin:0; padding:24px 32px; font-family:Arial; font-size:14px">'
+            '<div style="max-width:600px; margin:0 auto; color:#333; direction:ltr">'
+            '<p style="margin:0 0 14px;">Hi Jane!</p></div></body></html>'
+        ),
+        sender=MAILBOX,
+    )
+    _, html = _decoded(_drafts(service).create.call_args).get_payload()
+    assert html.get_payload(decode=True).decode() == (
+        '<div style="direction:ltr"><p style="margin:0 0 14px;">Hi Jane!</p></div>'
+    )
+
+
+def test_html_without_a_page_wrapper_is_saved_as_given():
+    assert gmail_client.email_body_html("<p>Hi</p><ul><li>One<br></li></ul>") == (
+        "<p>Hi</p><ul><li>One<br></li></ul>"
+    )
+
+
 def test_a_draft_may_have_no_recipient_yet():
     service = _service()
     gmail_client.save_draft_via_service(
