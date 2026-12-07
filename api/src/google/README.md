@@ -139,6 +139,12 @@ await send_email(
 
 ```
 
+`save_draft` takes the same message fields and saves the email in the mailbox's
+Drafts instead of sending it. It returns Gmail's draft resource; pass that
+draft's `id` back as `draft_id` to replace it. See
+[the Sernia AI tool](../sernia_ai/tools/README.md#email-drafts-save_email_draft)
+for where a draft is saved.
+
 ## API Endpoints
 
 Coming soon...

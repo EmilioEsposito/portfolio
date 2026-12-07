@@ -43,6 +43,7 @@ async def test_expected_tools_exposed():
         "google_search_emails",
         "google_read_email",
         "google_read_email_thread",
+        "google_save_email_draft",
         "google_search_drive",
         "google_read_sheet",
         "google_read_doc",

@@ -66,3 +66,14 @@ class EmailSendResult(BaseModel):
     subject: str
     from_address: str
     message_id: str | None
+
+
+class EmailDraftResult(BaseModel):
+    """Result of a save_email_draft_core call. Nothing was sent."""
+
+    mailbox: str
+    draft_id: str | None
+    thread_id: str | None
+    replaced: bool  # True when an existing draft was replaced
+    in_thread: bool  # True for a reply draft, which sits in the thread it answers
+    link: str  # Opens the thread (a reply) or the Drafts folder in Gmail on the web

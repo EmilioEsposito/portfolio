@@ -4,7 +4,7 @@ HTTP [Model Context Protocol](https://modelcontextprotocol.io/) server exposing 
 
 Self-contained Python service, deployable as its own Railway service with separate production and development endpoints. Uses [FastMCP](https://gofastmcp.com/) with Clerk OAuth for auth and the [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) extension for human-in-the-loop approvals on destructive sends.
 
-> **Design intent:** read-mostly with a small, gated surface for writes. What a write needs depends on what a mistake costs. A change that stays inside the team and can be put back (a rental listing, a task) is saved at once; whether the person is asked first is the client's setting, not this service's. An action that reaches people outside the team or cannot be undone (an SMS, an email, a deletion) waits for a click on an Approve / Reject card. See [Approval cards](#approval-cards) for what a card does and does not guarantee.
+> **Design intent:** read-mostly with a small, gated surface for writes. What a write needs depends on what a mistake costs. A change that stays inside the team and can be put back (a rental listing, a task, an email draft) is saved at once; whether the person is asked first is the client's setting, not this service's. An action that reaches people outside the team or cannot be undone (an SMS, an email, a deletion) waits for a click on an Approve / Reject card. See [Approval cards](#approval-cards) for what a card does and does not guarantee.
 
 ## Tools
 
@@ -40,6 +40,7 @@ The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that 
 | `google_search_emails` | read | Gmail search syntax (`from:`, `subject:`, etc.) |
 | `google_read_email` | read | Full body + headers by message ID |
 | `google_send_email` | **card** | Returns Approve/Reject card. No send without click. |
+| `google_save_email_draft` | write | Saves an email in Gmail Drafts for a person to send; nothing is sent, so no card. A reply (`reply_to_message_id`) is saved in the thread it answers. `draft_id` replaces an earlier draft. Takes `cc` and `body_html`, which the send tool does not. |
 
 ### Rental listings
 
