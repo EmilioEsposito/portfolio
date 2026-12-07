@@ -93,7 +93,11 @@ EmailBodyHtml = Annotated[
             "written. Write simple HTML (p, ul, ol, table, a, b, with a bold line to "
             "head a section), styled only with inline style attributes and only where "
             "needed, such as table borders and cell padding. No images, no <style> "
-            "block, and colour only where it carries meaning."
+            "block, and colour only where it carries meaning. Write only the body's "
+            "content, the way an email written in Gmail looks: no <html>, <head>, "
+            "<body> or other element around the whole email, and no padding, margin, "
+            "width, background, font or colour for the email as a whole; the reader's "
+            "mail app sets those."
         ),
     ),
 ]

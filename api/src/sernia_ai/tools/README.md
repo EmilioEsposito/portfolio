@@ -189,19 +189,30 @@ them again; `test_email_body_rule.py` fails for one that does not.
 
 | Email | `body_html` |
 |-------|-------------|
-| Has structure: steps or items to list, the same details for several items (a table), more than one section, a link shown as link text | Given, as simple HTML (`p`, `ul`, `ol`, `table`, `a`, `b`) with inline styles only where needed, such as table borders. No images, no `<style>` block. |
+| Has structure: steps or items to list, the same details for several items (a table), more than one section, a link shown as link text | Given, as simple HTML (`p`, `ul`, `ol`, `table`, `a`, `b`) with inline styles only where needed, such as table borders. No images, no `<style>` block. Content only: no `<html>`, `<head>`, `<body>` or other element around the whole email, and no padding, margin, width, background, font or colour for the email as a whole. |
 | A note of one or two sentences | Left empty. The Gmail service sends the text with a matching plain HTML part. |
 
 Styles are inline because mail apps drop `<style>` blocks, and there are no
 images so the email reads in full without anything being fetched.
 `schedule_email` takes plain text only.
 
+The HTML is the email's content only. A `<body>` or a wrapping `<div>` that
+carries padding, a width or a font shows in Gmail as a block set in from the
+reader's other mail, in a typeface of its own. A request or a skill can ask for
+exactly that. Given a style guide with a padded `<body>`, the real model wrote
+that `<body>` in two runs of two on the wording before this section existed and
+in none of seven on this one; the guide's font and size went on each paragraph
+and list instead. Asked only for "14px text", it put the size on one wrapping
+`<div>` in four runs of four without the content-only sentence and in one run
+of six with it, that one without padding.
+
 A change to the wording changes what the agent writes, so check it against the
 real model, more than once per email. The first version named "a table" as a
 reason for HTML, and a three-unit rent summary came back as plain lines in one
 run of two: the model had to decide on a table before the rule applied.
 Describing the content instead ("the same details for several items") gave a
-table in eight runs of eight across the two tools.
+table in eight runs of eight across the two tools. With the content-only
+sentence added it was a table in nine runs of ten and an HTML list in the other.
 
 ## Other Tool Modules
 
