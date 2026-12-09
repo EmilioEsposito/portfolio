@@ -92,6 +92,20 @@ class TestEnqueue:
         wake.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_home_report_does_not_queue_or_wake_worker(self, monkeypatch):
+        wake = AsyncMock()
+        monkeypatch.setattr(queue.wakeups, "wake", wake)
+
+        assert not await queue.enqueue_zillow_email(
+            message_id="home-report",
+            thread_id="home-report-thread",
+            subject="Your Home Report for 1 Main St - Zestimate and Neighborhood Updates",
+            from_address="Zillow <my-home@mail.zillow.com>",
+        )
+        assert await rows() == {}
+        wake.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_redelivery_of_the_same_email_queues_it_once(self):
         """Pub/Sub is at-least-once and label changes re-notify the same email."""
         assert await queue.enqueue_zillow_email(
