@@ -42,7 +42,7 @@
     "compression": "^1.8.2",
     "date-fns": "^2.30.0",
     "dompurify": "3.5.0",
-    "express": "^4.22.1",
+    "express": "4.22.2",
     "framer-motion": "^12.38.0",
     "isbot": "^5.1.37",
     "lucide-react": "^0.460.0",
