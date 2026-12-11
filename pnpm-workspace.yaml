@@ -32,7 +32,8 @@ overrides:
   "ip-address@<10.7.4": "^10.7.4"
   "postcss@<8.5.18": "^8.5.18"
   "proxy-addr@>=1.1.0 <2.0.8": "^2.0.8"
-  "tar@<7.5.21": "^7.5.21"
+  "tar@>=7.0.0 <8.0.2": "8.0.2"
+  "cross-spawn@>=7.0.0 <7.1.2": "7.1.2"
   "shell-quote@<1.9.0": "^1.9.0"
   "hono@<4.13.7": "^4.13.7"
   "ws@>=6 <7": "^6.2.4"
@@ -44,7 +45,7 @@ overrides:
   "@clerk/clerk-js@>=5 <6": "^5.125.10"
 
   # October 2026 Dependabot fixes; major API consumers are regression-tested.
-  "dompurify@<3.4.17": "3.4.17"
+  "dompurify@<3.5.0": "3.5.0"
   "@modelcontextprotocol/sdk@<1.32.0": "1.32.0"
   "compression@<1.8.2": "1.8.2"
   "postcss-selector-parser@>=7 <7.1.6": "7.1.6"
