@@ -40,12 +40,14 @@ Two kinds of caller (``rental_listing_caller``):
 
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from clerk_backend_api import User
 from clerk_backend_api.security.types import TokenPrefix
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.exc import IntegrityError
 
 from api.src.database.database import DBSession
@@ -103,6 +105,8 @@ class ListingSave(BaseModel):
     listing: RentalListing
     # The listing as the caller last read it. Leave out to save regardless.
     based_on: RentalListing | None = None
+    # Only the off-market switch in the editor opts in, never routine edits.
+    archive_leads: StrictBool = False
     # What the person agreed an off-market date cancels: the counts from the
     # 409 ``cancels_showings`` they were shown. Saved only if they still hold.
     confirm_cancellations: cancelling.OffMarketEffect | bool | None = None
@@ -283,6 +287,16 @@ async def update_listing(
     if dry_run:
         return await _checked_only(session, body.listing)
     try:
+        if body.archive_leads and body.listing.off_market_on is not None:
+            from api.src.zillow_leads.inbox import archive_listing_leads
+
+            rules = await service.read_showing_rules(session)
+            now = datetime.now(UTC)
+            today = now.astimezone(ZoneInfo(rules.timezone)).date()
+            if body.listing.off_market_on <= today and (
+                current.off_market_on is None or current.off_market_on > today
+            ):
+                await archive_listing_leads(session, current.unit, now)
         await service.save_listing(
             session, body.listing, changed_by=_person(caller.user), source=caller.source
         )

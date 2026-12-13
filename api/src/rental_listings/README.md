@@ -93,7 +93,7 @@ in any of the three kinds of text.
 
 ## Edit screen and endpoints
 
-The Rental Listings page (`/team/leads/listings`, linked from the Zillow
+The Rental units page (`/team/leads/listings`, linked from the Zillow
 Leads Agent architecture page and the Sernia conversation sidebar) edits each listing's fields and the showing rules, and shows the
 history. It calls these endpoints, and so does the Sernia MCP service. They
 are open to signed-in Sernia users, the same as the admin settings, by two
@@ -114,6 +114,13 @@ routes (`rental_listing_caller` in `routes.py`):
 | `GET /api/rental-listings/history?subject=&limit=` | Changes, newest first: one unit, `showing_rules`, or everything |
 | `GET /api/rental-listings/zillow-ad/{unit}` | The unit's live Zillow ad as text, read now from its public link. Saves nothing. 424 with the reason when the page cannot be read |
 
+- When an active unit goes off market, the editor checks **Archive all active
+  leads** by default. Uncheck it for a temporary pause. The listing PUT accepts
+  `archive_leads: true` only as an explicit request. It archives matching inbox
+  threads in the listing transaction when the unit moves from active to off
+  market today in the showing time zone. An omitted flag, dry run, refused
+  save, future date or subsequent edit to an inactive unit leaves leads alone.
+  The usual confirmation for cancelling showings applies either way.
 - A write records the signed-in person as `changed_by`, and
   `rental listings screen` or `Sernia MCP` as `source`.
 - A write with `?dry_run=true` runs every check, including `based_on`, and

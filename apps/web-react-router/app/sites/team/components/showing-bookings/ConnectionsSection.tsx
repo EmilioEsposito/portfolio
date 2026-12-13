@@ -190,6 +190,7 @@ export function ConnectionsSection() {
     setSearchParams(
       (params) => {
         params.delete("calendar");
+        params.set("view", "team");
         return params;
       },
       { replace: true, preventScrollReset: true },

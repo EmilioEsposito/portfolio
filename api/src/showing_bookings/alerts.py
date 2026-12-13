@@ -50,8 +50,8 @@ STUCK_AFTER = timedelta(minutes=10)
 HELD_STUCK_AFTER = holds.REPORT_WAIT + STUCK_AFTER
 LOOKBACK = timedelta(days=2)
 PER_RUN = 20
-# Where the alert opens: the Booking settings tab, whose Messages list shows it.
-TAB_PATH = team_links.LEAD_BOOKINGS_PATH
+# Open the Messages view, where the failed or stuck notice appears.
+TAB_PATH = f"{team_links.LEAD_BOOKINGS_PATH}?view=messages"
 FAILED_STATUSES = ("failed", "unknown")
 
 

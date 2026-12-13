@@ -75,7 +75,7 @@ and have no redirects.
 | All conversations | `/team/admin` |
 | Message tenants | `/team/tenants` |
 | Scheduler | `/team/scheduler` |
-| Lead agent: the leads list and each lead's page, listing data, agent settings, booking settings, how it works | `/team/leads`, `/team/leads/threads/<thread id>`, `/team/leads/listings`, `/team/leads/settings`, `/team/leads/bookings`, `/team/leads/overview` |
+| Listings (Lead inbox, individual lead, Rental units, AI lead agent, Bookings, How it works) | `/team/leads`, `/team/leads/threads/<thread id>`, `/team/leads/listings`, `/team/leads/settings`, `/team/leads/bookings`, `/team/leads/overview` |
 
 - Where: on a Sernia host always, whether or not the public pages are switched
   on, and on any other host only outside production (`RAILWAY_ENVIRONMENT_NAME`
@@ -114,7 +114,7 @@ and have no redirects.
   when the app returns to the screen, once a minute at most, at once on the
   team home and after a change in the chat; the Tasks page hands over its own
   list instead of a second read.
-- The lead agent overview (`/team/leads`) and the portfolio's write-up
+- The lead agent overview (`/team/leads/overview`) and the portfolio's write-up
   (`/systems/leasing-leads`) render the same `app/components/leasing-overview.tsx`.
 - Installed app and notifications: the manifest and service worker are
   `public/team/manifest.json` and `public/team/sw.js`, so the worker's scope is
@@ -130,24 +130,32 @@ and go to `http://localhost:<web port>/team` or
 `http://serniacapital.localhost:<web port>/team`. Sign-in uses the development
 Clerk instance in `apps/web-react-router/.env`.
 
+### Listings
+
+The sidebar and compact mobile navigation share the destinations in
+`lib/team-sections.ts`. The diagram is under **How it works**.
+
+- **Lead inbox** supports a left swipe, an Archive button and Undo. Archived
+  leads are shared across the team and can be restored. A new lead agent run
+  returns the thread to Active. See the [inbox API](../../api/src/zillow_leads/README.md#the-lead-inbox).
+- **Rental units** edits unit details and showing rules. The Active switch
+  sets or clears `off_market_on` in the showing time zone. Taking a unit off
+  market offers to archive its leads and asks before cancelling showings.
+  Audit history is collapsed and can include all units and rules. Manage
+  Zillow ads separately.
+- **AI lead agent** controls approvals, automatic replies and timing.
+- **Bookings** opens on Showings, with Messages, Team and Settings under
+  `?view=messages`, `?view=team` and `?view=settings`. Calendar callbacks
+  open Team and `#showing-<id>` links open Showings. Booking components live
+  in `app/sites/team/components/showing-bookings/`. The page loader reads
+  `SERNIA_PUBLIC_PAGES_ENABLED` for the web app.
+
 ## Public experiences
 
 - `/`: portfolio and selected work.
 - `/multi-agent-chat`: agent showcase with streamed execution activity.
 - `/systems/leasing-leads`: Zillow Leads Agent architecture, who is told what about a showing, what is left to people, and evaluation links. Public and server-rendered, with no sign-in; a line points Sernia staff to `https://serniacapital.com/team`.
 - `/calendly`: meeting scheduling.
-
-On [Rental listings](https://serniacapital.com/team/leads/listings), select a unit,
-change **Active** and save. The unit list shows saved status. Turning the switch
-off sets `off_market_on` to today in the showing rules’ time zone, and turning it
-on clears the date. Existing future dates stay in effect unless removed. The
-editor asks before cancelling booked showings. Zillow ads are managed separately.
-
-The team's Booking settings page (`/team/leads/bookings`) covers who can book, what a
-booking sends, captured messages and sending them by hand, the messages' history, calendar
-connections, showing agents and showings (`app/sites/team/components/showing-bookings/`; what it
-decides is in `app/sites/team/lib/showing-bookings.ts`, unit tested). Its loader says whether this
-environment serves the public booking pages (`SERNIA_PUBLIC_PAGES_ENABLED`), which the API does not know.
 
 The retired `/ai-email-responder` and `/ai-email-responder/architecture` URLs
 permanently redirect to `/systems/leasing-leads`. Their fictional drafting API

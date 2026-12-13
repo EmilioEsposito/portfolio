@@ -328,17 +328,9 @@ export function ShowingsSection({
   return (
     <section aria-labelledby="showings-heading" className="rounded-xl border p-5 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 id="showings-heading" className="text-xl font-semibold">
-            Showings
-          </h3>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">
-            The times each unit on offer is offering right now, in the order they are offered: joins first, then
-            preferred times, then the rest. Then the showings booked from the last 3 days to 14 days ahead, with who
-            is coming: add a booking for someone who called, change a showing&rsquo;s host, and mark who came once it
-            has started.
-          </p>
-        </div>
+        <h3 id="showings-heading" className="text-xl font-semibold">
+          Showings
+        </h3>
         <Button variant="outline" size="sm" className="gap-1.5" disabled={loading} onClick={() => void load()}>
           <RefreshCw className={cn("size-3.5", loading && "animate-spin")} aria-hidden="true" />
           Refresh
@@ -373,41 +365,8 @@ export function ShowingsSection({
             </p>
           )}
 
-          <h4 className="mt-5 text-sm font-semibold">Agents&rsquo; calendars</h4>
-          {times.agents.length === 0 ? (
-            <p className="mt-1 text-sm text-muted-foreground">No showing agents. Add one under Showing agents.</p>
-          ) : (
-            <ul className="mt-2 space-y-1.5 text-sm">
-              {times.agents.map((agent) => (
-                <li key={agent.agent_id} className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{agent.name}</span>
-                  <Badge variant="outline" className={cn("font-normal", STATUS_STYLES[agent.status])}>
-                    {CALENDAR_STATUS_LABELS[agent.status]}
-                  </Badge>
-                  {agent.connection_email && agent.status === "read" && (
-                    <span className="break-all text-muted-foreground">through {agent.connection_email}</span>
-                  )}
-                  {agent.problem && <span className="text-red-700 dark:text-red-400">{agent.problem}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <h4 className="mt-5 text-sm font-semibold">Open times by unit</h4>
-          {times.units.length === 0 ? (
-            <p className="mt-1 text-sm text-muted-foreground">
-              No active listings. Activate a unit in{" "}
-              <Link to="/team/leads/listings" className="underline underline-offset-4">Rental listings</Link>.
-            </p>
-          ) : (
-            <ul className="mt-2 space-y-3">
-              {times.units.map((unit) => (
-                <UnitItem key={unit.unit} unit={unit} />
-              ))}
-            </ul>
-          )}
-
-          <h4 className="mt-5 text-sm font-semibold">Booked, from the last 3 days to 14 days ahead</h4>
+          <h4 className="mt-5 text-sm font-semibold">Booked showings</h4>
+          <p className="mt-1 text-sm text-muted-foreground">From 3 days ago through the next 14 days.</p>
           {linked !== null && !linkedListed && (
             <p role="status" className="mt-1 text-sm text-muted-foreground">
               The showing the link names is not booked in this window: it was cancelled, or is more than 3 days past.
@@ -436,6 +395,42 @@ export function ShowingsSection({
           <p role="status" className="mt-2 text-sm font-medium">
             {actionError ? <span className="text-destructive">{actionError}</span> : actionDone}
           </p>
+
+          <h4 className="mt-5 text-sm font-semibold">Open times by unit</h4>
+          {times.units.length === 0 ? (
+            <p className="mt-1 text-sm text-muted-foreground">
+              No active listings. Activate a unit in{" "}
+              <Link to="/team/leads/listings" className="underline underline-offset-4">Rental units</Link>.
+            </p>
+          ) : (
+            <ul className="mt-2 space-y-3">
+              {times.units.map((unit) => (
+                <UnitItem key={unit.unit} unit={unit} />
+              ))}
+            </ul>
+          )}
+
+          <h4 className="mt-5 text-sm font-semibold">Agents&rsquo; calendars</h4>
+          {times.agents.length === 0 ? (
+            <p className="mt-1 text-sm text-muted-foreground">No showing agents.{" "}
+              <Link to="?view=team" className="underline underline-offset-4">Add a team member</Link>.</p>
+          ) : (
+            <ul className="mt-2 space-y-1.5 text-sm">
+              {times.agents.map((agent) => (
+                <li key={agent.agent_id} className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{agent.name}</span>
+                  <Badge variant="outline" className={cn("font-normal", STATUS_STYLES[agent.status])}>
+                    {CALENDAR_STATUS_LABELS[agent.status]}
+                  </Badge>
+                  {agent.connection_email && agent.status === "read" && (
+                    <span className="break-all text-muted-foreground">through {agent.connection_email}</span>
+                  )}
+                  {agent.problem && <span className="text-red-700 dark:text-red-400">{agent.problem}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+
           <p className="mt-4 text-xs text-muted-foreground">Times are Eastern. Worked out {formatWhen(times.now)}.</p>
         </>
       )}

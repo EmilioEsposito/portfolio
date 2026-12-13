@@ -723,5 +723,5 @@ def alert_body(kind: str, visit: Visit, reason: str) -> str:
     )
     return (
         f"{notice_label(kind)} for unit {visit.unit}, showing {when(visit)}. {what} "
-        "Check it under Messages on the Booking settings tab."
+        "Check Messages under Bookings."
     )

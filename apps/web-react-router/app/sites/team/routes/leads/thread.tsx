@@ -19,6 +19,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Textarea } from "~/components/ui/textarea";
 import { cn } from "~/lib/utils";
 import { ToolApprovalCard, type PendingApproval } from "~/sites/team/components/chat/tool-cards";
+import { ArchiveButton, useLeadArchive } from "~/sites/team/components/lead-archive";
 import { OutdatedBadge, ShowingBadge, StatusBadge } from "~/sites/team/components/lead-badges";
 import {
   type AgentRun,
@@ -442,13 +443,7 @@ export default function LeadThread({ params }: Route.ComponentProps) {
     void load();
   }, [load]);
 
-  useEffect(() => {
-    const again = () => {
-      if (document.visibilityState === "visible") void load();
-    };
-    document.addEventListener("visibilitychange", again);
-    return () => document.removeEventListener("visibilitychange", again);
-  }, [load]);
+  const { busy, move } = useLeadArchive(load);
 
   // What the last decision here did, from the API's answer: sent, rejected, or held with why.
   const [decision, setDecision] = useState<string | null>(null);
@@ -461,9 +456,9 @@ export default function LeadThread({ params }: Route.ComponentProps) {
   );
 
   const back = (
-    <Link to={LEADS_PATH} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+    <Link to={page?.thread.archived ? `${LEADS_PATH}?view=archived` : LEADS_PATH} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
       <ArrowLeft className="size-3.5" aria-hidden="true" />
-      Leads
+      {page?.thread.archived ? "Archived" : "Lead inbox"}
     </Link>
   );
 
@@ -493,15 +488,17 @@ export default function LeadThread({ params }: Route.ComponentProps) {
   return (
     <article className="max-w-4xl space-y-8">
       <header className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          {back}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="mr-auto">{back}</div>
+          <ArchiveButton row={thread} busy={busy !== null} onMove={() => void move(thread)} />
           <Button variant="ghost" size="sm" className="gap-1.5" disabled={loading} onClick={() => void load()}>
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} aria-hidden="true" />
             Refresh
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h2 className="text-2xl font-semibold">{thread.name}</h2>
+          <h1 className="text-2xl font-semibold tracking-tight">{thread.name}</h1>
+          {thread.archived && <span className="rounded-md bg-muted px-2 py-1 text-xs font-medium">Archived</span>}
           <StatusBadge status={thread.status} waitingSince={thread.waiting_since} now={now} />
           {thread.draft_outdated && <OutdatedBadge />}
           {thread.showing && <ShowingBadge showing={thread.showing} />}

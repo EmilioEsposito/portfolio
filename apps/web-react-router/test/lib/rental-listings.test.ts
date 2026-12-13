@@ -253,3 +253,15 @@ test("a save carries the counts the person agreed to, and only then", () => {
     confirm_cancellations: { showings: 2, people: 4, people_texted: 3 },
   });
 });
+
+test("lead archiving is explicit on a listing update and survives a cancellation retry", () => {
+  const original = unit();
+  const next = unit({ off_market_on: "2027-01-02" });
+  const agreed = { showings: 1, people: 1, people_texted: 1 };
+  assert.equal(listingSaveBody(next, original, null, true).archive_leads, true);
+  assert.deepEqual(listingSaveBody(next, original, agreed, true), {
+    listing: next, based_on: original, confirm_cancellations: agreed, archive_leads: true,
+  });
+  assert.ok(!("archive_leads" in listingSaveBody(next, original, agreed, false)));
+  assert.ok(!("archive_leads" in listingSaveBody(next, null, null, true)));
+});
