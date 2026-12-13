@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useLocation } from "react-router";
+import { Link, useLocation } from "react-router";
 import { CircleAlert, FlaskConical, Loader2, RefreshCw } from "lucide-react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -396,7 +396,8 @@ export function ShowingsSection({
           <h4 className="mt-5 text-sm font-semibold">Open times by unit</h4>
           {times.units.length === 0 ? (
             <p className="mt-1 text-sm text-muted-foreground">
-              No unit is on offer. Units and their off-market dates are under Rental listing data.
+              No active listings. Activate a unit in{" "}
+              <Link to="/team/leads/listings" className="underline underline-offset-4">Rental listings</Link>.
             </p>
           ) : (
             <ul className="mt-2 space-y-3">

@@ -257,7 +257,7 @@ function LiveUnits({
         <p className="leading-6">
           There are no rental listings yet. Add them under{" "}
           <Link to="/team/leads/listings" className="underline underline-offset-4">
-            Rental listing data
+            Rental listings
           </Link>
           .
         </p>

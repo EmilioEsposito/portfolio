@@ -137,6 +137,12 @@ Clerk instance in `apps/web-react-router/.env`.
 - `/systems/leasing-leads`: Zillow Leads Agent architecture, who is told what about a showing, what is left to people, and evaluation links. Public and server-rendered, with no sign-in; a line points Sernia staff to `https://serniacapital.com/team`.
 - `/calendly`: meeting scheduling.
 
+On [Rental listings](https://serniacapital.com/team/leads/listings), select a unit,
+change **Active** and save. The unit list shows saved status. Turning the switch
+off sets `off_market_on` to today in the showing rules’ time zone, and turning it
+on clears the date. Existing future dates stay in effect unless removed. The
+editor asks before cancelling booked showings. Zillow ads are managed separately.
+
 The team's Booking settings page (`/team/leads/bookings`) covers who can book, what a
 booking sends, captured messages and sending them by hand, the messages' history, calendar
 connections, showing agents and showings (`app/sites/team/components/showing-bookings/`; what it

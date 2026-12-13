@@ -11,7 +11,9 @@ import {
   describeChange,
   describeHistory,
   isOffMarket,
+  localToday,
   newListing,
+  offMarketDateForToggle,
   problemsFrom,
   sameRules,
   sameListing,
@@ -79,6 +81,31 @@ test("a unit is off the market from its off-market date on, not before", () => {
   assert.equal(isOffMarket(unit({ off_market_on: "2027-06-15" }), "2027-06-15"), true);
 });
 
+test("today follows the showing rules across midnight and daylight saving time", () => {
+  const now = new Date("2027-06-01T04:30:00Z");
+  assert.equal(localToday("America/New_York", now), "2027-06-01");
+  assert.equal(localToday("America/Los_Angeles", now), "2027-05-31");
+  assert.equal(localToday("America/New_York", new Date("2027-01-01T04:30:00Z")), "2026-12-31");
+});
+
+test("switching off takes effect today and switching on clears the saved date", () => {
+  const today = "2027-06-01";
+  const active = unit();
+  const inactive = unit({ off_market_on: "2027-05-12" });
+  assert.equal(offMarketDateForToggle(active, false, today), today);
+  assert.equal(offMarketDateForToggle(inactive, true, today), null);
+  assert.equal(offMarketDateForToggle(inactive, false, today), "2027-05-12");
+  assert.equal(offMarketDateForToggle(active, true, today), null);
+});
+
+test("a scheduled listing can be taken off market now or toggled back without losing its date", () => {
+  const today = "2027-06-01";
+  const scheduled = unit({ off_market_on: "2027-06-15" });
+  assert.equal(offMarketDateForToggle(scheduled, false, today), today);
+  assert.equal(offMarketDateForToggle(scheduled, true, today), scheduled.off_market_on);
+  assert.equal(offMarketDateForToggle(scheduled, true, "2027-06-15"), null);
+});
+
 test("the server's reasons for refusing a save become lines to show", () => {
   const checks = problemsFrom(422, {
     detail: { message: "Not saved.", problems: ["unit 12-A internal note 'Door code': mentions an access code"] },
@@ -111,9 +138,12 @@ test("a change is described field by field against the one before it", () => {
   };
   assert.deepEqual(describeChange(after, before), [
     "Asking rent: 1500 → 1550",
-    "Off market from: none → 2027-06-15",
+    "Off market starting Jun 15, 2027",
     "Public facts: added “Washer and dryer”",
     "Virtual tours allowed: no → yes",
+  ]);
+  assert.deepEqual(describeChange({ off_market_on: null }, { off_market_on: "2027-06-15" }), [
+    "Active (removed off-market date of Jun 15, 2027)",
   ]);
   assert.deepEqual(describeChange(before, null), ["Created"]);
   assert.deepEqual(describeChange(before, before), ["No change"]);
