@@ -42,6 +42,18 @@ async def find_for(unit: str, start: datetime, rules: ShowingRules) -> residents
     return await residents.find(unit, day)
 
 
+def mark_problem(showing: Showing, unit: str, problem: str) -> None:
+    stops = showing.itinerary
+    if unit in stops:
+        showing.stops = {**stops, unit: {**stops[unit], "attention": problem, "resolved_at": None}}
+    if unit == showing.unit:
+        showing.resident_attention = problem
+
+
+def recipient_key(showing: Showing, unit: str, base: str = residents.RECIPIENT_KEY) -> str:
+    return base if unit == showing.unit else f"{base}:{unit}"
+
+
 async def queue_new_showing(
     session: AsyncSession,
     showing: Showing,
@@ -50,6 +62,8 @@ async def queue_new_showing(
     rules: ShowingRules,
     now: datetime,
     waits_for_notice_id: int | None,
+    unit: str | None = None,
+    owner: int | None = None,
 ) -> ShowingNotice | None:
     """The residents' text for a new showing, in the caller's transaction.
 
@@ -57,8 +71,9 @@ async def queue_new_showing(
     text); with None it is due at once, in the daytime. Returns the notice, or
     None for a vacant unit or a lookup that went wrong (the showing is marked).
     """
+    unit = unit or showing.unit
     if found.problem is not None:
-        showing.resident_attention = found.problem
+        mark_problem(showing, unit, found.problem)
         logfire.warn(
             "showing residents not texted: lookup problem",
             showing_id=showing.id,
@@ -71,10 +86,12 @@ async def queue_new_showing(
     return await outbox.enqueue(
         session,
         kind=residents.NEW_SHOWING_KIND,
+        booking_owner=owner,
         channel="sms",
         showing_id=showing.id,
         recipient=first,
-        recipient_key=residents.RECIPIENT_KEY,
+        recipient_key=recipient_key(showing, unit),
+        resident_unit=unit,
         payload=TextPayload(
             body=residents.text_for(residents.NEW_SHOWING_KIND, showing, rules.timezone),
             also_to=others,
@@ -86,7 +103,7 @@ async def queue_new_showing(
 
 
 async def queue_cancellation(
-    session: AsyncSession, showing: Showing, *, now: datetime
+    session: AsyncSession, showing: Showing, *, now: datetime, unit: str | None = None
 ) -> ShowingNotice | None:
     """The residents' cancellation text, when they were told of the showing.
 
@@ -94,7 +111,8 @@ async def queue_cancellation(
     numbers as the first text, due now and sent in the daytime.
     """
     # The text that told them: its announcement, or one that listed it.
-    told = await resident_texts.telling_notice(session, showing.id)
+    unit = unit or showing.unit
+    told = await resident_texts.telling_notice(session, showing.id, unit=unit)
     if told is None:
         return None
     first = TextPayload.model_validate(told.payload)
@@ -105,7 +123,8 @@ async def queue_cancellation(
         channel="sms",
         showing_id=showing.id,
         recipient=told.recipient,
-        recipient_key=residents.RECIPIENT_KEY,
+        recipient_key=recipient_key(showing, unit),
+        resident_unit=unit,
         payload=TextPayload(
             body=residents.text_for(residents.CANCELLED_KIND, showing, timezone),
             also_to=first.also_to,

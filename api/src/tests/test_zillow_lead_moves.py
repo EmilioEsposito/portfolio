@@ -281,9 +281,9 @@ def test_the_moved_wording():
         ends_at=at(17, 30),
         timezone="America/New_York",
     )
-    assert wording.MOVED_VERSION == "v1"
+    assert wording.MOVED_VERSION == "v2"
     assert wording.moved_confirmation_text(visit, [at(16)], "https://c.example.com") == (
-        "Sernia Capital: your in-person showing has moved to Wed, Apr 14 at 5:00 PM at "
+        "Sernia Capital: your in-person showing has moved to Wed, Apr 14 at 5:00 PM for "
         "320 Example St (unit 320-03). It replaces your showing on Wed, Apr 14 at 4:00 PM.\n"
         "To cancel: https://c.example.com\n"
         "Reply STOP to opt out."
@@ -330,8 +330,8 @@ async def test_the_moved_text_and_invite_wait_for_the_send_then_go(lead, monkeyp
     assert [n.status for n in kinds["prospect_invite"]] == ["held"]  # behind the delivery
     (text,) = texts_to_the_lead(lead)[1:]
     assert text == (
-        "Sernia Capital: your in-person showing has moved to Wed, Apr 14 at 5:00 PM at "
-        "320 Example St (unit 320-03). It replaces your showing on Wed, Apr 14 at 4:00 PM.\n"
+        "Sernia Capital: your in-person showing has moved to Wed, Apr 14 at 5:00 PM for "
+        "320 Example St (unit 320-03). Meet outside the front entrance of 320 Example St. It replaces your showing on Wed, Apr 14 at 4:00 PM.\n"
         f"To cancel: https://serniacapital.com/showings/cancel/{new.cancel_token}\n"
         "Reply STOP to opt out."
     )
@@ -957,6 +957,8 @@ async def test_the_link_says_they_are_booked_once_the_details_are_in(lead):
     assert answer.json() == {
         "unit": UNIT,
         "address": "320 Example St",
+        "meeting": "320 Example St",
+        "requested_units": [UNIT],
         "starts_at": "2027-04-14T20:00:00Z",
         "ends_at": "2027-04-14T20:30:00Z",
         "timezone": "America/New_York",

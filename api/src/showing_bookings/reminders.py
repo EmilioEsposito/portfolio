@@ -65,6 +65,7 @@ from api.src.showing_bookings import (
     lead_email,
     lead_tours,
     outbox,
+    resident_notices,
     residents,
     wording,
 )
@@ -159,18 +160,22 @@ async def _resident_groups(
     for showing in showings:
         first = booked.get(showing.id)
         if first is not None and first < due_at(showing.starts_at, timezone):
-            groups[(showing.unit, local_day(showing.starts_at, timezone))].append(showing)
+            for unit, stop in showing.itinerary.items():
+                if stop.get("policy", "normal") == "normal":
+                    groups[(unit, local_day(showing.starts_at, timezone))].append(showing)
     if not groups:
         return {}
     queued = await session.execute(
-        select(Showing.unit, ShowingNotice.recipient_key)
+        select(
+            func.coalesce(ShowingNotice.resident_unit, Showing.unit), ShowingNotice.recipient_key
+        )
         .join(Showing, Showing.id == ShowingNotice.showing_id)
         .where(
             ShowingNotice.kind == RESIDENT_REMINDER_KIND,
-            ShowingNotice.recipient_key.in_({recipient_key(day) for _, day in groups}),
+            Showing.starts_at >= min(item.starts_at for item in showings) - timedelta(days=1),
         )
     )
-    done = {(unit.casefold(), key) for unit, key in queued.all()}
+    done = {(unit.casefold(), ":".join(key.split(":", 2)[:2])) for unit, key in queued.all()}
     return {
         (unit, day): group
         for (unit, day), group in groups.items()
@@ -276,9 +281,9 @@ async def _queue_lead_email(
         payload=EmailPayload(
             subject=route.subject if found else lead_email.NO_ROUTE_SUBJECT,
             body=wording.lead_email_reminder_text(
-                bookings.visit_of(showing, rules),
+                bookings.visit_of(showing, rules, person),
                 bookings.cancel_url(person.cancel_token),
-                lead_tours.lead_link(showing.unit, token),
+                lead_tours.lead_link((person.requested_units or [showing.unit])[0], token),
             ),
             conversation_id=person.lead_conversation_id,
             reply_to_message_id=route.reply_to_message_id if found else None,
@@ -344,7 +349,8 @@ async def queue_due(*, now: datetime) -> ReminderReport:
                 recipient_key=f"attendee:{person.id}",
                 payload=TextPayload(
                     body=wording.prospect_reminder_text(
-                        bookings.visit_of(showing, rules), bookings.cancel_url(person.cancel_token)
+                        bookings.visit_of(showing, rules, person),
+                        bookings.cancel_url(person.cancel_token),
                     ),
                     daytime_timezone=rules.timezone,
                 ),
@@ -370,6 +376,7 @@ async def queue_due(*, now: datetime) -> ReminderReport:
                 _looked_up[(unit.casefold(), day)] = now
                 for showing in group:
                     if lookup.problem is not None:
+                        resident_notices.mark_problem(showing, unit, lookup.problem)
                         to_mark[showing.id] = lookup.problem
                 continue
             first, *others = lookup.mobiles
@@ -379,7 +386,8 @@ async def queue_due(*, now: datetime) -> ReminderReport:
                 channel="sms",
                 showing_id=group[0].id,
                 recipient=first,
-                recipient_key=recipient_key(day),
+                resident_unit=unit,
+                recipient_key=resident_notices.recipient_key(group[0], unit, recipient_key(day)),
                 payload=TextPayload(
                     # Written again when it goes, with what the residents were told.
                     body=wording.resident_text(
@@ -401,7 +409,8 @@ async def queue_due(*, now: datetime) -> ReminderReport:
                 .with_for_update()
             )
             for showing in marked:
-                showing.resident_attention = to_mark[showing.id]
+                if showing.itinerary.get(showing.unit, {}).get("attention"):
+                    showing.resident_attention = to_mark[showing.id]
             logfire.warn(
                 "showing residents not reminded: lookup problem",
                 showing_ids=sorted(to_mark),

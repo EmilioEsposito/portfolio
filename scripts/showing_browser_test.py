@@ -92,6 +92,13 @@ async def reset() -> None:
             else:
                 found.active = True
         await session.commit()
+        extra = await listings.read_listing(session, "902-03")
+        if extra and extra.address == "902 Example Ave Apt 3" and not extra.off_market_on:
+            await listings.save_listing(
+                session,
+                extra.model_copy(update={"off_market_on": date.today()}),
+                changed_by="browser-test",
+            )
         await listings.save_listing(
             session,
             RentalListing(
@@ -104,6 +111,23 @@ async def reset() -> None:
             changed_by="browser-test",
             source="scripts/showing_browser_test.py",
         )
+
+
+async def pair() -> dict:
+    """Seed a visit booked through one door, joinable from the other."""
+    from api.src.database.database import AsyncSessionFactory
+    from api.src.rental_listings import service
+    from api.src.rental_listings.schema import RelatedUnit, RentalListing
+
+    async with AsyncSessionFactory() as session:
+        second = RentalListing(
+            unit="902-03",
+            address="902 Example Ave Apt 3",
+            asking_rent=1350,
+            show_with={UNIT: RelatedUnit(mode="auto")},
+        )
+        await service.save_listing(session, second, changed_by="browser-test")
+    return await lead_booking()
 
 
 async def rows() -> dict:
@@ -227,7 +251,7 @@ async def close_units() -> dict:
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "command", choices=["reset", "rows", "lead-booking", "lead-move", "close-units"]
+        "command", choices=["pair", "reset", "rows", "lead-booking", "lead-move", "close-units"]
     )
     args = parser.parse_args(arguments)
     try:
@@ -235,7 +259,9 @@ def main(arguments: list[str] | None = None) -> int:
     except Refused as refused:
         print(str(refused), file=sys.stderr)
         return 2
-    if args.command == "reset":
+    if args.command == "pair":
+        print(json.dumps(asyncio.run(pair())))
+    elif args.command == "reset":
         asyncio.run(reset())
         print(json.dumps({"unit": UNIT}))
     elif args.command in ("lead-booking", "lead-move"):

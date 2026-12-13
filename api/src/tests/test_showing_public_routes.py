@@ -181,7 +181,7 @@ async def test_the_unit_page_shows_what_the_form_needs_and_nothing_more(world):
     assert "Reply STOP to opt out" in page["consent_small_print"]
     assert page["turnstile_site_key"] == turnstile.TEST_SITE_KEY
     first = page["offers"][0]
-    assert set(first) == {"start", "join", "preferred", "places_left"}
+    assert set(first) == {"start", "join", "preferred", "places_left", "meeting", "also_show"}
     assert first["places_left"] == 4
     raw = answer.text
     assert page["address"] == ADDRESS

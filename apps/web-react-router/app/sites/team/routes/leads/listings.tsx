@@ -14,6 +14,7 @@ import {
   Save,
   X,
 } from "lucide-react";
+import { ShowTogether } from "~/sites/team/components/show-together";
 import { teamTitle } from "~/sites/team/lib/team-meta";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -576,6 +577,7 @@ function AuditHistory({ subject, saved }: { subject: string; saved: RentalListin
 // ---------------------------------------------------------------------------
 
 function UnitEditor({
+  listings,
   original,
   isNew,
   rules,
@@ -585,6 +587,7 @@ function UnitEditor({
   onDirtyChange,
   onSavingChange,
 }: {
+  listings: RentalListing[];
   original: RentalListing;
   isNew: boolean;
   rules: ShowingRules;
@@ -803,6 +806,16 @@ function UnitEditor({
               </div>
             </div>
           </section>
+
+          {active && !draft.off_market_on && (
+            <ShowTogether draft={draft} listings={listings} set={set} today={today} />
+          )}
+          {takingOffMarket &&
+            (!!Object.keys(original.show_with ?? {}).length || original.resident_policy?.mode !== "normal") && (
+              <p className="text-sm text-muted-foreground">
+                Taking this unit off market also clears its showing links and resets resident notices.
+              </p>
+            )}
 
           <section aria-labelledby={id("zillow-heading")} className="space-y-4">
             <div className="space-y-1">
@@ -1252,6 +1265,10 @@ function RentalUnitsScreen() {
     });
     setDraftNew(null);
     setSelected(saved.unit);
+    // A reciprocal save or takedown can change other listings too.
+    void api<RentalData>("").then(result => {
+      if(result.ok) setData(result.body);
+    });
   };
 
   const current = useMemo(
@@ -1363,6 +1380,24 @@ function RentalUnitsScreen() {
                               ${unit.asking_rent.toLocaleString("en-US")}/mo
                             </span>
                           )}
+                          {active && Object.keys(unit.show_with ?? {}).length > 0 && (
+                            <span className="text-xs text-muted-foreground">
+                              Linked · {Object.keys(unit.show_with ?? {}).length}
+                            </span>
+                          )}
+                          {active && unit.resident_policy?.mode === "vacant" && (
+                            <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-950">
+                              Vacant · notices off
+                            </span>
+                          )}
+                          {active &&
+                            unit.resident_policy?.mode === "paused" &&
+                            unit.resident_policy.end &&
+                            unit.resident_policy.end >= today && (
+                              <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-950">
+                                Notice pause through {marketDateLabel(unit.resident_policy.end)}
+                              </span>
+                            )}
                           {active && unit.off_market_on && (
                             <span className="text-xs text-muted-foreground">
                               Ends {marketDateLabel(unit.off_market_on)}
@@ -1381,6 +1416,7 @@ function RentalUnitsScreen() {
           <div className="min-w-0">
             {draftNew ? (
               <UnitEditor
+                listings={data.listings}
                 key={`new-${draftNew.unit}`}
                 original={draftNew}
                 isNew
@@ -1396,6 +1432,7 @@ function RentalUnitsScreen() {
               />
             ) : current ? (
               <UnitEditor
+                listings={data.listings}
                 key={`${current.unit}-${version}`}
                 original={current}
                 isNew={false}

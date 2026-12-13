@@ -113,6 +113,7 @@ class TeamBookingRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
+    additional_units: list[str] = []
     unit: str = ""
     start: str = ""
     name: str = ""
@@ -213,6 +214,7 @@ async def book_for_caller(
             zillow_thread_id=zillow_thread_id,
         ),
         now=now,
+        additional_units=tuple(body.additional_units),
         checks=checks,
     )
     attendee = placed.attendee
@@ -234,10 +236,13 @@ async def book_for_caller(
     async with AsyncSessionFactory() as session:
         ids = list(
             await session.scalars(
-                select(ShowingNotice.id).where(ShowingNotice.attendee_id == attendee.id)
+                select(ShowingNotice.id).where(
+                    (ShowingNotice.attendee_id == attendee.id)
+                    | (ShowingNotice.booking_owner == attendee.id)
+                )
             )
         )
-    if placed.residents_notice_id is not None:
+    if placed.residents_notice_id is not None and placed.residents_notice_id not in ids:
         ids.append(placed.residents_notice_id)
     return TeamBooking(
         showing_id=placed.showing.id,

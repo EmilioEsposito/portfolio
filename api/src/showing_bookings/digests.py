@@ -109,7 +109,7 @@ async def _others(
     sent by hand only with one sent by hand. Locked, skipping any another run holds."""
     by_hand = ShowingNotice.send_approved_at.is_not(None)
     query = (
-        select(ShowingNotice, Showing.unit)
+        select(ShowingNotice, func.coalesce(ShowingNotice.resident_unit, Showing.unit))
         .join(Showing, Showing.id == ShowingNotice.showing_id)
         .where(
             ShowingNotice.id != notice.id,
@@ -291,11 +291,15 @@ async def _residents(
     lock: bool,
     same: Same,
 ) -> str | None:
-    unit = await session.scalar(select(Showing.unit).where(Showing.id == notice.showing_id))
+    unit = notice.resident_unit or await session.scalar(
+        select(Showing.unit).where(Showing.id == notice.showing_id)
+    )
     numbers = _numbers(notice)
 
     async def belongs(row: ShowingNotice) -> bool:
-        row_unit = await session.scalar(select(Showing.unit).where(Showing.id == row.showing_id))
+        row_unit = row.resident_unit or await session.scalar(
+            select(Showing.unit).where(Showing.id == row.showing_id)
+        )
         return row_unit == unit and _numbers(row) == numbers
 
     others = await _others(session, notice, resident_texts.KINDS, now, lock)
@@ -328,12 +332,17 @@ async def _residents(
     ahead = list(
         await session.scalars(
             select(Showing)
-            .where(Showing.unit == unit, Showing.status == "scheduled", Showing.starts_at > now)
+            .where(
+                (Showing.unit == unit) | Showing.stops.has_key(unit),
+                Showing.status == "scheduled",
+                Showing.starts_at > now,
+            )
             .order_by(Showing.starts_at, Showing.id)
         )
     )
+    ahead = [item for item in ahead if unit in item.itinerary]
     told_already = await resident_texts.told_ids(
-        session, [showing.id for showing in ahead if showing.id not in new_ids]
+        session, [showing.id for showing in ahead if showing.id not in new_ids], unit=unit
     )
     listed = [
         showing

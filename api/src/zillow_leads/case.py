@@ -112,6 +112,9 @@ class TourSlot(BaseModel):
     # The unit this time is open for. Empty means any unit on offer, as with a
     # weekly pattern; the booking service gives each unit its own times.
     unit: str | None = None
+    also_available: list[str] = Field(default_factory=list)
+    automatic: list[str] = Field(default_factory=list)
+    meeting: str = ""
 
 
 class BookedTour(BaseModel):
@@ -500,6 +503,21 @@ def render_case(case: LeadCase) -> str:
     if not by_day:
         lines.append("- (none)")
 
+    # Group identical options rather than restating the entire time grid.
+    shared: dict[tuple[str, str, tuple[str, ...]], list[str]] = {}
+    for slot in case.offerable_slots:
+        if slot.also_available or slot.meeting:
+            local = slot.start.astimezone(zone)
+            key = (slot.unit or "", slot.meeting, tuple(slot.also_available))
+            shared.setdefault(key, []).append(local.strftime("%m/%d %H:%M"))
+    if shared:
+        lines += ["", "## Same visit options and meeting places"]
+        for (key_unit, meeting, options), starts in shared.items():
+            at_unit = [item for item in case.offerable_slots if item.unit == key_unit]
+            times = "all listed times" if len(starts) == len(at_unit) else ", ".join(starts)
+            lines.append(
+                f"- {key_unit} ({times}): meet outside {meeting}. Can also show: {', '.join(options) or 'none'}."
+            )
     lines += ["", "## Tours already booked"]
     for tour in case.booked_tours:
         local = tour.start.astimezone(zone)

@@ -37,7 +37,10 @@ export default function BookingSettingsPage({ loaderData }: Route.ComponentProps
 
   return (
     <div className="max-w-3xl space-y-5">
-      <h1 className="text-2xl font-semibold tracking-tight">Bookings</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-semibold tracking-tight">Bookings</h1>
+        <a className="text-sm text-muted-foreground underline underline-offset-4" href="/team/leads/overview#shared">Showing multiple units</a>
+      </div>
       <Tabs
         value={tab}
         onValueChange={(next) => setSearch(next === "showings" ? {} : { view: next }, { preventScrollReset: true })}

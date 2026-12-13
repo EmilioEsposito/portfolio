@@ -92,7 +92,7 @@ from api.src.zillow_leads.agent import (
     TourState,
     respond,
 )
-from api.src.zillow_leads.case import build_case, case_record, render_case
+from api.src.zillow_leads.case import TourSlot, build_case, case_record, render_case
 from api.src.zillow_leads.identity import HANDLER
 from api.src.zillow_leads.relay import relay_address
 from api.src.zillow_leads.thread import LeadThread, load_lead_thread
@@ -262,6 +262,39 @@ async def handle_thread(
     else:
         outcome = await respond(case)
     route = reply_route(thread)
+    if isinstance(outcome, Reply):
+        tour = outcome.tour
+        slot = next(
+            (
+                item
+                for item in case.offerable_slots
+                if item.unit == outcome.lead.unit and item.start == tour.start
+            ),
+            None,
+        )
+        if tour.offered_units:
+            outcome.team_notes.append(
+                "Offer only, no extra reservation yet: " + ", ".join(tour.offered_units)
+            )
+        if (
+            slot
+            and slot.meeting
+            and tour.status in ("confirmed", "rescheduled")
+            and not tour.virtual
+        ):
+            if (
+                "meet outside" not in outcome.reply_body.lower()
+                or slot.meeting not in outcome.reply_body
+            ):
+                outcome.reply_body = (
+                    f"Please meet outside the front entrance of {slot.meeting}.\n\n"
+                    + outcome.reply_body
+                )
+            if slot.automatic or tour.additional_units or slot.also_available:
+                extras = [key for key in slot.automatic if key not in tour.additional_units]
+                outcome.team_notes.append(
+                    f"Meet outside {slot.meeting}. Requested: {', '.join([slot.unit, *tour.additional_units])}. Optional: {', '.join(extras) or 'none'}."
+                )
     messages = conversation_for(render_case(case), outcome, route)
     if isinstance(outcome, Reply) and route is not None:
         # The send card says what sending it does to the showings, before anyone
@@ -781,7 +814,18 @@ async def _prepare_booking(
     reply = _stored_reply(metadata)
     if reply is None:
         return None
+    options = (metadata.get("case") or {}).get("offerable_slots", [])
+    slot = next(
+        (
+            slot
+            for item in options
+            if item.get("unit") == reply.lead.unit
+            and (slot := TourSlot.model_validate(item)).start == reply.tour.start
+        ),
+        None,
+    )
     return await lead_bookings.prepare_reply(
+        slot=slot,
         conversation_id=conversation_id,
         thread_id=metadata.get("lead_thread_id") or "",
         lead=reply.lead,

@@ -13,7 +13,7 @@ export const PUBLIC_API = "/api/showing-bookings/public";
 
 export type Confirmation = { key: string; wording: string; version: string };
 
-export type Offer = { start: string; join: boolean; preferred: boolean; places_left: number };
+export type Offer = { also_show?: {unit:string;label:string;version:string}[]; meeting?: string; start: string; join: boolean; preferred: boolean; places_left: number };
 
 /** `GET /units/{unit}`. */
 export type UnitPage = {
@@ -36,6 +36,8 @@ export type BookingView = {
   status: string;
   unit: string;
   address: string;
+  meeting?: string;
+  requested_units?: string[];
   starts_at: string;
   ends_at: string;
   timezone: string;
@@ -64,6 +66,8 @@ export type BookingResult = {
 export type LeadBooking = {
   unit: string;
   address: string;
+  meeting?: string;
+  requested_units?: string[];
   starts_at: string;
   ends_at: string;
   timezone: string;
@@ -372,7 +376,7 @@ export type RefusalAction =
 const CALL_CODES = new Set(["limit_ip", "limit_site", "unavailable", "unknown_unit", "unknown", "no_booking"]);
 
 export function refusalAction(refusal: Pick<Refusal, "code">): RefusalAction {
-  if (refusal.code === "time_gone" || refusal.code === "full") return "pick_again";
+  if (["time_gone","full","unit_unavailable","changed_meeting","invalid_pair"].includes(refusal.code)) return "pick_again";
   if (refusal.code === "confirmations_changed") return "tick_again";
   if (CALL_CODES.has(refusal.code)) return "call";
   return "fix";

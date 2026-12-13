@@ -337,6 +337,8 @@ async def test_a_place_freed_is_offered_again_and_a_cancelled_showing_frees_the_
         "join": True,
         "preferred": False,
         "places_left": 3,
+        "meeting": "320 Example St",
+        "also_show": [],
     }
 
     await cancel(world, robin["cancel_token"])
@@ -377,6 +379,8 @@ async def test_no_cancel_answer_shows_another_attendee(world):
         "corrections_left",
         "started",
         "cancelled_by_team",
+        "meeting",
+        "requested_units",
     }
 
 

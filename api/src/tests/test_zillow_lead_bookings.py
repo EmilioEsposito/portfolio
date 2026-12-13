@@ -730,6 +730,8 @@ async def test_the_link_reads_the_provisional_place_and_nothing_else(lead):
     assert answer.json() == {
         "unit": UNIT,
         "address": "320 Example St",
+        "meeting": "320 Example St",
+        "requested_units": [UNIT],
         "starts_at": "2027-04-14T20:00:00Z",
         "ends_at": "2027-04-14T20:30:00Z",
         "timezone": "America/New_York",
@@ -1150,7 +1152,8 @@ async def test_a_repeated_confirmation_has_no_note(lead):
 async def test_trailing_whitespace_is_not_an_edit(lead):
     conversation_id = await lead.decide(outcome())
 
-    await lead.decide_on(conversation_id, body=outcome().reply_body + "\n\n  ")
+    (card,) = await pending_cards(conversation_id)
+    await lead.decide_on(conversation_id, body=card["args"]["body"] + "\n\n  ")
 
     _, attendees, _ = await rows()
     assert [a.status for a in attendees] == ["booked"]
@@ -2091,3 +2094,46 @@ async def test_a_lead_name_read_that_fails_answers_no_names_and_keeps_the_sessio
         assert await host_event.lead_names(session, {THREAD}) == {}
         # The outbox's own transaction is untouched and carries on.
         assert (await real(select(func.count()).select_from(ShowingAttendee))).scalar() == 0
+
+
+@pytest.mark.asyncio
+async def test_an_extra_offer_and_an_acceptance_each_wait_for_review(lead, monkeypatch):
+    """A scripted decision through the real approval code, without inference."""
+    from api.src.rental_listings import service
+    from api.src.rental_listings.schema import RelatedUnit, RentalListing
+
+    more = RentalListing(unit="324-01", address="324 Example St")
+    primary = lead.world.listing
+    primary.show_with = {more.unit: RelatedUnit(mode="offer")}
+    lead.world.other_listings = [more]
+    lead.world.residents.add("Resident", "+14125550174", unit=more.unit)
+    monkeypatch.setattr(service, "read_listing", AsyncMock(return_value=more))
+    loaded = listing_data_module.Loaded(data=as_listing_data([primary, more], lead.world.rules))
+    monkeypatch.setattr(listing_data_module, "load", AsyncMock(return_value=loaded))
+    offer = outcome(
+        status="proposed",
+        tour={"offered_units": [more.unit]},
+        reply_body="Would you like to see 324-01 too?",
+    )
+    draft = await lead.decide(offer, auto=True)
+    assert await pending_cards(draft)
+    assert await rows() == ([], [], [])
+    await lead.decide_on(draft)
+    assert await rows() == ([], [], [])
+    confirm = outcome(
+        tour={"additional_units": [more.unit]},
+        reply_body="See you for both on Wednesday, April 14 at 4:00 PM.",
+    )
+    card_id = await lead.decide(
+        confirm, settings=LeadSettings(require_approval=False, auto_send_new_booking=True)
+    )
+    (card,) = await pending_cards(card_id)
+    assert (
+        "324-01" in " ".join(card["args"]["team_notes"])
+        and "320 Example St" in card["args"]["body"]
+    )
+    await lead.decide_on(card_id)
+    showings, attendees, notices = await rows()
+    assert len(showings) == len(attendees) == 1
+    assert attendees[0].requested_units == [UNIT, more.unit]
+    assert {notice.resident_unit for notice in notices if notice.resident_unit} == {UNIT, more.unit}

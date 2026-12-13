@@ -306,6 +306,15 @@ test secret itself.
 
 ### Browser test
 
+For a leasing rehearsal, run the shared staff scenarios at phone and desktop widths
+and the public two-building booking scenario. The staff test mounts the real
+listing editor, showings panel and handbook with synthetic responses in an isolated
+test bundle. Its Clerk stand-in never enters the deployed app. The public test
+uses the built site, the API, a local disposable database and a fake bot check.
+It selects a time originally booked by email at a neighboring building, opts
+into both apartments, verifies the common meeting place and counts the notices.
+
+
 `test/e2e/` holds the repository's browser test (Playwright, Chromium only): book a
 showing, miss a tick, correct the mobile, cancel from the confirmation screen, an
 unknown unit, the way from the Sernia home page through the units list to a

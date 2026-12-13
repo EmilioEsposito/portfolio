@@ -91,7 +91,15 @@ class BookingTourSource:
             for offer in unit.offers:
                 if not within_showing_rules(offer.start, listing_data, now):
                     continue
-                slots.append(TourSlot(start=offer.start, unit=unit.unit))
+                slots.append(
+                    TourSlot(
+                        start=offer.start,
+                        unit=unit.unit,
+                        meeting=offer.meeting,
+                        also_available=offer.also_available,
+                        automatic=offer.automatic,
+                    )
+                )
                 if offer.kind == "join":
                     booked.append(BookedTour(unit=unit.unit, start=offer.start))
         return Tours(
@@ -179,7 +187,11 @@ async def lead_booking_for(
     except Exception:
         logfire.exception("zillow lead: lead's booking links and showings unreadable")
         return None
-    own_showings = [_own(attendee, showing) for attendee, showing in rows]
+    own_showings = [
+        _own(attendee, showing).model_copy(update={"unit": key})
+        for attendee, showing in rows
+        for key in (attendee.requested_units or [showing.unit])
+    ]
     booked = {own.unit.casefold() for own in own_showings if own.status == "booked"}
     return LeadBooking(
         booking_links=_links(settings, listing_data, token, booked),
@@ -191,13 +203,13 @@ def _own(attendee: ShowingAttendee, showing: Showing) -> OwnShowing:
     if attendee.status == "booked" and showing.status == "scheduled":
         provisional = attendee.source == "lead_agent" and attendee.texts_consent_at is None
         return OwnShowing(
-            unit=showing.unit,
+            unit=(attendee.requested_units or [showing.unit])[0],
             start=showing.starts_at,
             status="booked",
             details_added=not provisional,
         )
     return OwnShowing(
-        unit=showing.unit,
+        unit=(attendee.requested_units or [showing.unit])[0],
         start=showing.starts_at,
         status="cancelled",
         cancelled_by=attendee.cancel_reason or showing.cancel_reason,
