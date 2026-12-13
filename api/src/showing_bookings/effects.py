@@ -250,6 +250,26 @@ async def _booking_preview(
         rules=rules,
         now=now,
     )
+    from api.src.showing_bookings import itinerary
+
+    visit = (
+        await session.get(Showing, check.showing_id)
+        if check.showing_id
+        else Showing(
+            unit=listing.unit,
+            address=listing.address,
+            starts_at=start,
+            ends_at=start + open_times.SLOT,
+        )
+    )
+    extras = await itinerary.additions(
+        session, visit, listing, body.additional_units, rules, now, new=kind == "new"
+    )
+    if extras or body.additional_units or len(visit.itinerary) > 1:
+        sentence += f" Meet outside {visit.meeting}. Requested: {', '.join([listing.unit, *body.additional_units])}."
+        for item in extras:
+            policy = itinerary.policy(item, start, rules)
+            sentence += f" Include {item.unit} ({'queue resident notice' if policy == 'normal' else policy})."
     return BookingPreview(
         sentence=sentence,
         unit=listing.unit,

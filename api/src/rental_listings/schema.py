@@ -27,6 +27,28 @@ class PreferredWindow(BaseModel):
         return _WEEKDAYS[local.weekday()] in self.days and self.start <= local.time() <= self.end
 
 
+class RelatedUnit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["auto", "offer"]
+    reciprocal: bool = True
+
+
+class ResidentPolicy(BaseModel):
+    """Team-only instruction. Dates refer to the showing in local time."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["normal", "vacant", "paused"] = "normal"
+    start: date | None = None
+    end: date | None = None
+
+    def for_day(self, day: date) -> str:
+        if self.mode == "paused" and not (
+            self.start and self.end and self.start <= day <= self.end
+        ):
+            return "normal"
+        return self.mode
+
+
 class RentalListing(BaseModel):
     """One unit's listing: the next lease on offer, and what may be said about the unit.
 
@@ -55,6 +77,8 @@ class RentalListing(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     unit: str
+    show_with: dict[str, RelatedUnit] = Field(default_factory=dict)
+    resident_policy: ResidentPolicy = Field(default_factory=ResidentPolicy)
     address: str = ""
     # The terms of the next lease on offer. Not the current resident's rent or
     # lease: a unit let at 1,000 today can be on offer at 1,200.

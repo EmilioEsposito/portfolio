@@ -103,7 +103,9 @@ async def missing(session: AsyncSession, notice: ShowingNotice, event_id: str | 
     applies to, as the outbox found it, or None when there is none."""
     kind = notice.kind
     if kind == residents.CANCELLED_KIND:
-        told = await resident_texts.told_ids(session, [notice.showing_id], captured=False)
+        told = await resident_texts.told_ids(
+            session, [notice.showing_id], captured=False, unit=notice.resident_unit
+        )
         return None if told else residents.NEVER_TOLD_NOTE
     if kind in host_event.CANCEL_KINDS | {host_event.MOVED_KIND}:
         return None if event_id else host_event.NEVER_CREATED

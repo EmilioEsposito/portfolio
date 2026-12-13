@@ -119,6 +119,17 @@ can become an eval scenario. It leaves out what the rendered case does not
 show: weekly-pattern staff names and the lead's email addresses. This is saved
 whatever the switch says.
 
+### Shared visits
+
+The booking service supplies the meeting address and eligible extra apartments
+for each open time. A proposed extra is written to `tour.offered_units` and
+reserves nothing. Confirmed extras go in `tour.additional_units`. The approved
+confirmation books a single place with every requested unit. Shared offers
+and confirmations require human review even when automatic sending is on.
+A changed meeting place or unavailable requested apartment holds the reply.
+For a change to an existing reservation, staff can add the unit and mark it
+requested by the guest before approving. Keep resident policies out of the case.
+
 ### Showings agreed by email
 
 With the switch on, code books, moves and cancels the thread's showings from

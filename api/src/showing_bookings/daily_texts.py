@@ -211,7 +211,7 @@ async def _queue_apply_texts(session: AsyncSession, now: datetime, rules: Showin
             recipient_key=f"attendee:{person.id}",
             payload=TextPayload(
                 body=wording.apply_text(
-                    bookings.visit_of(showings[person.showing_id], rules), link
+                    bookings.visit_of(showings[person.showing_id], rules, person), link
                 ),
                 daytime_timezone=rules.timezone,
             ),
@@ -255,7 +255,9 @@ async def _queue_hour_texts(session: AsyncSession, now: datetime, rules: Showing
             recipient=person.mobile,
             recipient_key=f"attendee:{person.id}",
             payload=TextPayload(
-                body=wording.hour_reminder_text(bookings.visit_of(showing, rules), person.name)
+                body=wording.hour_reminder_text(
+                    bookings.visit_of(showing, rules, person), person.name
+                )
             ),
             now=now,
         )

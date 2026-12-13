@@ -685,6 +685,9 @@ export function describeWindows(windows: Window[], empty: string): string {
 // (open_times.py's OpenTimes and routes.py's ShowingsView).
 
 export interface Offer {
+  meeting?: string;
+  automatic?: string[];
+  also_available?: string[];
   start: string;
   kind: "join" | "new";
   preferred: boolean;
@@ -721,6 +724,7 @@ export interface OpenTimes {
 }
 
 export interface BookedPerson {
+  requested_units?: string[];
   id: number;
   name: string;
   /** "412-555-0117", or "no mobile". */
@@ -740,6 +744,9 @@ export interface BookedPerson {
 }
 
 export interface BookedShowing {
+  meeting?: string;
+  units?: Record<string,string>;
+  resident_issues?: Record<string,string>;
   id: number;
   unit: string;
   starts_at: string;
@@ -786,6 +793,7 @@ export function linkedShowingId(hash: string): number | null {
 
 /** Why a booking needs the team, in words; any reason not listed is shown humanized. */
 export function describeAttention(reason: string): string {
+  if(reason==="unit_removed")return "An apartment was taken off market. Confirm the remaining visit with this guest.";
   return ATTENTION_LABELS[reason] ?? `${humanize(reason)}: call them`;
 }
 

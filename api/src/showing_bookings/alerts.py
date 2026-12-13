@@ -34,12 +34,13 @@ alerts about old rows.
 from datetime import datetime, timedelta
 
 import logfire
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, cast, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import aliased
 
 from api.src.database.database import AsyncSessionFactory
 from api.src.rental_listings import service as listings_service
-from api.src.showing_bookings import holds, outbox, wording
+from api.src.showing_bookings import holds, outbox, resident_texts, wording
 from api.src.showing_bookings.host_event import CONFIRMATION_KIND
 from api.src.showing_bookings.models import Showing, ShowingNotice
 from api.src.showing_bookings.providers import TeamAlerter
@@ -104,8 +105,66 @@ def needs_team(now: datetime, holder):
     return or_(failed, stuck, held)
 
 
+async def _resident_sms(unit: str, message: str, showing_id: int) -> None:
+    try:
+        await outbox.resident_alert_sms(
+            unit,
+            f"Resident notice needs review. {message} {team_links.team_url(team_links.showing_path(showing_id))}",
+        )
+    except Exception:
+        logfire.exception("showing resident SMS escalation failed", showing_id=showing_id)
+
+
+async def _lookup_alerts(now: datetime, alerter: TeamAlerter | None) -> int:
+    issues = []
+    async with AsyncSessionFactory() as session, session.begin():
+        rules = await listings_service.read_showing_rules(session)
+        upcoming = await session.scalars(
+            select(Showing)
+            .where(
+                Showing.status == "scheduled",
+                Showing.starts_at > now,
+                Showing.stops.path_exists(
+                    cast("$.* ? (@.attention != null && !exists(@.alerted))", JSONPATH)
+                ),
+            )
+            .with_for_update(skip_locked=True)
+        )
+        for showing in upcoming:
+            for unit, stop in showing.itinerary.items():
+                if stop.get("attention") and not stop.get("alerted"):
+                    showing.stops = {**showing.stops, unit: {**stop, "alerted": True}}
+                    visit = wording.Visit(
+                        unit,
+                        stop.get("address", ""),
+                        showing.starts_at,
+                        showing.ends_at,
+                        rules.timezone,
+                    )
+                    issues.append(
+                        (
+                            showing.id,
+                            unit,
+                            f"{unit} on {wording.when(visit)}. Unable to reach residents. Check before entering.",
+                        )
+                    )
+    for identifier, unit, message in issues:
+        await _resident_sms(unit, message, identifier)
+        try:
+            await outbox.send_team_alert(
+                "Resident lookup failed",
+                message,
+                url=team_links.showing_path(identifier),
+                alerter=alerter,
+            )
+        except Exception:
+            logfire.exception("showing resident push failed", showing_id=identifier)
+    return len(issues)
+
+
 async def check(*, now: datetime, alerter: TeamAlerter | None = None) -> int:
     """Alert the team once about each notice that failed or is stuck. Returns how many."""
+    lookup_count = await _lookup_alerts(now, alerter)
     holder = aliased(ShowingNotice)
     async with AsyncSessionFactory() as session:
         rows = (
@@ -119,10 +178,10 @@ async def check(*, now: datetime, alerter: TeamAlerter | None = None) -> int:
             )
         ).all()
         if not rows:
-            return 0
+            return lookup_count
         rules = await listings_service.read_showing_rules(session)
         session.expunge_all()
-    alerted = 0
+    alerted = lookup_count
     for notice, showing, holder_delivered_at in rows:
         reason = attention_of(notice, now, holder_delivered_at=holder_delivered_at)
         if reason is None:
@@ -138,13 +197,18 @@ async def check(*, now: datetime, alerter: TeamAlerter | None = None) -> int:
         if claimed is None:
             continue  # another run took it
         alerted += 1
+        unit = notice.resident_unit or showing.unit
         visit = wording.Visit(
-            unit=showing.unit,
-            address=showing.address,
+            unit=unit,
+            address=showing.itinerary.get(unit, {}).get("address", showing.address),
             starts_at=showing.starts_at,
             ends_at=showing.ends_at,
             timezone=rules.timezone,
         )
+        if notice.kind in resident_texts.KINDS:
+            await _resident_sms(
+                visit.unit, wording.alert_body(notice.kind, visit, reason), showing.id
+            )
         try:
             pushed = await outbox.send_team_alert(
                 wording.alert_title(reason),
@@ -161,7 +225,7 @@ async def check(*, now: datetime, alerter: TeamAlerter | None = None) -> int:
             notice_id=notice.id,
             kind=notice.kind,
             reason=reason,
-            unit=showing.unit,
+            unit=notice.resident_unit or showing.unit,
             pushed=pushed,
         )
     return alerted

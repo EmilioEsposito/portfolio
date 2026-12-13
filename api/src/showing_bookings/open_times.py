@@ -63,7 +63,7 @@ from api.src.database.database import AsyncSessionFactory
 from api.src.rental_listings import service as listings_service
 from api.src.rental_listings.schema import PreferredWindow, RentalListing, ShowingRules
 from api.src.showing_bookings import agents as agents_module
-from api.src.showing_bookings import connections, seed
+from api.src.showing_bookings import connections, residents, seed, settings, wording
 from api.src.showing_bookings.guard import PRODUCTION
 from api.src.showing_bookings.models import (
     CalendarConnection,
@@ -105,6 +105,9 @@ class Offer(BaseModel):
     host_name: str
     # The showing a join adds to.
     showing_id: int | None = None
+    meeting: str = ""
+    also_available: list[str] = []
+    automatic: list[str] = []
 
 
 class UnitOffers(BaseModel):
@@ -192,6 +195,11 @@ class BookedShowing:
     host_name: str
     capacity: int
     booked: int
+    units: tuple[str, ...] = ()
+    blocked: tuple[str, ...] = ()
+
+    def includes(self, unit: str) -> bool:
+        return any(key.casefold() == unit.casefold() for key in self.units or (self.unit,))
 
 
 def notice_hours(listing: RentalListing, rules: ShowingRules) -> int:
@@ -231,11 +239,40 @@ def start_problem(
     if join:
         # Never stricter than the notice itself, should that be shorter.
         hours = min(hours, JOIN_CLOSES_HOURS)
-    if start < now + timedelta(hours=hours):
+    earliest = now
+    if not join and listing.resident_policy.for_day(local.date()) == "normal":
+        # A confirmation made just before quiet hours can cross into them.
+        daylight = residents.next_daytime(now + timedelta(minutes=5), rules.timezone)
+        if daylight:
+            earliest = daylight.astimezone(UTC)
+    if start < earliest + timedelta(hours=hours):
         return "inside_notice", "The time is inside the notice period."
     if start > now + HORIZON:
         return "too_far_ahead", f"Showings are offered up to {DAYS_AHEAD} days out."
     return None
+
+
+def can_include(
+    listing: RentalListing,
+    start: datetime,
+    rules: ShowingRules,
+    now: datetime,
+    showings: Sequence[BookedShowing],
+    showing_id: int | None,
+) -> bool:
+    occupied = next(
+        (
+            visit
+            for visit in showings
+            if visit.includes(listing.unit)
+            and visit.starts_at < start + SLOT
+            and start < visit.ends_at
+        ),
+        None,
+    )
+    if occupied and (occupied.id != showing_id or listing.unit in occupied.blocked):
+        return False
+    return start_problem(start, listing, rules, now, join=occupied is not None) is None
 
 
 def _grid(rules: ShowingRules, now: datetime) -> Iterator[datetime]:
@@ -345,7 +382,7 @@ def offers_for(
             f"{DAYS_AHEAD} days, outside blackout dates and the off-market date."
         )
 
-    at_unit = [s for s in showings if s.unit.casefold() == listing.unit.casefold()]
+    at_unit = [s for s in showings if s.includes(listing.unit)]
     by_agent: dict[int, list[BookedShowing]] = defaultdict(list)
     for showing in showings:
         by_agent[showing.agent_id].append(showing)
@@ -376,7 +413,7 @@ def offers_for(
         booked = next((s for s in at_unit if s.starts_at == start), None)
         if booked is not None:
             left = booked.capacity - booked.booked
-            if left > 0:
+            if left > 0 and listing.unit not in booked.blocked:
                 host = next((agent for agent in agents if agent.id == booked.agent_id), None)
                 offers.append(
                     Offer(
@@ -387,6 +424,7 @@ def offers_for(
                         host_id=booked.agent_id,
                         host_name=booked.host_name,
                         showing_id=booked.id,
+                        meeting=wording.entrance(booked.address, booked.unit),
                     )
                 )
             continue
@@ -418,6 +456,7 @@ def offers_for(
             Offer(
                 start=start,
                 kind="new",
+                meeting=wording.entrance(listing.address, listing.unit),
                 preferred=unit_prefers or any(_prefers(agent, local) for agent in free),
                 places_left=DEFAULT_CAPACITY,
                 host_id=host.id,
@@ -649,6 +688,10 @@ async def _load(session: AsyncSession, now: datetime) -> _Known:
             Showing.starts_at < now + HORIZON + timedelta(days=8),
         )
     )
+    from api.src.showing_bookings import itinerary
+
+    rows = rows.all()
+    states = await itinerary.statuses(session, [row[0] for row in rows])
     showings = [
         BookedShowing(
             id=showing.id,
@@ -660,6 +703,12 @@ async def _load(session: AsyncSession, now: datetime) -> _Known:
             host_name=name,
             capacity=showing.capacity,
             booked=count,
+            units=tuple(showing.itinerary),
+            blocked=tuple(
+                key
+                for key, state in states[showing.id].items()
+                if state == "attention" and len(showing.itinerary) > 1
+            ),
         )
         for showing, name, count in rows
     ]
@@ -717,9 +766,21 @@ async def open_times(
         )
     reads = await _agent_calendars(known.agents, known.connections, now, now + HORIZON + SLOT)
     available = _availability(reads)
+    async with _session(session) as db:
+        config = await settings.settings_for_delivery(db)
+    by_unit = {item.unit: item for item in known.listings if settings.unit_open(config, item.unit)}
     results = []
     for listing in chosen:
         offers, why = offers_for(listing, known.rules, available, known.showings, now)
+        for offer in offers:
+            for unit, link in listing.show_with.items():
+                other = by_unit.get(unit)
+                if other and can_include(
+                    other, offer.start, known.rules, now, known.showings, offer.showing_id
+                ):
+                    offer.also_available.append(unit)
+                    if link.mode == "auto" and offer.kind == "new":
+                        offer.automatic.append(unit)
         results.append(
             UnitOffers(
                 unit=listing.unit,
@@ -779,13 +840,15 @@ async def recheck(
     if problem is not None:
         return HostCheck(ok=False, refusal=problem[0], message=problem[1])
     booked = next(
-        (
-            s
-            for s in known.showings
-            if s.unit.casefold() == listing.unit.casefold() and s.starts_at == start
-        ),
+        (s for s in known.showings if s.includes(listing.unit) and s.starts_at == start),
         None,
     )
+    if booked is not None and listing.unit in booked.blocked:
+        return HostCheck(
+            ok=False,
+            refusal="no_agent_free",
+            message="Check resident notice before adding a guest for this unit.",
+        )
     if booked is not None and booked.booked >= booked.capacity:
         return HostCheck(ok=False, refusal="full", message="That showing is full.")
     if booked is None:

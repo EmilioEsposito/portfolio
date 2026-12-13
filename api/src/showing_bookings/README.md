@@ -18,13 +18,41 @@ Nothing is sent unless a person switches it on or sends it: the setting starts
 in capture mode, outside production only the test list can ever be reached, and
 the public booking API is off in production until the team opens it.
 
+## Shared visits
+
+The team's [leasing handbook](https://serniacapital.com/team/leads/overview#shared)
+explains the operating procedure. A party counts once, including when it requests
+several apartments. The showing owns the host, capacity and fixed front entrance.
+Its original unit and address remain the meeting point even when that unit
+comes off market. The itinerary records the apartments included in the visit.
+An empty itinerary on a legacy row means the original unit only.
+
+- Listing links are direct. Automatic extras are prepared at creation.
+  Other offers reserve nothing until accepted. Changing a link affects new visits.
+- Every write takes the shared booking lock and checks the roster again.
+  A requested apartment must be available. Omit any ineligible optional extras.
+  Existing units share one capacity count. The host stays busy for unrelated units.
+- Each resident notice belongs to a single apartment. Announcements, morning
+  digests and cancellations are deduplicated per unit. A stopped or captured
+  notice never proves delivery. The team checks problems from the visit.
+- The notice policy uses the local visit date. Recording a vacancy or a bounded
+  pause when including a unit suppresses its notices. Only staff may add a
+  confirmed vacancy at short notice. Never expose these settings to prospects.
+- Failed resident lookups and stuck or failed notices alert the team. The
+  internal SMS goes from the AI line to the configured team number only in
+  production for live units in live mode. Web push works independently.
+- For a rehearsal, run the shared-showing tests in an isolated worktree and
+  the web app browser suite against a disposable local database. See the
+  [browser guide](../../../apps/web-react-router/README.md#browser-test).
+  No phone, inbox, third-party calendar or model credentials are required.
+
 ## Tables
 
 | Table | One row is | Example |
 | --- | --- | --- |
 | `calendar_connections` | a Google account that has granted calendar access | the team account, connected by a team member, last read fine |
 | `showing_agents` | a person who can host showings | Jane Doe, busy when her calendar is busy, hours weekdays 4 to 7 PM, priority 1 |
-| `showings` | one unit at one start time with one host | unit `320-03`, Wed 4:00 to 4:30 PM, Jane, up to 4 parties, scheduled |
+| `showings` | one visit at one start time with one host and one or more units | unit `320-03`, Wed 4:00 to 4:30 PM, Jane, up to 4 parties, scheduled |
 | `showing_attendees` | one prospect in one showing | Alex, mobile and email, texts accepted with the wording version, both requirement ticks confirmed, booked on the page |
 | `showing_notices` | one text or calendar change a booking owes | the prospect's confirmation text for that showing, captured |
 

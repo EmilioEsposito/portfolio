@@ -37,9 +37,7 @@ VISIT = wording.Visit(
     timezone="America/New_York",
 )
 CANCEL = "https://serniacapital.com/showings/cancel/tok-123"
-ALEX_HOUR_TEXT = (
-    "Hi Alex. Reminder: You have an in-person showing at 320 Example St in 1 hour at 4:00 PM"
-)
+ALEX_HOUR_TEXT = "Hi Alex. Your showing is in 1 hour at 4:00 PM. Meet outside the front entrance of 320 Example St. Running late? Call us and wait outside."
 
 
 # ---------------------------------------------------------------------------
@@ -60,6 +58,7 @@ def test_the_invite_is_titled_with_their_name_and_the_street():
 def test_the_invite_says_who_meets_them_how_to_cancel_and_whom_to_ask():
     assert wording.invite_description(VISIT, CANCEL, "+14125550100") == (
         "A Sernia agent will meet you there.\n"
+        "Please wait outside for your agent. If you arrive late, your agent may already be inside. Call us and allow a few minutes for a reply. Please do not buzz residents or enter on your own.\n"
         f"To cancel, use this link: {CANCEL}\n"
         "Declining this invite does not cancel the showing. Only the link does.\n"
         "Questions? Text or call us at 412-555-0100."

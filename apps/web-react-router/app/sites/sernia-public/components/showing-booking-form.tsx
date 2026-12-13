@@ -73,6 +73,8 @@ export function ShowingBookingForm({
   const [status, setStatus] = useState<Status>(null);
   const [busy, setBusy] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(true);
+  const [extras, setExtras] = useState<Record<string,string>>({});
+  const visit = findOffer(unit.offers, values.start);
   const [focusTarget, setFocusTarget] = useState<{ name: string } | null>(null);
   const refs = useRef<Record<string, HTMLElement | null>>({});
   const bookButton = useRef<HTMLButtonElement>(null);
@@ -141,7 +143,11 @@ export function ShowingBookingForm({
         response = await fetch(`${PUBLIC_API}/units/${encodeURIComponent(unit.unit)}/${path}`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(bookingBody(values, unit, token, leadToken)),
+          body: JSON.stringify({
+            ...bookingBody(values, unit, token, leadToken),
+            meeting: visit?.meeting,
+            also_show: extras,
+          }),
         });
       } catch {
         setStatus({ tone: "error", text: NETWORK_MESSAGE });
@@ -158,6 +164,8 @@ export function ShowingBookingForm({
       switch (refusalAction(refusal)) {
         case "pick_again": {
           const fresh = await reloadUnit();
+          setExtras({});
+          setPickerOpen(true);
           setValues((current) => ({ ...current, start: null }));
           const none = fresh !== null && fresh.offers.length === 0;
           mark({ start: refusal.fields.start ?? message }, none ? `${message} No other times are open online right now.` : message);
@@ -222,6 +230,7 @@ export function ShowingBookingForm({
             setFocusTarget({ name: "start" });
           }}
           onPick={(start) => {
+            if (start !== values.start) setExtras({});
             update({ start }, "start");
             setPickerOpen(false);
             setFocusTarget({ name: "start" });
@@ -234,6 +243,31 @@ export function ShowingBookingForm({
         />
       )}
 
+      {!leadPlace && !pickerOpen && !!visit?.also_show?.length && (
+        <fieldset className="space-y-2">
+          <legend className="font-semibold">See another apartment on this visit?</legend>
+          <p className="text-sm text-muted-foreground">Optional. Same time, same meeting place.</p>
+          {visit.also_show.map((option) => (
+            <label
+              key={option.unit}
+              className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm leading-6 has-[:checked]:border-primary"
+            >
+              <input
+                type="checkbox"
+                className="mt-1 size-4 shrink-0"
+                checked={extras[option.unit] === option.version}
+                onChange={(e) => {
+                  const next = { ...extras };
+                  if (e.target.checked) next[option.unit] = option.version;
+                  else delete next[option.unit];
+                  setExtras(next);
+                }}
+              />
+              <span>{option.label}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <fieldset className="space-y-4">
         <legend className="mb-3 text-base font-semibold">Your details</legend>
         <div className="space-y-1.5">
@@ -322,9 +356,7 @@ export function ShowingBookingForm({
                     refs.current[name] = element;
                   }}
                   checked={checked}
-                  onChange={(event) =>
-                    update({ ticks: { ...values.ticks, [item.key]: event.target.checked } }, name)
-                  }
+                  onChange={(event) => update({ ticks: { ...values.ticks, [item.key]: event.target.checked } }, name)}
                   aria-invalid={Boolean(fields[name])}
                   aria-describedby={describedBy(name, item.key === "texts" ? `${id}-small-print` : undefined)}
                   className="mt-1 size-5 shrink-0 accent-primary"
@@ -387,6 +419,7 @@ function BookedTime({ place }: { place: LeadBooking }) {
       <div className="rounded-lg border px-3 py-3 text-[15px]">
         <b className="font-semibold">{formatDay(place.starts_at, place.timezone)}</b> at{" "}
         {formatTime(place.starts_at, place.timezone)}
+        {place.meeting && <p className="mt-1 text-sm">Meet outside the front entrance of <strong>{place.meeting}</strong>.</p>}
         <span className="text-muted-foreground"> · booked</span>
       </div>
       <p className="text-sm leading-6 text-muted-foreground">
@@ -450,6 +483,7 @@ function TimePicker({
             <b className="font-semibold">{formatDay(picked.start, unit.timezone)}</b> at{" "}
             {formatTime(picked.start, unit.timezone)}
             {note && <span className="text-muted-foreground"> · {note}</span>}
+            {picked.meeting && <span className="mt-1 block text-sm">Meet outside the front entrance of <strong>{picked.meeting}</strong>. Please wait there for your agent.</span>}
           </span>
           <button
             type="button"

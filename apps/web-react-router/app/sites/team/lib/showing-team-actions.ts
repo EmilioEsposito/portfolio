@@ -40,6 +40,7 @@ export interface HostChangeResult {
 }
 
 export interface TeamBookingForm {
+  additional_units?: string[];
   unit: string;
   /** An offer's start, as the server sent it; empty until one is picked. */
   start: string;
@@ -68,6 +69,7 @@ export function bookingBody(form: TeamBookingForm) {
   return {
     unit: form.unit,
     start: form.start,
+    ...(form.additional_units?.length ? {additional_units: form.additional_units} : {}),
     name: form.name.trim(),
     mobile,
     email: form.email.trim(),

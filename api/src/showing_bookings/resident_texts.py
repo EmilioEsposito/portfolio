@@ -35,9 +35,18 @@ WENT = ("sent", "captured", "unknown")
 WAIT = timedelta(minutes=1)
 
 
-def _tells(showing_id: int):
+def _tells(showing_id: int, unit: str | None = None):
     """A residents' text about ``showing_id``: its announcement, or one listing it."""
-    return or_(
+    scope = ShowingNotice.resident_unit == unit
+    if unit:
+        scope = scope | (
+            ShowingNotice.resident_unit.is_(None)
+            & (
+                select(Showing.unit).where(Showing.id == ShowingNotice.showing_id).scalar_subquery()
+                == unit
+            )
+        )
+    condition = or_(
         and_(
             ShowingNotice.showing_id == showing_id,
             ShowingNotice.kind == residents.NEW_SHOWING_KIND,
@@ -48,6 +57,8 @@ def _tells(showing_id: int):
         ),
     )
 
+    return condition & scope if unit else condition
+
 
 def _went(status: str, started: object, *, captured: bool = True) -> bool:
     went = WENT if captured else ("sent", "unknown")
@@ -55,14 +66,16 @@ def _went(status: str, started: object, *, captured: bool = True) -> bool:
 
 
 async def told_ids(
-    session: AsyncSession, showing_ids: list[int], *, captured: bool = True
+    session: AsyncSession, showing_ids: list[int], *, captured: bool = True, unit: str | None = None
 ) -> set[int]:
     """The showings of ``showing_ids`` their residents were told of. With
     ``captured`` False, a text only captured does not count."""
     found = set()
     for showing_id in showing_ids:
         rows = await session.execute(
-            select(ShowingNotice.status, ShowingNotice.sending_started_at).where(_tells(showing_id))
+            select(ShowingNotice.status, ShowingNotice.sending_started_at).where(
+                _tells(showing_id, unit)
+            )
         )
         if any(_went(status, started, captured=captured) for status, started in rows):
             found.add(showing_id)
@@ -70,13 +83,15 @@ async def told_ids(
 
 
 async def announcement_state(
-    session: AsyncSession, showing_id: int, *, captured: bool = True
+    session: AsyncSession, showing_id: int, *, captured: bool = True, unit: str | None = None
 ) -> Literal["went", "sending", "none"]:
     """Whether the residents were told of ``showing_id``: "went", "sending" while the
     text that tells them is being sent, or "none"."""
     rows = (
         await session.execute(
-            select(ShowingNotice.status, ShowingNotice.sending_started_at).where(_tells(showing_id))
+            select(ShowingNotice.status, ShowingNotice.sending_started_at).where(
+                _tells(showing_id, unit)
+            )
         )
     ).all()
     if any(status in (WENT if captured else ("sent", "unknown")) for status, _ in rows):
@@ -86,12 +101,14 @@ async def announcement_state(
     return "none"
 
 
-async def telling_notice(session: AsyncSession, showing_id: int) -> ShowingNotice | None:
+async def telling_notice(
+    session: AsyncSession, showing_id: int, *, unit: str | None = None
+) -> ShowingNotice | None:
     """The latest residents' text that told them of ``showing_id``, whose numbers a
     cancellation goes to."""
     rows = list(
         await session.scalars(
-            select(ShowingNotice).where(_tells(showing_id)).order_by(ShowingNotice.id.desc())
+            select(ShowingNotice).where(_tells(showing_id, unit)).order_by(ShowingNotice.id.desc())
         )
     )
     return next((row for row in rows if _went(row.status, row.sending_started_at)), None)
@@ -127,12 +144,15 @@ async def check(session: AsyncSession, notice: ShowingNotice, now: datetime) -> 
                 .execution_options(populate_existing=True)
             )
         ).scalar_one()
-        if notice.kind == residents.NEW_SHOWING_KIND and showing.status != "scheduled":
+        if notice.kind == residents.NEW_SHOWING_KIND and (
+            showing.status != "scheduled"
+            or (notice.resident_unit and notice.resident_unit not in showing.itinerary)
+        ):
             return Verdict(cancel=residents.SHOWING_CANCELLED_NOTE)
         if showing.starts_at <= now:
             return Verdict(cancel=residents.TOO_LATE_NOTE)
         if notice.kind == residents.CANCELLED_KIND:
-            state = await announcement_state(session, notice.showing_id)
+            state = await announcement_state(session, notice.showing_id, unit=notice.resident_unit)
             if state == "sending":
                 return Verdict(later=now + WAIT)
             if state == "none":

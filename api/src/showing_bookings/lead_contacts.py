@@ -375,7 +375,7 @@ async def queue_attendee(session: AsyncSession, attendee_id: int, *, now: dateti
             key,
             ShowingAttendee.id,
             ShowingAttendee.zillow_thread_id,
-            Showing.unit,
+            func.coalesce(ShowingAttendee.requested_units[0].astext, Showing.unit),
             Showing.starts_at,
             ShowingAttendee.mobile,
             ShowingAttendee.name,

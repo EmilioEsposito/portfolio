@@ -149,7 +149,7 @@ def morning(*lines: str, today: list[str], day: str = "Wed, Apr 14") -> str:
 ALEX_BOOKED = f"Alex Parker booked your showing of {PLACE} on Wed, Apr 14 at 4:00 PM."
 ANNOUNCEMENT = (
     "Automated showing alert: We've scheduled an in-person showing of your unit on "
-    f"Wed, Apr 14 at 4:00 PM. {CLOSING}"
+    f"Wed, Apr 14 at approximately 4:00 PM (arrival by 4:30 PM). {CLOSING}"
 )
 
 
@@ -176,11 +176,11 @@ async def test_booked_at_7_pm_everyone_is_told_at_once(world):
     await run(world, at(8))
     assert to(world, JANE_MOBILE)[1:] == [morning(today=[f"- 4:00 PM at {PLACE}, 1 person"])]
     assert to(world, ALEX_MOBILE)[-1].startswith(
-        f"Sernia Capital: a reminder of your in-person showing today at 4:00 PM at {PLACE}."
+        f"Sernia Capital: a reminder of your in-person showing today at 4:00 PM for {PLACE}. Meet outside the front entrance of 320 Example St."
     )
     assert to(world, RESIDENT)[1:] == [
         "Automated showing alert: Reminder: an in-person showing of your unit is scheduled "
-        f"today at 4:00 PM. {CLOSING}"
+        f"today at approximately 4:00 PM. {CLOSING}"
     ]
 
 
@@ -244,7 +244,7 @@ async def test_a_booking_after_8_am_on_the_day_gets_no_reminder_but_the_hour_tex
 
     assert not [body for body in to(world, ALEX_MOBILE) if "a reminder of" in body]
     assert to(world, ALEX_MOBILE)[-1] == (
-        "Hi Alex. Reminder: You have an in-person showing at 320 Example St in 1 hour at 4:00 PM"
+        "Hi Alex. Your showing is in 1 hour at 4:00 PM. Meet outside the front entrance of 320 Example St. Running late? Call us and wait outside."
     )
 
 
@@ -258,7 +258,7 @@ async def test_for_an_early_showing_the_hour_text_wins_over_the_8_am_reminder(wo
     assert "prospect_reminder" not in by_kind(notices)
 
     await run(world, at(8, 30))
-    assert to(world, ALEX_MOBILE)[-1].startswith("Hi Alex. Reminder: You have an in-person")
+    assert to(world, ALEX_MOBILE)[-1].startswith("Hi Alex. Your showing is in 1 hour")
 
 
 @pytest.mark.asyncio
@@ -328,8 +328,8 @@ async def test_a_second_showing_lists_both_and_marks_the_new_one(world):
             [
                 "Automated showing alert: We've scheduled another in-person showing of your "
                 "unit. Upcoming showings:",
-                "- Wed, Apr 14 at 4:00 PM",
-                "- Thu, Apr 15 at 4:00 PM (new)",
+                "- Wed, Apr 14 at approximately 4:00 PM (arrival by 4:30 PM)",
+                "- Thu, Apr 15 at approximately 4:00 PM (arrival by 4:30 PM) (new)",
                 CLOSING,
             ]
         ),
@@ -348,8 +348,8 @@ async def test_two_showings_booked_at_night_are_one_text_at_8_am(world):
             [
                 "Automated showing alert: We've scheduled in-person showings of your unit. "
                 "Upcoming showings:",
-                "- Wed, Apr 14 at 4:00 PM",
-                "- Thu, Apr 15 at 4:00 PM",
+                "- Wed, Apr 14 at approximately 4:00 PM (arrival by 4:30 PM)",
+                "- Thu, Apr 15 at approximately 4:00 PM (arrival by 4:30 PM)",
                 CLOSING,
             ]
         )
@@ -372,8 +372,8 @@ async def test_a_cancellation_with_another_showing_left_lists_it(world):
     assert to(world, RESIDENT)[-1] == "\n".join(
         [
             "Automated showing alert: The in-person showing of your unit on Wed, Apr 14 at "
-            "4:00 PM is cancelled. Still scheduled:",
-            "- Thu, Apr 15 at 4:00 PM",
+            "approximately 4:00 PM (arrival by 4:30 PM) is cancelled. Still scheduled:",
+            "- Thu, Apr 15 at approximately 4:00 PM (arrival by 4:30 PM)",
         ]
     )
 
@@ -389,7 +389,7 @@ async def test_a_cancellation_with_nothing_left_just_says_so(world):
     assert to(world, RESIDENT) == [
         ANNOUNCEMENT,
         "Automated showing alert: The in-person showing of your unit on Wed, Apr 14 at "
-        "4:00 PM is cancelled.",
+        "approximately 4:00 PM (arrival by 4:30 PM) is cancelled.",
     ]
 
 
@@ -406,8 +406,8 @@ async def test_a_cancellation_at_night_waits_for_8_am_and_goes_with_the_reminder
 
     assert to(world, RESIDENT)[before:] == [
         "Automated showing alert: The in-person showing of your unit on Wed, Apr 14 at "
-        "4:00 PM is cancelled. Reminder: an in-person showing of your unit is scheduled "
-        f"today at 5:00 PM. {CLOSING}"
+        "approximately 4:00 PM (arrival by 4:30 PM) is cancelled. Reminder: an in-person showing of your unit is scheduled "
+        f"today at approximately 5:00 PM. {CLOSING}"
     ]
 
 
@@ -425,8 +425,8 @@ async def test_a_showing_whose_announcement_is_held_is_left_out_until_it_goes(wo
         [
             "Automated showing alert: We've scheduled another in-person showing of your unit. "
             "Upcoming showings:",
-            "- Wed, Apr 14 at 4:00 PM",
-            "- Thu, Apr 15 at 4:00 PM (new)",
+            "- Wed, Apr 14 at approximately 4:00 PM (arrival by 4:30 PM)",
+            "- Thu, Apr 15 at approximately 4:00 PM (arrival by 4:30 PM) (new)",
             CLOSING,
         ]
     )
@@ -438,9 +438,9 @@ async def test_a_showing_whose_announcement_is_held_is_left_out_until_it_goes(wo
         [
             "Automated showing alert: We've scheduled another in-person showing of your unit. "
             "Upcoming showings:",
-            "- Wed, Apr 14 at 4:00 PM",
-            "- Wed, Apr 14 at 5:00 PM (new)",
-            "- Thu, Apr 15 at 4:00 PM",
+            "- Wed, Apr 14 at approximately 4:00 PM (arrival by 4:30 PM)",
+            "- Wed, Apr 14 at approximately 5:00 PM (arrival by 5:30 PM) (new)",
+            "- Thu, Apr 15 at approximately 4:00 PM (arrival by 4:30 PM)",
             CLOSING,
         ]
     )
@@ -461,8 +461,8 @@ async def test_told_stays_true_for_every_showing_a_merged_text_covered(world):
     assert to(world, RESIDENT)[-1] == "\n".join(
         [
             "Automated showing alert: The in-person showing of your unit on Thu, Apr 15 at "
-            "4:00 PM is cancelled. Still scheduled:",
-            "- Wed, Apr 14 at 4:00 PM",
+            "approximately 4:00 PM (arrival by 4:30 PM) is cancelled. Still scheduled:",
+            "- Wed, Apr 14 at approximately 4:00 PM (arrival by 4:30 PM)",
         ]
     )
 

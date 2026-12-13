@@ -209,6 +209,7 @@ async def test_the_read_lists_each_units_link_open_times_and_who_is_booked(world
     (alex,) = showing["people"]
     assert alex == {
         "attendee_id": alex["attendee_id"],
+        "requested_units": [UNIT],
         "name": "Alex Parker",
         "mobile": "412-555-0117",
         "email": ALEX_EMAIL,
