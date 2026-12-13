@@ -395,16 +395,15 @@ Before the new key exists, the legacy batching window is preserved, but its
 old ignored approval value is never inherited. The general settings API rejects
 legacy Zillow writes and points callers to the dedicated endpoint.
 
-The UI tabs are Leads (`/team/leads`, each lead's page under
-`/team/leads/threads/<thread id>`), Rental listing data
-(`/team/leads/listings`), Agent settings (`/team/leads/settings`), Booking
-settings (`/team/leads/bookings`) and How it works (`/team/leads/overview`), on
-the team site. Every tab requires a verified Sernia account. The public
-write-up stays at `https://eesposito.com/systems/leasing-leads`.
+The team sidebar groups Lead inbox (`/team/leads`), Rental units
+(`/team/leads/listings`), AI lead agent (`/team/leads/settings`), Bookings
+(`/team/leads/bookings`) and How it works (`/team/leads/overview`) under Listings.
+Every page requires a verified Sernia account. The public write-up stays at
+`https://eesposito.com/systems/leasing-leads`.
 
 ## The lead inbox
 
-The Leads tab lists one row per Gmail thread in the shared mailbox that the
+The inbox lists one row per Gmail thread in the shared mailbox that the
 agent has handled (`lead_thread_id`), laid out like Gmail's list of the Zillow
 label so a row is easy to match: the first name from Zillow's subject, the
 number of emails, the subject, the latest email and its time. Each row has a
@@ -413,6 +412,21 @@ replied, draft rejected, no reply needed, handled) and the thread's showing
 (booked, held, cancelled). Rows are ordered by latest activity: an email, a
 run or a decision, a booking made or cancelled. Threads waiting on the team
 stand out and are named at the top.
+
+**Archiving.** Swipe left or use Archive on the row or lead page. Archived
+threads stay accessible under Archived (`?view=archived`) and by direct link.
+Anyone on the team can restore one. Filing a thread leaves Gmail, pending
+decisions, reply automation and bookings alone. A new agent run for the
+thread returns it to the active inbox.
+
+`PUT /api/zillow-leads/threads/{thread_id}/archive` takes `archived` and the
+row's `latest_conversation_id`. A stale id gets 409. A row in
+`zillow_lead_archives` marks that run only, so a concurrent new inquiry
+cannot be hidden by an old swipe. The list filters by the latest run before
+pagination and Gmail reads. The rental unit editor can archive all active
+threads for a unit in the same transaction that takes it off market. It uses
+the unit shown in the inbox, based on the saved case or a linked showing.
+An inquiry with no unit match stays in the inbox.
 
 A lead's page has the lead (name, unit and address, the facts Zillow's form
 gave), Open in Gmail (the thread in the shared mailbox, chosen with

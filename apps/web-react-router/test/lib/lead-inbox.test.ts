@@ -14,12 +14,13 @@ import {
   orderedFacts,
   refusal,
   runResult,
+  swipeDistance,
   showingLabel,
   showingState,
   waitedFor,
   waitsOnTeam,
 } from "~/sites/team/lib/lead-inbox";
-import { LEAD_TABS } from "~/sites/team/lib/team-sections";
+import { LISTING_PAGES } from "~/sites/team/lib/team-sections";
 
 // The leads list and a lead's page, without React: paths, times and words.
 
@@ -28,9 +29,12 @@ test("a lead's page is at the path calendar events and notifications link to", (
   assert.equal(leadThreadPath("a/b c"), "/team/leads/threads/a%2Fb%20c");
 });
 
-test("the Leads tab is first, and is current on the list and on a lead's page", () => {
-  assert.deepEqual(LEAD_TABS[0], { url: "/team/leads", title: "Leads" });
-  assert.equal(LEAD_TABS.at(-1)?.url, "/team/leads/overview");
+test("Listings groups the inbox, units, AI agent, bookings and workflow", () => {
+  assert.deepEqual(LISTING_PAGES.map((page) => page.title), [
+    "Lead inbox", "Rental units", "AI lead agent", "Bookings", "How it works",
+  ]);
+  assert.equal(LISTING_PAGES[0].url, "/team/leads");
+  assert.equal(LISTING_PAGES.at(-1)?.url, "/team/leads/overview");
   assert.equal(isLeadsPath("/team/leads"), true);
   assert.equal(isLeadsPath("/team/leads/"), true);
   assert.equal(isLeadsPath("/team/leads/threads/abc"), true);
@@ -122,4 +126,13 @@ test("a change after a draft was written says who, which unit and when", () => {
     }),
     "The showing of 12-3 on Sun, Nov 29 at 1:30 PM was cancelled by the lead after this draft was written.",
   );
+});
+
+
+test("a swipe moves left, stays mostly horizontal and never reveals more than one action", () => {
+  assert.equal(swipeDistance(-94, 6), 94);
+  assert.equal(swipeDistance(-280, 2), 112);
+  assert.equal(swipeDistance(-94, 64), 0);
+  assert.equal(swipeDistance(140, 0), 0);
+  assert.equal(swipeDistance(0, 140), 0);
 });

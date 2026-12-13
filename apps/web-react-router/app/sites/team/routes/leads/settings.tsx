@@ -35,7 +35,7 @@ function pick(data: Settings): Settings {
   };
 }
 
-export const meta = () => [{ title: teamTitle("Lead agent settings") }];
+export const meta = () => [{ title: teamTitle("AI lead agent") }];
 
 async function refusal(response: Response): Promise<string> {
   const body = await response.json().catch(() => null);
@@ -116,8 +116,8 @@ function LeadSettingsForm() {
 
   return (
     <section className="max-w-2xl">
-      <h2 className="text-2xl font-semibold">Agent settings</h2>
-      <p className="mt-2 text-sm leading-6 text-muted-foreground">These settings apply to the Zillow Leads Agent only.</p>
+      <h1 className="text-2xl font-semibold tracking-tight">AI lead agent</h1>
+      <p className="mt-2 text-sm leading-6 text-muted-foreground">Choose when the AI can reply to Zillow leads and when it needs your approval.</p>
       {loading && <p role="status" className="mt-6 flex items-center gap-2 text-sm"><Loader2 className="size-4 animate-spin" aria-hidden="true" />Loading settings…</p>}
       {error && <div role="alert" className="mt-5 rounded-lg border border-destructive/50 p-4 text-sm">
         <p>{error}</p>
@@ -152,7 +152,7 @@ function LeadSettingsForm() {
                     ? "Human approval is on, so these replies wait for the team too. Turn it off to choose."
                     : "Unticked replies wait for the team. A reply that books or reschedules is sent only if it states the new time."}
                 </p>
-                {booksShowings === false && <p className="mt-2 text-sm leading-6 text-muted-foreground">Replies do not change showings right now: the lead agent’s switch in <Link to="/team/leads/bookings" className="text-foreground underline underline-offset-4">Booking settings</Link> is off.</p>}
+                {booksShowings === false && <p className="mt-2 text-sm leading-6 text-muted-foreground">To let replies change showings, enable the lead agent in <Link to="/team/leads/bookings?view=settings" className="text-foreground underline underline-offset-4">booking settings</Link>.</p>}
               </fieldset>
             </div>
             <div className="space-y-2">

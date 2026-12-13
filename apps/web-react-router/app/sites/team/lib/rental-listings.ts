@@ -212,11 +212,13 @@ export function listingSaveBody(
   listing: RentalListing,
   basedOn: RentalListing | null,
   agreed: Cancellations | null,
+  archiveLeads = false,
 ): Record<string, unknown> {
   return {
     listing,
     ...(basedOn ? { based_on: basedOn } : {}),
     ...(agreed ? { confirm_cancellations: agreed } : {}),
+    ...(basedOn && archiveLeads ? { archive_leads: true } : {}),
   };
 }
 

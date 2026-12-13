@@ -1,8 +1,9 @@
 import type { Route } from "./+types/listings";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useBlocker } from "react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useBlocker, useSearchParams } from "react-router";
 import { useAuth } from "@clerk/react-router";
 import {
+  ChevronDown,
   ExternalLink,
   Globe,
   History,
@@ -58,7 +59,7 @@ const HISTORY_LIMIT = 50;
 
 export function meta({}: Route.MetaArgs) {
   return [
-    { title: teamTitle("Rental listings") },
+    { title: teamTitle("Rental units") },
     {
       name: "description",
       content: "Edit each unit's listing and the showing rules.",
@@ -524,27 +525,50 @@ function HistoryList({
   );
 }
 
-/** Saved changes for one subject, or everything when `subject` is null. Skipped when `enabled` is false. */
-function useHistory(subject: string | null, refreshKey: number, enabled = true) {
+function AuditHistory({ subject, saved }: { subject: string; saved: RentalListing | ShowingRules }) {
   const api = useApi();
-  const [changes, setChanges] = useState<Change[] | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
+  const [result, setResult] = useState<Result<Change[]> | null>(null);
   useEffect(() => {
-    if (!enabled) return;
+    if (!open) return;
     let current = true;
-    setLoading(true);
+    setResult(null);
     const query = new URLSearchParams({ limit: String(HISTORY_LIMIT) });
-    if (subject !== null) query.set("subject", subject);
-    api<Change[]>(`/history?${query}`).then((result) => {
-      if (!current) return;
-      setChanges(result.ok ? result.body : []);
-      setLoading(false);
+    if (!all) query.set("subject", subject);
+    api<Change[]>(`/history?${query}`).then((response) => {
+      if (current) setResult(response);
     });
     return () => {
       current = false;
     };
-  }, [api, subject, refreshKey, enabled]);
-  return { changes, loading };
+  }, [api, subject, saved, open, all]);
+
+  return (
+    <details
+      className="group border-t text-sm"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <History className="size-4" aria-hidden />
+        Audit history
+        <ChevronDown className="ml-auto size-4 group-open:rotate-180" aria-hidden />
+      </summary>
+      {open && (
+        <div className="space-y-4 py-2">
+          <label className="flex min-h-9 items-center gap-2">
+            <input type="checkbox" checked={all} onChange={(event) => setAll(event.target.checked)} className="size-4 accent-foreground" />
+            Include all units and showing rules
+          </label>
+          {result && !result.ok ? (
+            <RefusalBox refusal={result.refusal} />
+          ) : (
+            <HistoryList changes={result?.body ?? null} loading={!result} showSubject={all} />
+          )}
+        </div>
+      )}
+    </details>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -575,12 +599,17 @@ function UnitEditor({
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<{ refusal: Refusal; stale: boolean } | null>(null);
   const [justSaved, setJustSaved] = useSavedNotice();
-  const [historyKey, setHistoryKey] = useState(0);
-  const { changes, loading } = useHistory(original.unit, historyKey, !isNew);
+  const [archiveLeads, setArchiveLeads] = useState(true);
 
   const today = localToday(rules.timezone);
   const active = !isOffMarket(draft, today);
   const statusChanged = draft.off_market_on !== original.off_market_on;
+  const takingOffMarket = !isNew && !active && !isOffMarket(original, today);
+  const archiveOption = useRef<HTMLLabelElement>(null);
+  useEffect(() => {
+    // Keep the default choice visible above the sticky save bar on short screens.
+    if (takingOffMarket) archiveOption.current?.scrollIntoView({ block: "nearest" });
+  }, [takingOffMarket]);
   const scheduled = active && draft.off_market_on;
   let statusHint = "The lead agent can offer this unit.";
   let saveLabel = "Save";
@@ -623,7 +652,7 @@ function UnitEditor({
           })
         : api<RentalListing>(`/listings/${encodeURIComponent(original.unit)}`, {
             method: "PUT",
-            body: JSON.stringify(listingSaveBody(listing, original, agreed)),
+            body: JSON.stringify(listingSaveBody(listing, original, agreed, takingOffMarket && archiveLeads)),
           });
     let result = await send(null);
     // An off-market date that cancels booked showings is saved only with the counts
@@ -642,7 +671,6 @@ function UnitEditor({
     }
     setDraft(result.body);
     setJustSaved(true);
-    setHistoryKey((key) => key + 1);
     onSaved(result.body);
   };
 
@@ -663,15 +691,30 @@ function UnitEditor({
                 aria-describedby={id("status-hint")}
                 className="data-[state=checked]:bg-emerald-700 data-[state=unchecked]:bg-zinc-500"
                 checked={active}
-                onCheckedChange={(checked) =>
-                  set("off_market_on", offMarketDateForToggle(original, checked, localToday(rules.timezone)))
-                }
+                onCheckedChange={(checked) => {
+                  setArchiveLeads(true);
+                  set("off_market_on", offMarketDateForToggle(original, checked, localToday(rules.timezone)));
+                }}
               />
             </Label>
           </div>
           <CardDescription id={id("status-hint")} aria-live="polite">
             {statusHint}
           </CardDescription>
+          {takingOffMarket && (
+            <label ref={archiveOption} className="mt-2 flex scroll-mb-32 cursor-pointer items-start gap-2.5 rounded-md bg-muted/60 p-3 text-sm">
+              <input
+                type="checkbox"
+                checked={archiveLeads}
+                onChange={(event) => setArchiveLeads(event.target.checked)}
+                className="mt-0.5 size-4 shrink-0 accent-foreground"
+              />
+              <span>
+                <span className="block font-medium">Archive all active leads for <span className="inline-block max-w-full [overflow-wrap:anywhere]">{original.unit}</span></span>
+                <span className="text-muted-foreground">Uncheck for a temporary pause. Pending approvals stay open.</span>
+              </span>
+            </label>
+          )}
           {scheduled && (
             <p className="text-sm">
               Goes off market on {marketDateLabel(scheduled)}.{" "}
@@ -892,19 +935,7 @@ function UnitEditor({
         resetLabel={isNew ? "Cancel" : "Undo"}
       />
 
-      {!isNew && (
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <History className="h-4 w-4" aria-hidden />
-              Changes to {original.unit}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <HistoryList changes={changes} loading={loading} />
-          </CardContent>
-        </Card>
-      )}
+      {!isNew && <AuditHistory subject={original.unit} saved={original} />}
     </div>
   );
 }
@@ -934,8 +965,6 @@ function RulesEditor({
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<{ refusal: Refusal; stale: boolean } | null>(null);
   const [justSaved, setJustSaved] = useSavedNotice();
-  const [historyKey, setHistoryKey] = useState(0);
-  const { changes, loading } = useHistory(SHOWING_RULES_SUBJECT, historyKey);
   const today = localToday(draft.timezone);
 
   const dirty = !sameRules(draft, original);
@@ -967,7 +996,6 @@ function RulesEditor({
     }
     setDraft(result.body);
     setJustSaved(true);
-    setHistoryKey((key) => key + 1);
     onSaved(result.body);
   };
 
@@ -1112,35 +1140,8 @@ function RulesEditor({
           setRefusal(null);
         }}
       />
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <History className="h-4 w-4" aria-hidden />
-            Changes to the showing rules
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <HistoryList changes={changes} loading={loading} />
-        </CardContent>
-      </Card>
+      <AuditHistory subject={SHOWING_RULES_SUBJECT} saved={original} />
     </div>
-  );
-}
-
-function AllChanges() {
-  const { changes, loading } = useHistory(null, 0);
-  return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="text-base">All changes</CardTitle>
-        <CardDescription>
-          The latest {HISTORY_LIMIT} saved changes to any unit or the showing rules, newest first.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <HistoryList changes={changes} loading={loading} showSubject />
-      </CardContent>
-    </Card>
   );
 }
 
@@ -1172,7 +1173,11 @@ function RentalUnitsScreen() {
   const [draftNew, setDraftNew] = useState<RentalListing | null>(null);
   const [newName, setNewName] = useState("");
   const [newNameProblem, setNewNameProblem] = useState<string | null>(null);
-  const [tab, setTab] = useState("units");
+  const [search, setSearch] = useSearchParams();
+  const tab = search.get("view") === "rules" ? "rules" : "units";
+  useEffect(() => {
+    if (tab === "rules") setDraftNew(null);
+  }, [tab]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   // Bumped when what is on file is loaded again, so open editors start over from it.
@@ -1198,7 +1203,8 @@ function RentalUnitsScreen() {
   // Leaving for another page inside the app (the architecture link, the sidebar, the
   // browser's back button) does not unload the document, so ask here too.
   const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname,
+    ({ currentLocation, nextLocation }) =>
+      dirty && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search),
   );
   useEffect(() => {
     if (blocker.state !== "blocked") return;
@@ -1273,24 +1279,17 @@ function RentalUnitsScreen() {
   return (
     <Tabs
       value={tab}
-      onValueChange={(next) => {
-        if (!saving && leaveEdits()) {
-          setDraftNew(null);
-          setTab(next);
-          setDirty(false);
-        }
-      }}
+      onValueChange={(next) => setSearch(next === "rules" ? { view: "rules" } : {}, { preventScrollReset: true })}
       className="@container space-y-4"
     >
-      <TabsList className="max-w-full [&>button]:px-2 @sm:[&>button]:px-3">
-        <TabsTrigger value="units" disabled={saving}>Units</TabsTrigger>
+      <TabsList aria-label="Rental units" className="max-w-full [&>button]:px-2 @sm:[&>button]:px-3">
+        <TabsTrigger value="units" disabled={saving}>Unit details</TabsTrigger>
         <TabsTrigger value="rules" disabled={saving}>Showing rules</TabsTrigger>
-        <TabsTrigger value="changes" disabled={saving}>All changes</TabsTrigger>
       </TabsList>
 
       <TabsContent value="units" className="mt-0">
         <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-[16rem_minmax(0,1fr)] @3xl:gap-6">
-          <nav aria-label="Rental listings">
+          <nav aria-label="Rental units">
             <fieldset disabled={saving} className="min-w-0 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-sm font-medium tabular-nums">
@@ -1427,9 +1426,6 @@ function RentalUnitsScreen() {
         />
       </TabsContent>
 
-      <TabsContent value="changes" className="mt-0">
-        <AllChanges />
-      </TabsContent>
     </Tabs>
   );
 }
@@ -1438,7 +1434,7 @@ export default function SerniaRentalUnitsPage() {
   return (
     <section>
       <header className="pb-4">
-        <h2 className="text-2xl font-semibold">Rental listings</h2>
+        <h1 className="text-2xl font-semibold tracking-tight">Rental units</h1>
         <p className="mt-2 text-sm text-muted-foreground">
           Set availability for the lead agent and showings. Manage Zillow ads separately.
         </p>

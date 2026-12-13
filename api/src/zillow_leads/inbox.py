@@ -25,7 +25,7 @@ It reads what is already stored, and asks Gmail only what the store cannot know:
   (``agent_conversations.models.pending_approvals``), so the inbox and the
   team home agree.
 
-The one write: the lead page asks the booking service for the thread's links
+Archive marks affect only this shared inbox. The lead page also asks the booking service for the thread's links
 (``lead_tours.lead_booking_for``), which makes the thread's random token the
 first time, as the general agent's ``showings_read`` does.
 
@@ -44,7 +44,8 @@ from zoneinfo import ZoneInfo
 import logfire
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.agent_conversations.identity import AGENT_NAME
@@ -68,6 +69,7 @@ from api.src.utils.clerk import verify_serniacapital_user
 from api.src.zillow_leads.handle import ASK_TEAM, SEND_REPLY
 from api.src.zillow_leads.identity import HANDLER
 from api.src.zillow_leads.listing_data import as_listing_data
+from api.src.zillow_leads.models import ZillowLeadArchive
 from api.src.zillow_leads.thread import (
     FORM_HEADING,
     ThreadSummary,
@@ -249,6 +251,8 @@ class LeadThreadRow(BaseModel):
     """A thread as the list shows it, laid out like Gmail's list of the label."""
 
     thread_id: str
+    latest_conversation_id: str
+    archived: bool
     # The name before "is requesting information about", as Gmail's list shows it.
     first_name: str
     name: str
@@ -273,6 +277,12 @@ class LeadThreadRow(BaseModel):
 class LeadThreadList(BaseModel):
     threads: list[LeadThreadRow]
     has_more: bool
+    total: int
+
+
+class ArchiveChange(BaseModel):
+    archived: bool = Field(strict=True)
+    latest_conversation_id: str
 
 
 class LeadThreadPage(BaseModel):
@@ -315,6 +325,7 @@ class Run:
     approval: list[dict[str, Any]]
     auto_delivery: dict[str, Any]
     hand_off: dict[str, Any]
+    archived: bool = False
     # The subjects of the emails the run answered, saved by the queue.
     subjects: list[str] = field(default_factory=list)
     # The saved case's thread, listings and build time; only read where needed.
@@ -357,7 +368,9 @@ def _lead_conversations():
             meta["auto_delivery"].label("auto_delivery"),
             meta["hand_off"].label("hand_off"),
             meta["subjects"].label("subjects"),
+            ZillowLeadArchive.conversation_id.is_not(None).label("archived"),
         )
+        .outerjoin(ZillowLeadArchive, ZillowLeadArchive.conversation_id == AgentConversation.id)
         .where(
             AgentConversation.agent_name == AGENT_NAME,
             meta["handler"].as_string() == HANDLER,
@@ -373,6 +386,7 @@ def _run(row: Any) -> Run:
         created_at=row.created_at,
         updated_at=row.updated_at or row.created_at,
         thread_id=row.thread_id,
+        archived=row.archived,
         outcome=_dict(row.outcome),
         approval=[_dict(item) for item in _list(row.approval)],
         auto_delivery=_dict(row.auto_delivery),
@@ -643,16 +657,15 @@ def _listing_for(
 ) -> dict[str, Any] | None:
     """The case's listing the lead asked about: by unit name, by the agent's unit, or the
     subject's address. None when nothing matches."""
+    # This association also controls bulk archiving. Never guess from the
+    # mere fact that only one unit was available when the agent ran.
+    if unit:
+        for listing in listings:
+            if str(listing.get("unit") or "").casefold() == unit.strip().casefold():
+                return listing
     wanted = {value for value in (_street(unit or ""), _street(address)) if value}
-    for listing in listings:
-        name = str(listing.get("unit") or "")
-        if unit and name.casefold() == unit.strip().casefold():
-            return listing
-        if wanted and _street(str(listing.get("address") or "")) in wanted:
-            return listing
-    if len(listings) == 1 and not address:
-        return listings[0]
-    return None
+    matches = [item for item in listings if _street(str(item.get("address") or "")) in wanted]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _first_subject(runs: list[Run], found: list[LeadEmail]) -> str:
@@ -754,6 +767,8 @@ def thread_row(
     return (
         LeadThreadRow(
             thread_id=runs[-1].thread_id,
+            latest_conversation_id=runs[-1].id,
+            archived=runs[-1].archived,
             first_name=inquiry_name or name.split()[0],
             name=name,
             subject=subject,
@@ -1029,30 +1044,81 @@ async def live_thread(thread_id: str) -> list[dict[str, Any]] | None:
 # --------------------------------------------------------------------------
 
 
-@router.get("/threads", response_model=LeadThreadList)
-async def list_threads(
-    limit: int = Query(DEFAULT_LIMIT, ge=1, le=500),
-) -> LeadThreadList:
-    """Every lead thread, newest activity first: one row per Gmail thread."""
-    now = datetime.now(UTC)
-    async with AsyncSessionFactory() as session:
-        runs = await _read_runs(session)
-        by_thread: dict[str, list[Run]] = {}
-        for run in runs:
-            by_thread.setdefault(run.thread_id, []).append(run)
-        await _read_pending(session, runs)
-        await _read_cases(session, [thread_runs[-1] for thread_runs in by_thread.values()])
-        showings = await _read_showings(session, list(by_thread))
-    rows = [
+async def _stored_rows(
+    session: AsyncSession, now: datetime, *, archived: bool, include_pending: bool = True
+) -> list[LeadThreadRow]:
+    by_thread: dict[str, list[Run]] = {}
+    for run in await _read_runs(session):
+        by_thread.setdefault(run.thread_id, []).append(run)
+    by_thread = {key: runs for key, runs in by_thread.items() if runs[-1].archived == archived}
+    if include_pending:
+        await _read_pending(session, [run for runs in by_thread.values() for run in runs])
+    await _read_cases(session, [runs[-1] for runs in by_thread.values()])
+    showings = await _read_showings(session, list(by_thread))
+    return [
         thread_row(thread_runs, showing_views(showings.get(thread_id, []), now))[0]
         for thread_id, thread_runs in by_thread.items()
     ]
+
+
+async def _archive(session: AsyncSession, ids: list[str]) -> None:
+    if ids:
+        await session.execute(
+            insert(ZillowLeadArchive).on_conflict_do_nothing(),
+            [{"conversation_id": cid} for cid in ids],
+        )
+
+
+async def archive_listing_leads(session: AsyncSession, unit: str, now: datetime) -> None:
+    """Use the inbox's unit matching across all pages, within the listing save's transaction."""
+    rows = await _stored_rows(session, now, archived=False, include_pending=False)
+    await _archive(
+        session,
+        [
+            row.latest_conversation_id
+            for row in rows
+            if row.unit and row.unit.casefold() == unit.casefold()
+        ],
+    )
+
+
+@router.put("/threads/{thread_id}/archive", status_code=204)
+async def change_archive(body: ArchiveChange, thread_id: str = Path(pattern=THREAD_ID)) -> None:
+    """File or restore a lead for the team without touching Gmail or deciding a pending card."""
+    async with AsyncSessionFactory() as session:
+        runs = await _read_runs(session, thread_id)
+        if not runs:
+            raise HTTPException(404, "Lead not found.")
+        latest = runs[-1].id
+        if latest != body.latest_conversation_id:
+            raise HTTPException(409, "This lead has new activity. Refresh and try again.")
+        if body.archived:
+            await _archive(session, [latest])
+        else:
+            await session.execute(
+                delete(ZillowLeadArchive).where(ZillowLeadArchive.conversation_id == latest)
+            )
+        await session.commit()
+
+
+@router.get("/threads", response_model=LeadThreadList)
+async def list_threads(
+    limit: int = Query(DEFAULT_LIMIT, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    archived: bool = False,
+) -> LeadThreadList:
+    """Active or archived threads, newest activity first."""
+    now = datetime.now(UTC)
+    async with AsyncSessionFactory() as session:
+        rows = await _stored_rows(session, now, archived=archived)
     rows.sort(key=lambda row: row.activity_at, reverse=True)
     newest = [row.thread_id for row in rows[:GMAIL_ROWS]]
     gmail = await gmail_summaries(newest, now)
     rows = [with_gmail(row, gmail.get(row.thread_id)) for row in rows]
     rows.sort(key=lambda row: row.activity_at, reverse=True)
-    return LeadThreadList(threads=rows[:limit], has_more=len(rows) > limit)
+    return LeadThreadList(
+        threads=rows[offset : offset + limit], has_more=len(rows) > offset + limit, total=len(rows)
+    )
 
 
 @router.get("/threads/{thread_id}", response_model=LeadThreadPage)

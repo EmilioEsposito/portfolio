@@ -5,9 +5,9 @@
  */
 
 export const LEADS_API = "/api/zillow-leads/threads";
-/** The leads list, the first tab under /team/leads. */
+/** The shared lead inbox. */
 export const LEADS_PATH = "/team/leads";
-/** How the lead agent works, the last tab. */
+/** How the lead agent works. */
 export const LEADS_OVERVIEW_PATH = "/team/leads/overview";
 const THREAD_PATH = "/team/leads/threads";
 
@@ -50,6 +50,8 @@ export interface ShowingChange {
 }
 
 export interface LeadThreadRow {
+  latest_conversation_id: string;
+  archived: boolean;
   thread_id: string;
   first_name: string;
   name: string;
@@ -69,6 +71,7 @@ export interface LeadThreadRow {
 }
 
 export interface LeadThreadList {
+  total: number;
   threads: LeadThreadRow[];
   has_more: boolean;
 }
@@ -365,4 +368,9 @@ export function refusal(status: number, body: unknown, fallback: string): string
   if (typeof detail === "string" && detail) return detail;
   if (status === 401 || status === 403) return "Sign in again with your Sernia account.";
   return status ? `${fallback} (${status}).` : `${fallback}. Check your connection.`;
+}
+
+/** Only a deliberate leftward swipe should file a lead. Let vertical scrolling win. */
+export function swipeDistance(dx: number, dy: number): number {
+  return -dx > 2 * Math.abs(dy) ? Math.min(-dx, 112) : 0;
 }
