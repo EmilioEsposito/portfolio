@@ -233,6 +233,9 @@ async def test_threads_are_ordered_by_latest_activity_and_limited(leads):
 
     limited = (await get("/zillow-leads/threads?limit=1")).json()
     assert len(limited["threads"]) == 1 and limited["has_more"] is True
+    next_page = (await get("/zillow-leads/threads?limit=1&offset=1")).json()
+    assert next_page["threads"] == body["threads"][1:2]
+    assert next_page["total"] == limited["total"]
 
 
 @pytest.mark.asyncio
@@ -730,3 +733,100 @@ def test_a_gmail_summary_counts_sent_and_received_emails_but_not_drafts():
         latest_from_sernia=True,
     )
     assert thread_module._summary({"messages": []}) is None
+
+
+async def archive(
+    thread: str, latest: str, archived: bool = True, *, allowed=True
+) -> httpx.Response:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app(allowed)), base_url="http://test"
+    ) as client:
+        return await client.put(
+            f"/zillow-leads/threads/{thread}/archive",
+            json={"latest_conversation_id": latest, "archived": archived},
+        )
+
+
+async def thread_ids(archived=False) -> set[str]:
+    page = (await get(f"/zillow-leads/threads?archived={archived}")).json()
+    return {row["thread_id"] for row in page["threads"]}
+
+
+@pytest.mark.asyncio
+async def test_archive_is_shared_reversible_and_does_not_decide_approvals(leads):
+    thread, first, latest = await casey(leads, booked=False)
+    assert (await archive(thread, latest, allowed=False)).status_code == 403
+    assert (await archive("unknown", latest)).status_code == 404
+    assert (await archive(thread, first)).status_code == 409
+    assert thread in await thread_ids()
+    for _ in range(2):
+        assert (await archive(thread, latest)).status_code == 204
+    assert thread not in await thread_ids()
+    assert thread in await thread_ids(True)
+    page = (await get(f"/zillow-leads/threads/{thread}")).json()
+    assert page["thread"]["archived"] and page["thread"]["latest_conversation_id"] == latest
+    assert len(page["waiting"]) == 1 and page["thread"]["status"] == "draft_waiting"
+    assert (await archive(thread, latest, False)).status_code == 204
+    assert thread in await thread_ids()
+    assert thread not in await thread_ids(True)
+
+
+@pytest.mark.asyncio
+async def test_new_inbound_run_brings_back_archived_thread_before_pagination(leads):
+    thread = leads.thread_id()
+    first = message(0, subject=SUBJECT)
+    latest = await leads.run(thread, outcome("no_reply"), first)
+    assert (await archive(thread, latest)).status_code == 204
+    other = leads.thread_id()
+    cid = await leads.run(other, outcome("no_reply"), first)
+    await leads.age(cid, 10)
+    active = (await get("/zillow-leads/threads?limit=1")).json()
+    assert active["threads"][0]["thread_id"] == other
+    await leads.run(thread, outcome("escalate"), first, message(20, subject=SUBJECT))
+    assert thread in await thread_ids()
+    assert thread not in await thread_ids(True)
+    assert (await archive(thread, latest)).status_code == 409
+
+
+def test_one_listing_is_not_evidence_an_unidentified_lead_is_interested_in_it():
+    assert inbox._listing_for([LISTING.model_dump()], None, "") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_leads", [True, False])
+async def test_archive_only_matching_active_leads_on_successful_deactivation(leads, archive_leads):
+    from api.src.tests.test_rental_listings import clear_rental_data
+    from api.src.tests.test_rental_listings_routes import _app
+
+    await clear_rental_data()
+    thread, _, latest = await casey(leads, booked=False)
+    second = leads.thread_id()
+    await leads.run(second, outcome("no_reply"), message(0, subject=SUBJECT))
+    other = leads.thread_id()
+    await leads.run(other, outcome(lead={"unit": "40-1"}), message(0, subject="Another unit"))
+    listing = RentalListing(unit=LISTING.unit, address=LISTING.address).model_dump(mode="json")
+    path = "/api/rental-listings/listings"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app()), base_url="http://test"
+        ) as client:
+            assert (await client.post(path, json={"listing": listing})).status_code == 201
+            url = f"{path}/{LISTING.unit}"
+            off = {**listing, "off_market_on": "2020-01-01"}
+            body = {"listing": off, "based_on": listing, "archive_leads": archive_leads}
+            assert (await client.put(url + "?dry_run=true", json=body)).status_code == 200
+            invalid = {"listing": {**off, "public_facts": ["Email a@example.com"]}}
+            assert (await client.put(url, json={**body, **invalid})).status_code == 422
+            assert {thread, second, other} <= await thread_ids()
+            assert (await client.put(url, json=body)).status_code == 200
+            assert (await thread_ids(True)) & {thread, second, other} == (
+                {thread, second} if archive_leads else set()
+            )
+            assert other in await thread_ids()
+            # A later edit to an already inactive unit must leave restored leads alone.
+            assert (await archive(thread, latest, False)).status_code == 204
+            edit = {"listing": {**off, "asking_rent": 1500}, "based_on": off, "archive_leads": True}
+            assert (await client.put(url, json=edit)).status_code == 200
+            assert thread in await thread_ids()
+    finally:
+        await clear_rental_data()

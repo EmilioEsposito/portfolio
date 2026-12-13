@@ -12,16 +12,16 @@ export const meta = () => [{ title: teamTitle("How the lead agent works") }];
 export default function LeadAgentOverview() {
   return (
     <>
+      <h1 className="mb-2 text-2xl font-semibold tracking-tight">How it works</h1>
       <p className="mb-7 max-w-3xl text-base leading-7 text-muted-foreground">
-        How Zillow leads become replies and showings: what the agent reads and sends, who is told about
-        each showing and when, and what is left to the team.
+        Follow a Zillow inquiry from the first email to a booked showing. See what the AI handles and when the team steps in.
       </p>
       <LeasingOverview />
       <footer className="mt-9 flex flex-wrap gap-x-6 gap-y-3 border-t pt-5 text-sm">
-        <Link to="/team/leads" className="underline underline-offset-4">Leads</Link>
-        <Link to="/team/leads/listings" className="underline underline-offset-4">Rental listings</Link>
-        <Link to="/team/leads/settings" className="underline underline-offset-4">Agent settings</Link>
-        <Link to="/team/leads/bookings" className="underline underline-offset-4">Booking settings</Link>
+        <Link to="/team/leads" className="underline underline-offset-4">Lead inbox</Link>
+        <Link to="/team/leads/listings" className="underline underline-offset-4">Rental units</Link>
+        <Link to="/team/leads/settings" className="underline underline-offset-4">AI lead agent</Link>
+        <Link to="/team/leads/bookings" className="underline underline-offset-4">Bookings</Link>
         <Link to="/team/chat" className="underline underline-offset-4">Agent conversations</Link>
       </footer>
     </>

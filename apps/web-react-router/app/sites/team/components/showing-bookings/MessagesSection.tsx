@@ -199,7 +199,7 @@ export function MessagesSection({
       {isProduction === false && (
         <p id="run-job-help" className="mt-3 text-xs leading-5 text-muted-foreground">
           In production this job runs every minute. Here it is off: run it to release or stop the messages held for a
-          confirmation text, queue the reminders due and deliver what is due, by the settings above.
+          confirmation text, queue the reminders due and deliver what is due, using the saved booking settings.
         </p>
       )}
       <p role="status" aria-live="polite" className="mt-2 text-sm">
