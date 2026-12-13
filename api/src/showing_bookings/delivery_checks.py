@@ -88,7 +88,7 @@ HOST_MORNING_KIND = "host_morning"
 APPLY_KIND = "prospect_apply"
 HOUR_KIND = "prospect_hour_reminder"
 DAILY_TEXT_KINDS = frozenset({HOST_MORNING_KIND, APPLY_KIND, HOUR_KIND})
-KINDS = REMINDER_KINDS | HOST_TEXT_KINDS | DAILY_TEXT_KINDS
+KINDS = REMINDER_KINDS | HOST_TEXT_KINDS | DAILY_TEXT_KINDS | {"prospect_unit_removed"}
 
 # A booking whose confirmation text could not reach the number: it is texted
 # nothing more (``cancelling.will_text``).
@@ -272,7 +272,7 @@ def _daytime(notice: ShowingNotice, now: datetime) -> Verdict:
 async def check(session: AsyncSession, notice: ShowingNotice, now: datetime) -> Verdict:
     """Whether ``notice`` (one of ``KINDS``) goes now. May re-point its recipient
     or re-render its text from things as they are now."""
-    if notice.kind == PROSPECT_REMINDER_KIND:
+    if notice.kind in {PROSPECT_REMINDER_KIND, "prospect_unit_removed"}:
         return await _prospect_reminder(session, notice, now)
     if notice.kind == LEAD_EMAIL_REMINDER_KIND:
         return await _lead_email_reminder(session, notice, now)
@@ -353,7 +353,9 @@ async def _prospect_reminder(
         return Verdict(cancel=STARTED)
     if not can_text(attendee):
         return Verdict(cancel=NOT_TEXTED)
-    if hour_text_wins(attendee, starts_at, max(now, notice.not_before or now)):
+    if notice.kind != "prospect_unit_removed" and hour_text_wins(
+        attendee, starts_at, max(now, notice.not_before or now)
+    ):
         return Verdict(cancel=HOUR_TEXT_WINS)
     notice.recipient = attendee.mobile
     return _daytime(notice, now)

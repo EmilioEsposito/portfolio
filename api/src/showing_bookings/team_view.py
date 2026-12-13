@@ -68,6 +68,10 @@ def _offer_view(offer: open_times.Offer, timezone: str) -> dict[str, Any]:
         "places_left": offer.places_left,
         "host": offer.host_name,
     }
+    if offer.meeting:
+        view["meeting"] = offer.meeting
+    if offer.also_available:
+        view.update(also_available=offer.also_available, automatic=offer.automatic)
     if offer.preferred:
         view["preferred"] = True
     return view
@@ -89,7 +93,10 @@ async def _booked(
             .order_by(Showing.starts_at, Showing.unit)
         )
         if unit is not None:
-            query = query.where(func.lower(Showing.unit) == unit.strip().casefold())
+            query = query.where(
+                (func.lower(Showing.unit) == unit.strip().casefold())
+                | Showing.stops.has_key(unit.strip())
+            )
         showings = (await session.execute(query)).all()
         people: dict[int, list[ShowingAttendee]] = {}
         if showings:
@@ -108,6 +115,7 @@ async def _booked(
         for person in people.get(showing.id, []):
             row: dict[str, Any] = {
                 "attendee_id": person.id,
+                "requested_units": person.requested_units or [showing.unit],
                 "name": person.name,
                 "mobile": wording.display_phone(person.mobile),
                 "email": person.email or "no email",
@@ -127,6 +135,8 @@ async def _booked(
             {
                 "showing_id": showing.id,
                 "unit": showing.unit,
+                "meeting": showing.meeting,
+                "units": list(showing.itinerary),
                 "start": showing.starts_at.isoformat(),
                 "when": effects.when_text(showing.starts_at, timezone),
                 "host": host,

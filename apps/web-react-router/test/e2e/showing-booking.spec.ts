@@ -7,8 +7,8 @@
  */
 import type { Page } from "@playwright/test";
 
-import { formatDay, formatWhen } from "../../app/sites/sernia-public/lib/showing-booking-page.ts";
-import { expect, readRows, resetDatabase, sentTokens, test } from "./fixtures.ts";
+import { formatDay, formatWhen, formatTime } from "../../app/sites/sernia-public/lib/showing-booking-page.ts";
+import { expect, pairUnits, readRows, resetDatabase, sentTokens, test } from "./fixtures.ts";
 import { TEAM_PHONE, UNIT } from "./setup.ts";
 
 const PAGE = `/showings/${UNIT}`;
@@ -290,4 +290,31 @@ test("cancel from the confirmation screen's link", async ({ page }) => {
   const unknown = await page.goto("/showings/cancel/not-a-real-token");
   expect(unknown?.status()).toBe(404);
   await expect(page.getByRole("heading", { level: 1, name: "We couldn't find this booking" })).toBeVisible();
+});
+
+test("a mobile guest joining through another building sees the original front door", async ({ page }) => {
+  const { starts_at } = pairUnits();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/showings/902-03");
+  const time = formatTime(starts_at, "America/New_York");
+  await page
+    .getByRole("group", { name: /^Times on / })
+    .getByRole("button", { name: time + " Suggested", exact: true })
+    .click();
+  await expect(page.getByText(/Meet outside the front entrance/)).toContainText("900 Example Ave");
+  const extra = page.getByRole("checkbox", { name: /900 Example Ave/ });
+  await expect(extra).not.toBeChecked();
+  await extra.check();
+  await fillDetails(page, { name: "Sam Lee", mobile: "412-555-0181", email: "sam@example.com" });
+  for (const box of await ticks(page).all()) await box.check();
+  await page.getByRole("button", { name: "Book in-person showing" }).click();
+  await expect(page.getByRole("heading", { name: "Your showing is booked" })).toBeVisible();
+  await expect(page.getByText("Front entrance of 900 Example Ave")).toBeVisible();
+  await expect(page.getByText("Viewing 902-03, 900-01")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const rows = readRows();
+  expect(rows.showings).toHaveLength(1);
+  expect(rows.attendees).toHaveLength(2);
+  expect(rows.notices.filter((n) => n.kind === "resident_new_showing")).toHaveLength(2);
+  expect(rows.notices.some((n) => n.status === "sent")).toBe(false);
 });

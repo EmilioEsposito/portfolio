@@ -88,6 +88,14 @@ class TourState(BaseModel):
         None, description="The agreed time, with UTC offset. Only when confirmed or rescheduled."
     )
     virtual: bool = False
+    offered_units: list[str] = Field(
+        default_factory=list,
+        description="Other units explicitly suggested for this same visit, still awaiting a yes. Never books them.",
+    )
+    additional_units: list[str] = Field(
+        default_factory=list,
+        description="Other units explicitly accepted for the same confirmed in-person time. Only copy eligible units, excluding the primary unit.",
+    )
 
 
 class _Outcome(BaseModel):

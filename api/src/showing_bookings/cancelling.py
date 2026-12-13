@@ -168,13 +168,13 @@ async def _tell_attendee(
     ``moved``: the place is the old one of a showing that moved, so no text says
     it is cancelled; what tells them of the new time says it replaces this one.
     """
-    visit = bookings.visit_of(showing, rules)
+    visit = bookings.visit_of(showing, rules, attendee)
     queued: list[int] = []
     if will_text(attendee) and not moved:
         body = (
             wording.team_cancelled_text(visit, bookings.units_url())
             if by_team
-            else wording.prospect_cancelled_text(visit, bookings.unit_url(showing.unit))
+            else wording.prospect_cancelled_text(visit, bookings.unit_url(visit.unit))
         )
         text = await outbox.enqueue(
             session,
@@ -288,7 +288,8 @@ async def queue_resident_cancellation(
     when the residents' first text went out, may have, or is being sent; due
     now, for the job, in the daytime.
     """
-    await resident_notices.queue_cancellation(session, showing, now=now)
+    for unit in showing.itinerary:
+        await resident_notices.queue_cancellation(session, showing, now=now, unit=unit)
 
 
 async def _cancel_showings(
@@ -401,6 +402,10 @@ async def _remove(
         await queue_host_cancel(session, showing, now)
         await queue_resident_cancellation(session, showing, now=now)
     else:
+        if reason == "reply_not_sent":
+            from api.src.showing_bookings import itinerary
+
+            await itinerary.undo_extras(session, showing, attendee.id, now)
         await bookings.queue_host_update_after_leaving(
             session, showing=showing, attendee_id=attendee.id, now=now, why="cancelled"
         )
@@ -645,11 +650,14 @@ class OffMarketEffect(BaseModel):
     people: int
     # Of those, the people a cancellation would text (``will_text``).
     people_texted: int
+    continuing: int = 0
 
     def sentence(self) -> str:
         """ "This cancels 2 showings and texts 3 people." """
         showings = "1 showing" if self.showings == 1 else f"{self.showings} showings"
         texted = "1 person" if self.people_texted == 1 else f"{self.people_texted} people"
+        if self.continuing:
+            return f"This removes the apartment from {showings} and texts {texted}. Shared visits for other apartments keep the same meeting place."
         return f"This cancels {showings} and texts {texted}."
 
 
@@ -674,7 +682,8 @@ async def _off_market_showing_ids(
         await session.scalars(
             select(Showing.id)
             .where(
-                func.lower(Showing.unit) == unit.strip().lower(),
+                ((Showing.stops == {}) & (func.lower(Showing.unit) == unit.strip().lower()))
+                | Showing.stops.has_key(unit.strip()),
                 Showing.status == "scheduled",
                 Showing.starts_at >= first_day,
                 Showing.starts_at > now,
@@ -705,7 +714,18 @@ async def off_market_effect(
             )
         )
     )
+    continuing = len(
+        {
+            person.showing_id
+            for person in people
+            if any(key != unit for key in person.requested_units)
+        }
+    )
+    people = [
+        person for person in people if not person.requested_units or unit in person.requested_units
+    ]
     return OffMarketEffect(
+        continuing=continuing,
         showings=len(showing_ids),
         people=len(people),
         people_texted=sum(1 for person in people if will_text(person)),
@@ -730,8 +750,52 @@ async def cancel_off_market(
     showing_ids = await _off_market_showing_ids(session, unit, off_market_on, now)
     if not showing_ids:
         return 0
+    from api.src.showing_bookings import itinerary
+
+    whole = []
+    for identifier in showing_ids:
+        visit = await session.get_one(Showing, identifier)
+        if len(visit.itinerary) == 1:
+            whole.append(identifier)
+            continue
+        parties = list(
+            await session.scalars(
+                select(ShowingAttendee)
+                .where(ShowingAttendee.showing_id == identifier, ShowingAttendee.status == "booked")
+                .with_for_update()
+            )
+        )
+        if all(itinerary.requests(p, visit) == [unit] for p in parties):
+            whole.append(identifier)
+            continue
+        for person in parties:
+            requested = itinerary.requests(person, visit)
+            if requested == [unit]:
+                await _remove(
+                    session, person, identifier, reason="off_market", rules=rules, now=now
+                )
+            elif unit in requested:
+                person.requested_units = [key for key in requested if key != unit]
+                if will_text(person):
+                    await outbox.enqueue(
+                        session,
+                        kind="prospect_unit_removed",
+                        channel="sms",
+                        showing_id=identifier,
+                        attendee_id=person.id,
+                        recipient=person.mobile,
+                        recipient_key=f"attendee:{person.id}:{unit}",
+                        payload=TextPayload(
+                            body=f"Sernia Capital: {unit} is no longer available. Your visit for {', '.join(person.requested_units)} on {wording.when(bookings.visit_of(visit, rules))} is still booked. Meet outside {visit.meeting}."
+                        ),
+                        now=now,
+                    )
+                else:
+                    person.attention_reason = "unit_removed"
+        await session.flush()
+        await itinerary.remove_stop(session, visit, unit, now)
     cancelled, queued, _host = await _cancel_showings(
-        session, showing_ids, reason="off_market", rules=rules, now=now
+        session, whole, reason="off_market", rules=rules, now=now
     )
     logfire.info(
         "showings cancelled: unit off the market",

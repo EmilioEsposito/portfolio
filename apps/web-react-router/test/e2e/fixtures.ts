@@ -76,7 +76,7 @@ export type Rows = {
   }[];
 };
 
-function database(command: "reset" | "rows" | "lead-booking" | "lead-move" | "close-units"): unknown {
+function database(command: "pair" | "reset" | "rows" | "lead-booking" | "lead-move" | "close-units"): unknown {
   const output = execFileSync(PYTHON, ["-m", "scripts.showing_browser_test", command], {
     cwd: REPO_ROOT,
     env: apiEnvironment(),
@@ -87,6 +87,7 @@ function database(command: "reset" | "rows" | "lead-booking" | "lead-move" | "cl
   return JSON.parse(last);
 }
 
+export const pairUnits = () => database("pair") as {starts_at:string};
 export const resetDatabase = () => database("reset");
 export const readRows = () => database("rows") as Rows;
 /** A made-up Zillow thread booked into the unit by email, as a sent reply does: its link token and the start. */

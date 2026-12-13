@@ -212,6 +212,7 @@ async def booked_guests(session: AsyncSession, showing_id: int) -> list[wording.
     return [
         wording.Guest(
             name=row.name,
+            requested=tuple(row.requested_units or []),
             mobile=row.mobile,
             email=row.email,
             confirmations=[item.get("wording", "") for item in row.requirement_confirmations],
@@ -241,8 +242,13 @@ async def render(
     host_email = await session.scalar(
         select(ShowingAgentRecord.email).where(ShowingAgentRecord.id == showing.agent_id)
     )
+    requested = {unit for guest in guests for unit in guest.requested} or {showing.unit}
+    optional = set(showing.itinerary) - requested
+    notes = f"Meet outside the front entrance of {showing.meeting}.\n"
+    if optional:
+        notes += "Optional: " + ", ".join(sorted(optional)) + "\n"
     visit = wording.Visit(
-        unit=showing.unit,
+        unit=", ".join(sorted(showing.itinerary)),
         address=showing.address,
         starts_at=showing.starts_at,
         ends_at=showing.ends_at,
@@ -253,10 +259,9 @@ async def render(
         calendar_id=calendar_id,
         event_id=showing.host_event_id,
         summary=wording.host_event_summary(visit, guests),
-        description=wording.host_event_description(
-            guests, showing_url=team_url(showing_path(showing.id))
-        ),
-        location=showing.address,
+        description=notes
+        + wording.host_event_description(guests, showing_url=team_url(showing_path(showing.id))),
+        location=showing.meeting,
         starts_at=showing.starts_at,
         ends_at=showing.ends_at,
         attendees=[host_email],

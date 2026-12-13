@@ -94,6 +94,7 @@ from api.src.showing_bookings.providers import TextSender
 from api.src.showing_bookings.schema import RequirementConfirmation, normalize_us_mobile
 from api.src.showing_bookings.settings import read_settings
 from api.src.zillow_leads.agent import LeadFacts, TourState
+from api.src.zillow_leads.case import TourSlot
 
 # How long a booking's host event and residents' text (and the lead's own text,
 # for a move that kept their details) wait for the reply's send. Gmail answers in
@@ -130,6 +131,7 @@ class Want:
     action: Literal["book", "cancel"]
     unit: str
     start: datetime | None = None
+    additional: tuple[str, ...] = ()
 
 
 def wanted(tour: TourState, lead: LeadFacts, listed_units: list[str]) -> Want | None:
@@ -151,7 +153,7 @@ def wanted(tour: TourState, lead: LeadFacts, listed_units: list[str]) -> Want | 
     unit = next((item for item in listed_units if item.casefold() == named.casefold()), None)
     if unit is None:
         return None
-    return Want("book", unit, tour.start)
+    return Want("book", unit, tour.start, tuple(dict.fromkeys(tour.additional_units)))
 
 
 @dataclass
@@ -270,7 +272,12 @@ async def _thread_places(thread_id: str, unit: str, now: datetime) -> list[tuple
                 ShowingAttendee.status == "booked",
                 Showing.status == "scheduled",
                 Showing.starts_at > now,
-                func.lower(Showing.unit) == unit.casefold(),
+                (func.lower(ShowingAttendee.requested_units[0].astext) == unit.casefold())
+                | (
+                    (ShowingAttendee.requested_units == [])
+                    & (func.lower(Showing.unit) == unit.casefold())
+                )
+                | ShowingAttendee.requested_units.contains([unit]),
             )
             .order_by(Showing.starts_at, ShowingAttendee.id)
         )
@@ -396,16 +403,20 @@ class Plan:
     start: datetime | None
     # The thread's other upcoming times at the unit: a move's old time, or what a cancellation cancels.
     old: tuple[datetime, ...] = ()
+    extra: str = ""
 
     def note(self, timezone: str) -> str:
         """The line on the send card."""
         old = " and ".join(_short(start, timezone) for start in self.old)
         if self.action == "book":
-            return f"Sending this books unit {self.unit} for {_short(self.start, timezone)}."
+            return (
+                f"Sending this books unit {self.unit} for {_short(self.start, timezone)}."
+                + self.extra
+            )
         if self.action == "move":
             return (
                 f"Sending this moves their showing of {self.unit} from {old} "
-                f"to {_short(self.start, timezone)}."
+                f"to {_short(self.start, timezone)}." + self.extra
             )
         return f"Sending this cancels their showing of {self.unit} on {old}."
 
@@ -501,9 +512,12 @@ async def plan_reply(
         return Plan("cancel", want.unit, None, old) if old else None
     others = tuple(start for _, start in places if start != want.start)
     same = [attendee_id for attendee_id, start in places if start == want.start]
-    if same and not set(same) <= set(mine) and not others:
+    if same and not set(same) <= set(mine) and not others and not want.additional:
         return None  # already booked, nothing changes
-    return Plan("move" if others else "book", want.unit, want.start, others)
+    extra = ""
+    if want.additional:
+        extra = f" Also requested: {', '.join(want.additional)}. One party."
+    return Plan("move" if others else "book", want.unit, want.start, others, extra)
 
 
 async def prepare_reply(
@@ -514,6 +528,7 @@ async def prepare_reply(
     tour: TourState,
     listed_units: list[str],
     now: datetime,
+    slot: TourSlot | None = None,
 ) -> Prepared | None:
     """Book what a reply about to be sent confirms. None: nothing to do, or the switch is off.
 
@@ -524,7 +539,7 @@ async def prepare_reply(
     if want is None or not await enabled():
         return None
     try:
-        return await _prepare(want, conversation_id, thread_id, lead, now)
+        return await _prepare(want, conversation_id, thread_id, lead, now, slot)
     except Exception:
         # Unknown is not booked: the reply waits for a person, as for a refusal.
         logfire.exception(
@@ -541,7 +556,12 @@ async def prepare_reply(
 
 
 async def _prepare(
-    want: Want, conversation_id: str, thread_id: str, lead: LeadFacts, now: datetime
+    want: Want,
+    conversation_id: str,
+    thread_id: str,
+    lead: LeadFacts,
+    now: datetime,
+    slot: TourSlot | None = None,
 ) -> Prepared | None:
     places = await _thread_places(thread_id, want.unit, now)
     if want.action == "cancel":
@@ -574,6 +594,17 @@ async def _prepare(
             recovered=True,
             **await _recovered(same[0]),
         )
+    if same and want.additional:
+        async with AsyncSessionFactory() as session:
+            current = await session.get_one(ShowingAttendee, same[0])
+            if not set(want.additional).issubset(current.requested_units):
+                return Prepared(
+                    "refused",
+                    want.unit,
+                    want.start,
+                    refusal_code="existing_visit",
+                    refusal_message="Add the requested apartment to the existing visit in Bookings first.",
+                )
     if same:
         return Prepared(
             "already_booked",
@@ -601,6 +632,9 @@ async def _prepare(
             _person(lead, thread_id, conversation_id, moving.kept),
             now=now,
             checks=unchanged,
+            additional_units=want.additional,
+            expected_meeting=slot.meeting if slot else None,
+            expected_automatic=slot.automatic if slot else None,
             hold_notices_until=now + HOLD,
             replaces=moving.replaces if moving.kept is not None else (),
         )

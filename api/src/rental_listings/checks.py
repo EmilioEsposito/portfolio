@@ -142,6 +142,14 @@ def listing_problems(listing: RentalListing) -> list[str]:
     name = listing.unit.strip()
     where = f"unit {name or '(unnamed)'}"
     problems: list[str] = []
+    policy = listing.resident_policy
+    if policy.mode == "paused":
+        if not policy.start or not policy.end or policy.end < policy.start:
+            problems.append("Choose the first and last showing dates for the notice pause.")
+    elif policy.start or policy.end:
+        problems.append("Only a temporary pause takes dates.")
+    if any(key.casefold() == name.casefold() for key in listing.show_with):
+        problems.append("Choose a different unit to show together.")
     if not name or name != listing.unit:
         problems.append(f"{where}: the name is empty or has spaces around it")
     if len(name) > MAX_NAME_LENGTH or len(listing.address) > MAX_NAME_LENGTH:

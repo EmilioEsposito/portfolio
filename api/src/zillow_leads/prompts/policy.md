@@ -289,3 +289,15 @@ at ..."
   Sernia Capital Team
   all@serniacapital.com
   {{team_phone}} (extension 1)
+
+## Several apartments on one visit
+
+Use only the same-visit options given for that unit and time. Never infer a
+pair from nearby addresses or matching times. When there is a clear fit,
+you may ask once whether the person would like to see a listed alternative
+on the same visit. A suggestion alone makes no reservation. Never mention
+residents or internal arrangements. On explicit acceptance, confirm all
+requested units together at one time. Give the front entrance supplied as
+the meeting point even when viewing another building. If the combination
+is unclear, unavailable or only part of an existing visit is being changed,
+ask the team. Never offer a second slot for the same visit.

@@ -99,7 +99,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import logfire
-from sqlalchemy import and_, inspect, select, update
+from sqlalchemy import and_, func, inspect, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -172,6 +172,8 @@ async def enqueue(
     payload: TextPayload | CalendarPayload | EmailPayload,
     now: datetime,
     attendee_id: int | None = None,
+    resident_unit: str | None = None,
+    booking_owner: int | None = None,
     not_before: datetime | None = None,
     waits_for_notice_id: int | None = None,
 ) -> ShowingNotice:
@@ -217,6 +219,8 @@ async def enqueue(
             attendee_id=attendee_id,
             recipient=address,
             recipient_key=recipient_key,
+            resident_unit=resident_unit,
+            booking_owner=booking_owner,
             # A plain text is saved as {"body": ...}, as before group texts.
             payload=payload.model_dump(
                 mode="json", exclude_defaults=isinstance(payload, TextPayload | EmailPayload)
@@ -308,6 +312,23 @@ async def refresh_text_status(notice_id: int, *, texts: TextSender | None = None
             .values(provider_status=status)
         )
     return status
+
+
+async def resident_alert_sms(unit: str, body: str, *, texts: TextSender | None = None) -> None:
+    """An internal escalation only. Never text an external number or bypass capture."""
+    from api.src.showing_bookings import bookings, settings
+
+    async with AsyncSessionFactory() as session:
+        config = await settings.read_settings(session)
+    if (
+        current_environment() != "production"
+        or config.send_mode != "live"
+        or not settings.unit_is_live(config, unit)
+    ):
+        return
+    number = bookings.team_phone_or_none()
+    if number:
+        await (texts or _live_text_sender()).send_text(number, body, line="ai")
 
 
 async def send_team_alert(
@@ -487,7 +508,7 @@ def _due_rows(now: datetime):
     return (
         select(
             ShowingNotice,
-            Showing.unit,
+            func.coalesce(ShowingNotice.resident_unit, Showing.unit),
             Showing.host_event_id,
             ShowingAttendee.calendar_event_id,
         )

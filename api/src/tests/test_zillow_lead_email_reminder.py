@@ -132,8 +132,8 @@ async def test_queued_at_8_am_on_the_day_for_a_place_whose_reply_was_sent(lead):
         "subject": SUBJECT,
         "body": (
             "Hello,\n\n"
-            "A reminder of your in-person showing on Wed, Apr 14 at 4:00 PM at "
-            "320 Example St (unit 320-03).\n\n"
+            "A reminder of your in-person showing on Wed, Apr 14 at 4:00 PM for "
+            "320 Example St (unit 320-03). Meet outside the front entrance of 320 Example St.\n\n"
             "If you can no longer make it, please cancel here: "
             f"https://serniacapital.com/showings/cancel/{jordan.cancel_token}\n\n"
             "To get a text reminder and a calendar invite, add your details here: "
@@ -158,7 +158,7 @@ def test_the_wording_is_plain_text_from_a_fixed_template():
         timezone="America/New_York",
     )
     body = wording.lead_email_reminder_text(visit, "https://c.example.com", "https://d.example.com")
-    assert "<" not in body and wording.LEAD_EMAIL_VERSION == "v1"
+    assert "<" not in body and wording.LEAD_EMAIL_VERSION == "v2"
     assert "https://c.example.com" in body and "https://d.example.com" in body
 
 

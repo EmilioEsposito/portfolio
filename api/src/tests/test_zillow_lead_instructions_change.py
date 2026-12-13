@@ -26,9 +26,8 @@ from pathlib import Path
 from api.src.zillow_leads import agent
 
 DIFF = Path(__file__).with_name("zillow_instructions_change.diff")
-# The joined instructions on main at 28f99ab ("Send no push about a conversation
-# its reader has open (#453)"), before the rules for a unit's Zillow ad description.
-BEFORE_SHA256 = "ffff66bb04e8dcb169caf3525cab5885de829ec553ded84c0c23bf4c2d4c97b2"
+# The joined instructions on main at 00ef7905 before shared visits.
+BEFORE_SHA256 = "af88e3c3ce9d25b596d9f0ba475a762af4611a809045f5acaa7b68b59d6669df"
 PATHS = [agent.ROLE_PATH, agent.POLICY_PATH, agent.RECORD_PATH]
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 

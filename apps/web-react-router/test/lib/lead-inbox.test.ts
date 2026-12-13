@@ -31,7 +31,7 @@ test("a lead's page is at the path calendar events and notifications link to", (
 
 test("Listings groups the inbox, units, AI agent, bookings and workflow", () => {
   assert.deepEqual(LISTING_PAGES.map((page) => page.title), [
-    "Lead inbox", "Rental units", "AI lead agent", "Bookings", "How it works",
+    "Lead inbox", "Rental units", "AI lead agent", "Bookings", "Leasing handbook",
   ]);
   assert.equal(LISTING_PAGES[0].url, "/team/leads");
   assert.equal(LISTING_PAGES.at(-1)?.url, "/team/leads/overview");

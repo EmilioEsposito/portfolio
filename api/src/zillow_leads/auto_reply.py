@@ -68,6 +68,14 @@ def _link(value: str) -> str:
 def reply_problems(case: LeadCase, reply: Reply) -> list[str]:
     """Checks with exact answers, before removing review from a reply."""
     problems = []
+    if (
+        reply.tour.offered_units
+        or reply.tour.additional_units
+        or any(
+            slot.also_available and slot.unit == reply.lead.unit for slot in case.offerable_slots
+        )
+    ):
+        problems.append("Review the shared visit and meeting place before sending.")
     allowed_links = {
         _link(url)
         for text in [load_instructions(), *[listing.booking_url or "" for listing in case.listings]]
@@ -247,7 +255,17 @@ async def maybe_send_reply(conversation_id: str, case: LeadCase, reply: Reply) -
             if plan is not None:
                 # Book what the reply confirms before anything is reserved. A
                 # refused time leaves the draft with a person, with the reason.
-                prepared = await lead_bookings.prepare_reply(**booking, now=datetime.now(UTC))
+                slot = next(
+                    (
+                        slot
+                        for slot in case.offerable_slots
+                        if slot.unit == reply.lead.unit and slot.start == reply.tour.start
+                    ),
+                    None,
+                )
+                prepared = await lead_bookings.prepare_reply(
+                    **booking, now=datetime.now(UTC), slot=slot
+                )
                 if prepared is not None and prepared.refused:
                     refused, prepared = prepared, None
                     await _hold(

@@ -46,6 +46,8 @@ is its latest row in `rental_listing_changes` on or before that day.
 | `next_lease_start_earliest`, `next_lease_start_latest` | When the next lease can start |
 | `virtual_tours_allowed` | Whether a virtual tour may be offered |
 | `off_market_on` | From this date the unit is no longer on offer, usually because the next lease is signed. Cleared when it goes back on offer. Saving it cancels the scheduled showings from that day ([showing bookings](../showing_bookings/README.md#cancelling)); when there are any, the listings screen asks first and the general agent waits for approval |
+| `show_with` | Direct links to eligible apartments. Each can be automatic or offered to leads, and reciprocal or one-way. Reciprocal changes update both histories in the same transaction. |
+| `resident_policy` | Team-only notice setting for new visits. Normal, verified vacant, or paused for an inclusive range of local showing dates. Resets with showing links on takedown. |
 | `showing_notice_hours` | Hours of notice before a showing, when this unit's resident needs more than the showing rules give. Empty uses the rules'; a shorter value has no effect. From 1 to 336. Used by the booking system's open times; the lead agent keeps its own 24-hour floor |
 | `zillow_listing_url_public_view`, `zillow_listing_url_internal_editor_view` | The unit's Zillow ad: the page a lead sees, and the Zillow Rental Manager page where the team edits it. Given by a person; an ad keeps its link from season to season. For the team and the ad check below. The lead agent is not given them |
 | `preferred_showing_times` | Weekly windows we would like it shown in: a nudge, never a limit |

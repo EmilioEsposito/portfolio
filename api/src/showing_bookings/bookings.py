@@ -57,6 +57,7 @@ from api.src.showing_bookings import (
     holds,
     host_event,
     host_texts,
+    itinerary,
     lead_contacts,
     open_times,
     outbox,
@@ -175,7 +176,33 @@ def masked_mobile(e164: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+class Companion(BaseModel):
+    """Only information a guest may see, bound to the checkbox they tick."""
+
+    unit: str
+    label: str
+    version: str
+
+
+def companion(listing: RentalListing) -> Companion:
+    label = listing.address or listing.unit
+    if listing.unit != label:
+        label += f" ({listing.unit})"
+    if listing.asking_rent:
+        label += f" · ${listing.asking_rent:,}/month"
+    dates = wording.lease_start_wording(
+        listing.next_lease_start_earliest, listing.next_lease_start_latest
+    )
+    if dates:
+        label += f". {dates}"
+    return Companion(
+        unit=listing.unit, label=label, version=hashlib.sha256(label.encode()).hexdigest()[:16]
+    )
+
+
 class PublicOffer(BaseModel):
+    also_show: list[Companion] = []
+    meeting: str = ""
     start: datetime
     join: bool
     preferred: bool
@@ -235,6 +262,7 @@ async def unit_page(unit: str, *, now: datetime, for_a_place: bool = False) -> U
     place there (``lead_details.unit_for_place``), so with no times to pick, and
     whether or not the unit may be booked now."""
     offers: list[open_times.Offer] = []
+    options: dict[str, Companion] = {}
     async with AsyncSessionFactory() as session:
         listing, rules = await _listing(session, unit, now, only_open=not for_a_place)
         if not for_a_place:
@@ -243,6 +271,15 @@ async def unit_page(unit: str, *, now: datetime, for_a_place: bool = False) -> U
             except (LookupError, RentalDataInvalid):
                 raise Refused(404, "unknown_unit", UNIT_NOT_OPEN) from None
             offers = found.offers
+            options = (
+                {
+                    item.unit: companion(item)
+                    for item in await listings_service.read_listings(session)
+                    if item.unit in listing.show_with
+                }
+                if listing.show_with
+                else {}
+            )
     confirmations = wording.confirmations_for(listing)
     return UnitPage(
         unit=listing.unit,
@@ -258,6 +295,8 @@ async def unit_page(unit: str, *, now: datetime, for_a_place: bool = False) -> U
         turnstile_site_key=turnstile.site_key(),
         offers=[
             PublicOffer(
+                meeting=offer.meeting,
+                also_show=[options[key] for key in offer.also_available if key in options],
                 start=offer.start,
                 join=offer.kind == "join",
                 preferred=offer.preferred,
@@ -280,6 +319,8 @@ class BookingRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     start: str = ""
+    meeting: str | None = None
+    also_show: dict[str, str] = Field(default_factory=dict, max_length=20)
     name: str = ""
     mobile: str = ""
     email: str = ""
@@ -293,6 +334,9 @@ class BookingRequest(BaseModel):
 
 class BookingView(BaseModel):
     """A booking as the confirmation screen shows it."""
+
+    meeting: str = ""
+    requested_units: list[str] = []
 
     status: str  # "booked" or "cancelled"
     unit: str
@@ -510,10 +554,15 @@ def _time_gone(code: str) -> Refused:
     )
 
 
-def visit_of(showing: Showing, rules: ShowingRules) -> wording.Visit:
+def visit_of(
+    showing: Showing, rules: ShowingRules, person: ShowingAttendee | None = None
+) -> wording.Visit:
+    keys = itinerary.requests(person, showing) if person else [showing.unit]
     return wording.Visit(
-        unit=showing.unit,
-        address=showing.address,
+        unit=keys[0],
+        address=showing.itinerary.get(keys[0], {}).get("address", showing.address),
+        meeting=showing.meeting,
+        requested=tuple(keys),
         starts_at=showing.starts_at,
         ends_at=showing.ends_at,
         timezone=rules.timezone,
@@ -551,7 +600,7 @@ async def _enqueue_booking_notices(
     only the invite (``_place_waits_for``). With ``replaces`` (the starts of the
     showings this one replaces) the text says it is a move.
     """
-    visit = visit_of(showing, rules)
+    visit = visit_of(showing, rules, attendee)
     link = cancel_url(attendee.cancel_token)
     confirmation = None
     if attendee.texts_accepted and attendee.mobile:
@@ -604,7 +653,7 @@ async def _enqueue_booking_notices(
             description=wording.invite_description(
                 visit, link, team_phone_or_none(), replaces=replaces
             ),
-            location=showing.address,
+            location=showing.meeting,
             starts_at=showing.starts_at,
             ends_at=showing.ends_at,
             attendees=[attendee.email],
@@ -638,8 +687,12 @@ async def view_of(
     reason = attendee.cancel_reason if attendee.status == "cancelled" else showing.cancel_reason
     return BookingView(
         status="booked" if booked else "cancelled",
-        unit=showing.unit,
-        address=showing.address,
+        unit=itinerary.requests(attendee, showing)[0],
+        address=showing.itinerary.get(itinerary.requests(attendee, showing)[0], {}).get(
+            "address", showing.address
+        ),
+        requested_units=itinerary.requests(attendee, showing),
+        meeting=showing.meeting,
         starts_at=showing.starts_at,
         ends_at=showing.ends_at,
         timezone=timezone,
@@ -701,6 +754,9 @@ async def book(
             client_ip_hash=ip_hash(facts.ip),
         ),
         now=now,
+        expected_meeting=body.meeting,
+        additional_units=tuple(body.also_show),
+        public_options=body.also_show,
         checks=limits,
     )
     showing, attendee = placed.showing, placed.attendee
@@ -774,6 +830,10 @@ async def place_booking(
     person: Person,
     *,
     now: datetime,
+    additional_units: tuple[str, ...] = (),
+    expected_meeting: str | None = None,
+    expected_automatic: list[str] | None = None,
+    public_options: dict[str, str] | None = None,
     checks: Callable[[AsyncSession], Awaitable[None]] | None = None,
     hold_notices_until: datetime | None = None,
     replaces: Sequence[datetime] = (),
@@ -811,7 +871,11 @@ async def place_booking(
     elif texted:
         consent_at, consent_version = now, wording.TEXTS_CONSENT_VERSION
     # Read before the transaction, as it may reach Quo; used only for a new showing.
-    found = await resident_notices.find_for(listing.unit, start, rules)
+    found = (
+        await resident_notices.find_for(listing.unit, start, rules)
+        if itinerary.policy(listing, start, rules) == "normal"
+        else None
+    )
     keys = [BOOKING_LOCK, f"showing:{listing.unit.casefold()}:{start.astimezone(UTC).isoformat()}"]
     if person.mobile:
         keys.append(f"showing-mobile:{person.mobile}")
@@ -824,6 +888,11 @@ async def place_booking(
             await lock(session, *keys)
             if checks is not None:
                 await checks(session)
+            current, rules = await _listing(
+                session, listing.unit, now, only_open=person.source != "team"
+            )
+            if listing != current:
+                raise _time_gone("time_gone")
             check = await open_times.recheck(listing.unit, start, now=now, session=session)
             if not check.ok:
                 raise _time_gone(check.refusal or "time_gone")
@@ -877,7 +946,42 @@ async def place_booking(
                 )
                 session.add(showing)
                 await session.flush()
+            if expected_meeting and expected_meeting != showing.meeting:
+                raise Refused(
+                    409,
+                    "changed_meeting",
+                    "The meeting place changed. Refresh and confirm the new location.",
+                )
+            requested = list(dict.fromkeys([listing.unit, *additional_units]))
+            extra = await itinerary.additions(
+                session, showing, listing, requested[1:], rules, now, new=check.kind == "new"
+            )
+            if expected_automatic is not None and check.kind == "new":
+                actual = {item.unit for item in extra if item.unit not in requested}
+                if actual != set(expected_automatic) - set(requested):
+                    raise Refused(
+                        409,
+                        "visit_changed",
+                        "The apartments included with this visit changed. Review the visit again.",
+                    )
+            confirmed = [item.model_dump(mode="json") for item in person.confirmations]
+            for key, version in (public_options or {}).items():
+                linked = await listings_service.read_listing(session, key)
+                if not linked or companion(linked).version != version:
+                    raise Refused(
+                        409, "time_gone", "The other apartment changed. Review the visit again."
+                    )
+                item = companion(linked)
+                confirmed.append(
+                    RequirementConfirmation(
+                        key=f"also_show:{key}",
+                        wording=item.label,
+                        confirmed_at=now,
+                        version=version,
+                    ).model_dump(mode="json")
+                )
             attendee = ShowingAttendee(
+                requested_units=requested,
                 showing_id=showing.id,
                 name=person.name,
                 mobile=person.mobile,
@@ -887,9 +991,7 @@ async def place_booking(
                 texts_consent_at=consent_at,
                 texts_consent_version=consent_version,
                 texts_consent_page=person.consent_page if texted else None,
-                requirement_confirmations=[
-                    item.model_dump(mode="json") for item in person.confirmations
-                ],
+                requirement_confirmations=confirmed,
                 lead_token=person.lead_token,
                 zillow_thread_id=person.zillow_thread_id,
                 lead_conversation_id=person.lead_conversation_id,
@@ -900,6 +1002,11 @@ async def place_booking(
             )
             session.add(attendee)
             await session.flush()
+            fresh = ([listing] if check.kind == "new" else []) + extra
+            for item in fresh:
+                itinerary.include(
+                    showing, item, rules, owner=attendee.id if check.kind == "join" else None
+                )
             await lead_contacts.queue_attendee(session, attendee.id, now=now)
             confirmation = await _enqueue_booking_notices(
                 session,
@@ -913,21 +1020,21 @@ async def place_booking(
             )
             held_by = _place_waits_for(confirmation, attendee.source)
             residents_notice_id = None
-            if check.kind == "new":
-                announced = await resident_notices.queue_new_showing(
+            for item in fresh:
+                notice_id = await itinerary.announce(
                     session,
                     showing,
-                    found,
-                    rules=rules,
-                    now=now,
-                    waits_for_notice_id=held_by,
+                    item,
+                    rules,
+                    now,
+                    owner=attendee.id,
+                    held_by=held_by,
+                    found=found if item.unit == listing.unit else None,
                 )
-                residents_notice_id = announced.id if announced is not None else None
-            elif await resident_notices.bring_back(
+                residents_notice_id = residents_notice_id or notice_id
+            if check.kind == "join" and await resident_notices.bring_back(
                 session, showing.id, waits_for_notice_id=held_by, now=now
             ):
-                # An announcement stopped with an earlier confirmation that failed
-                # waits for this one instead; one that went out is left as it is.
                 residents_notice_id = await session.scalar(
                     select(ShowingNotice.id).where(
                         ShowingNotice.showing_id == showing.id,
@@ -971,7 +1078,9 @@ async def place_booking(
 
 def _booking_notices(attendee_id: int, residents_notice_id: int | None):
     """The notices one booking queued: its own, and the residents' text it queued or brought back."""
-    condition = ShowingNotice.attendee_id == attendee_id
+    condition = (ShowingNotice.attendee_id == attendee_id) | (
+        ShowingNotice.booking_owner == attendee_id
+    )
     if residents_notice_id is not None:
         condition = condition | (ShowingNotice.id == residents_notice_id)
     return condition
@@ -1080,6 +1189,7 @@ async def withdraw(attendee_id: int, confirmation_id: int, *, now: datetime) -> 
             await cancelling.queue_host_cancel(session, showing, now)
             await cancelling.queue_resident_cancellation(session, showing, now=now)
         elif showing.status == "scheduled":
+            await itinerary.undo_extras(session, showing, attendee.id, now)
             update_queued = await queue_host_update_after_leaving(
                 session, showing=showing, attendee_id=attendee_id, now=now, why="withdrawn"
             )
@@ -1300,7 +1410,7 @@ async def correct_mobile(
         limit = settings.public_limits.upcoming_per_mobile
         await _check_new_mobile(session, showing.id, mobile, limit=limit, now=now)
         attendee.mobile_corrections += 1
-        visit = visit_of(showing, rules)
+        visit = visit_of(showing, rules, attendee)
         confirmation = await outbox.enqueue(
             session,
             kind=CONFIRMATION_KIND,

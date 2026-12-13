@@ -150,8 +150,8 @@ def cancel_link(token: str) -> str:
 
 
 ALEX_REMINDER = (
-    "Sernia Capital: a reminder of your in-person showing today at 4:00 PM at "
-    "320 Example St (unit 320-03).\nTo cancel: {link}\nReply STOP to opt out."
+    "Sernia Capital: a reminder of your in-person showing today at 4:00 PM for "
+    "320 Example St (unit 320-03). Meet outside the front entrance of 320 Example St.\nTo cancel: {link}\nReply STOP to opt out."
 )
 
 
@@ -367,7 +367,7 @@ async def test_the_residents_get_one_reminder_for_one_showing(world):
 
     assert residents_reminders(world) == [
         "Automated showing alert: Reminder: an in-person showing of your unit is scheduled "
-        "today at 4:00 PM. A Sernia agent will be there the whole time. You may be present "
+        "today at approximately 4:00 PM. A Sernia agent will be there the whole time. You may be present "
         "or we can let ourselves in if you are not home."
     ]
     (notice,) = await of_kind(RESIDENT_REMINDER)
@@ -393,7 +393,7 @@ async def test_three_showings_at_one_unit_are_one_text_in_order(world):
     assert set(text.numbers) == {RESIDENT, ROOMMATE}
     assert text.body == (
         "Automated showing alert: Reminder: in-person showings of your unit are scheduled "
-        "today at 10:00 AM, 1:00 PM and 4:00 PM. A Sernia agent will be there the whole "
+        "today at approximately 10:00 AM, 1:00 PM and 4:00 PM. A Sernia agent will be there the whole "
         "time. You may be present or we can let ourselves in if you are not home."
     )
     (notice,) = await of_kind(RESIDENT_REMINDER)
@@ -456,8 +456,8 @@ async def test_a_showing_cancelled_after_the_reminder_was_queued_is_left_out(wor
     assert notice.status == "sent"
     assert residents_reminders(world) == [
         "Automated showing alert: The in-person showing of your unit on Wed, Apr 14 at "
-        "10:00 AM is cancelled. Reminder: an in-person showing of your unit is scheduled "
-        "today at 4:00 PM. A Sernia agent will be there the whole time. You may be present "
+        "approximately 10:00 AM (arrival by 10:30 AM) is cancelled. Reminder: an in-person showing of your unit is scheduled "
+        "today at approximately 4:00 PM. A Sernia agent will be there the whole time. You may be present "
         "or we can let ourselves in if you are not home."
     ]
     (cancellation,) = await of_kind(residents.CANCELLED_KIND)
@@ -484,7 +484,7 @@ async def test_every_listed_showing_cancelled_means_no_residents_reminder(world)
     # The cancellation goes by itself.
     assert world.texts.to(RESIDENT)[-1] == (
         "Automated showing alert: The in-person showing of your unit on Wed, Apr 14 at "
-        "4:00 PM is cancelled."
+        "approximately 4:00 PM (arrival by 4:30 PM) is cancelled."
     )
 
 
@@ -511,8 +511,8 @@ async def test_a_showing_booked_after_the_reminder_is_covered_by_its_announcemen
     assert announcements[-1] == (
         "Automated showing alert: We've scheduled another in-person showing of your unit. "
         "Upcoming showings:\n"
-        "- Wed, Apr 14 at 10:00 AM\n"
-        "- Wed, Apr 14 at 4:00 PM (new)\n"
+        "- Wed, Apr 14 at approximately 10:00 AM (arrival by 10:30 AM)\n"
+        "- Wed, Apr 14 at approximately 4:00 PM (arrival by 4:30 PM) (new)\n"
         "A Sernia agent will be there the whole time. You may be present or we can let "
         "ourselves in if you are not home."
     )
@@ -1220,6 +1220,8 @@ async def test_no_public_answer_changes_or_mentions_reminders_or_hosts(world):
         "corrections_left",
         "started",
         "cancelled_by_team",
+        "meeting",
+        "requested_units",
     }
     for text in (looked.text, page.text, str(alex)):
         for word in ("reminder", "alert", JANE_MOBILE, RESIDENT, "resident"):

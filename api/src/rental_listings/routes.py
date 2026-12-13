@@ -171,8 +171,7 @@ async def _hold_bookings(session: DBSession, body: ListingSave) -> None:
     """With an off-market date, take the shared booking lock first, before the
     listing's lock, and hold it to the end of the request's transaction: the
     count the person confirms is then the one the save cancels."""
-    if body.listing.off_market_on is not None:
-        await cancelling.lock_bookings(session)
+    await cancelling.lock_bookings(session)
 
 
 async def _check_cancellations(session: DBSession, body: ListingSave) -> None:
@@ -195,7 +194,7 @@ async def _check_cancellations(session: DBSession, body: ListingSave) -> None:
             "code": "cancels_showings",
             "message": f"Not saved. {changed}{effect.sentence()} Confirm to save.",
             "problems": [],
-            **effect.model_dump(),
+            **effect.model_dump(exclude_defaults=True),
         },
     )
 

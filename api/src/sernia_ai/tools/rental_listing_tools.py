@@ -56,7 +56,7 @@ from pydantic_ai.toolsets import AbstractToolset, WrapperToolset
 from api.src.database.database import AsyncSessionFactory
 from api.src.rental_listings import service, zillow_ad
 from api.src.rental_listings.checks import RentalDataInvalid, listing_problems, rules_problems
-from api.src.rental_listings.schema import PreferredWindow, RentalListing
+from api.src.rental_listings.schema import PreferredWindow, RentalListing, ResidentPolicy
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import ErrorLoggingToolset
 from api.src.sernia_ai.tools.workspace_tools import capability_tools_disabled
@@ -272,6 +272,7 @@ async def rental_listing_update(
     add_internal_notes: list[str] | None = None,
     remove_internal_notes: list[str] | None = None,
     preferred_showing_times: list[PreferredWindow] | None = None,
+    resident_policy: ResidentPolicy | None = None,
     clear: list[ClearableField] | None = None,
     off_market_effect: str | None = None,
 ) -> str:
@@ -308,6 +309,7 @@ async def rental_listing_update(
         remove_public_facts: Public facts to remove, each written exactly as it is on file. To reword one, remove it and add the new wording.
         add_internal_notes: Notes for deciding that are not said to a lead, one short note each, e.g. "Resident wants 48 hours' notice where possible".
         remove_internal_notes: Internal notes to remove, each written exactly as it is on file.
+        resident_policy: Team only. Only on explicit instruction. Set normal, confirmed vacant after move-out, or paused for an agreed date range of visits, inclusive. Absence alone does not qualify. Requires approval.
         preferred_showing_times: When we would like this unit shown if there is a choice. Replaces the unit's current list. Each has days ("mon" to "sun") and a start and end time, e.g. weekdays 15:00 to 18:00.
         clear: Fields to empty, e.g. ["off_market_on"] when a unit goes back on offer.
         off_market_effect: Leave empty at first. When the off-market date would cancel booked showings, this tool saves nothing and answers with the effect, e.g. "This cancels 2 showings and texts 3 people."; call again with that exact sentence here, so the person approving sees it.
@@ -348,6 +350,7 @@ async def rental_listing_update(
                 ),
                 "listing_description": _stripped(listing_description),
                 "preferred_showing_times": preferred_showing_times,
+                "resident_policy": resident_policy,
             }.items()
             if value is not None
         }
@@ -379,17 +382,21 @@ async def rental_listing_update(
         if problems := listing_problems(updated):
             return "Not saved. " + "; ".join(problems) + "."
 
-        needs_person = existing is None or any(
-            value is not None and value != []
-            for value in (
-                address,
-                zillow_listing_url_public_view,
-                zillow_listing_url_internal_editor_view,
-                listing_description,
-                add_public_facts,
-                remove_public_facts,
-                add_internal_notes,
-                remove_internal_notes,
+        needs_person = (
+            existing is None
+            or resident_policy is not None
+            or any(
+                value is not None and value != []
+                for value in (
+                    address,
+                    zillow_listing_url_public_view,
+                    zillow_listing_url_internal_editor_view,
+                    listing_description,
+                    add_public_facts,
+                    remove_public_facts,
+                    add_internal_notes,
+                    remove_internal_notes,
+                )
             )
         )
         # Saving an off-market date cancels the showings booked from it and

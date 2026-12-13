@@ -22,7 +22,7 @@ import { cancelPath } from "~/sites/sernia-public/lib/showing-cancel-page";
 function WhenAndWhere({
   view,
 }: {
-  view: Pick<BookingView, "starts_at" | "ends_at" | "timezone" | "address" | "unit">;
+  view: Pick<BookingView, "starts_at" | "ends_at" | "timezone" | "address" | "unit" | "meeting" | "requested_units">;
 }) {
   return (
     <dl className="space-y-3 rounded-lg border p-4 text-[15px]">
@@ -32,7 +32,20 @@ function WhenAndWhere({
       </div>
       <div>
         <dt className="text-sm text-muted-foreground">Where</dt>
-        <dd className="font-medium">{bookingPlace(view)}</dd>
+        <dd className="font-medium">
+          {view.requested_units && view.requested_units.length > 1
+            ? "Viewing " + view.requested_units.join(", ")
+            : bookingPlace(view)}
+        </dd>
+        {view.meeting && (
+          <>
+            <dt className="mt-3 text-sm text-muted-foreground">Meeting place</dt>
+            <dd className="font-medium">Front entrance of {view.meeting}</dd>
+            <dd className="mt-1 text-sm">
+              Wait outside for your agent. If you’re late, call us and give your agent a few minutes to get back to you.
+            </dd>
+          </>
+        )}
       </div>
     </dl>
   );

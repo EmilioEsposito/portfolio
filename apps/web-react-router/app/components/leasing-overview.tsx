@@ -11,7 +11,13 @@ const told: { when: string; lead: string; host: string; residents: string }[] = 
     when: "A showing is booked",
     lead: "At once, any hour: a confirmation text with a link to cancel, then a calendar invite. Booked by email: the confirming email only, until they add their details.",
     host: "An event on their calendar, listing who is coming. A text saying who booked, then their upcoming showings: at once from 8 AM to 9 PM, otherwise at 8 AM.",
-    residents: "A text listing every upcoming showing they have been told of, the new one marked: at once from 8 AM to 9 PM, otherwise at 8 AM. Nothing more when another lead joins.",
+    residents: "A text listing every upcoming showing they have been told of, the new one marked: at once from 8 AM to 9 PM, otherwise at 8 AM. Each included apartment receives its own approximate arrival time. Joining a prepared visit sends no repeat announcement.",
+  },
+  {
+    when: "Another apartment is added",
+    lead: "An offer alone reserves nothing. Confirmed guests keep the same meeting place.",
+    host: "The team calendar shows the apartments and who requested each one.",
+    residents: "Only the added apartment needs a new notice. Confirmed vacancies receive none.",
   },
   {
     when: "8 AM on the day",
@@ -21,7 +27,7 @@ const told: { when: string; lead: string; host: string; residents: string }[] = 
   },
   {
     when: "1 hour before",
-    lead: "A text with the address and the time, unless they booked less than 75 minutes before.",
+    lead: "A text with the meeting place and the time, unless they booked less than 75 minutes before.",
     host: "",
     residents: "",
   },
@@ -66,7 +72,7 @@ const left: { who: string; items: string[] }[] = [
     items: [
       "Approve replies while approval is on, and answer what the agent hands over.",
       "Follow up when alerted: a message failed, a mobile number could not be texted, or a unit’s residents could not be looked up.",
-      "Book someone who phones, on the Booking settings tab. The same people are told.",
+      "Book someone who phones from Bookings. The same people are told.",
       "After a showing, mark who came. Someone marked as a no-show is not sent the link to apply.",
     ],
   },

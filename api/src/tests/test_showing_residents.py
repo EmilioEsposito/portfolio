@@ -158,7 +158,7 @@ async def test_a_new_showing_texts_the_resident_once_the_confirmation_is_deliver
     (body,) = world.texts.to(RESIDENT)
     assert body == (
         "Automated showing alert: We've scheduled an in-person showing of your unit on "
-        "Wed, Apr 14 at 4:00 PM. A Sernia agent will be there the whole time. You may be "
+        "Wed, Apr 14 at approximately 4:00 PM (arrival by 4:30 PM). A Sernia agent will be there the whole time. You may be "
         "present or we can let ourselves in if you are not home."
     )
     assert text.payload["body"] == body  # written when queued, as it goes out
@@ -326,7 +326,7 @@ async def test_a_text_queued_in_older_words_goes_out_in_the_current_wording(worl
 
     current = (
         "Automated showing alert: We've scheduled an in-person showing of your unit on "
-        "Thu, Apr 15 at 4:00 PM. A Sernia agent will be there the whole time. You may be "
+        "Thu, Apr 15 at approximately 4:00 PM (arrival by 4:30 PM). A Sernia agent will be there the whole time. You may be "
         "present or we can let ourselves in if you are not home."
     )
     assert world.texts.to(RESIDENT) == [current]
@@ -578,7 +578,7 @@ async def told_of_the_cancellation(world: PublicWorld) -> None:
     first, second = world.texts.to(RESIDENT)
     assert second == (
         "Automated showing alert: The in-person showing of your unit on Wed, Apr 14 at "
-        "4:00 PM is cancelled."
+        "approximately 4:00 PM (arrival by 4:30 PM) is cancelled."
     )
     assert (await one(CANCELLED)).status == "sent"
 

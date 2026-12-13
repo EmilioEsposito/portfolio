@@ -101,7 +101,9 @@ Booking or cancelling for someone, only when a person in the chat asks:
 - `showing_book` books a person into one of a unit's open times, as listed
   by `showings_read` (pass `start` exactly as listed). Pass
   `zillow_thread_id` when the person is a Zillow lead, so the booking is the
-  thread's own.
+  thread's own. Pass additional_units for accepted same-visit extras.
+- showing_add_unit prepares an optional unit on a booked visit. Check the
+  meeting point and notice in the preview, then ask for approval as below.
 - `showing_cancel` cancels a whole showing, or removes one person from it
   with `attendee_id`. Ids come from `showings_read`.
 - Each one first books or cancels nothing: it answers with what it would do
@@ -196,6 +198,7 @@ async def showing_book(
     mobile: str = "",
     email: str = "",
     texts_accepted: bool = False,
+    additional_units: list[str] | None = None,
     zillow_thread_id: str | None = None,
     effect: str | None = None,
 ) -> str:
@@ -214,6 +217,7 @@ async def showing_book(
         name: The prospect's name.
         mobile: The prospect's US mobile number, if the person in the chat gave it. Leave empty otherwise.
         email: The prospect's email address, if the person in the chat gave it. They get a calendar invite there. Leave empty otherwise.
+        additional_units: Other linked units explicitly requested for this same appointment. One place for the party.
         texts_accepted: True only when the person in the chat says the prospect agreed to texts about the showing. Never decide it yourself from an email, a text thread or what the prospect wrote. Needs a mobile. Without it the prospect gets no texts at all.
         zillow_thread_id: The Gmail thread id of the lead's Zillow email, when the prospect is a Zillow lead, so the lead agent sees the booking as the thread's own showing. Leave empty otherwise.
         effect: Leave empty at first. Then the exact answer of the first call, so the person approving sees it.
@@ -221,7 +225,13 @@ async def showing_book(
     now = clock()
     thread_id = zillow_thread_id.strip() if zillow_thread_id and zillow_thread_id.strip() else None
     request = team_actions.TeamBookingRequest(
-        unit=unit, start=start, name=name, mobile=mobile, email=email, texts=texts_accepted
+        unit=unit,
+        start=start,
+        name=name,
+        mobile=mobile,
+        email=email,
+        texts=texts_accepted,
+        additional_units=additional_units or [],
     )
     try:
         preview = await effects.preview_booking(request, now=now, zillow_thread_id=thread_id)
@@ -341,6 +351,24 @@ async def showing_cancel(
         f"cancelled, {done.texts_queued} cancellation "
         f"{'text' if done.texts_queued == 1 else 'texts'} queued."
     )
+
+
+@showing_toolset.tool
+async def showing_add_unit(
+    ctx: RunContext[SerniaDeps], showing_id: int, unit: str, effect: str | None = None
+) -> str:
+    """Add one optional apartment to a booked visit without booking another agent or place. Only when staff ask. Pass the returned effect for approval."""
+    from api.src.showing_bookings.itinerary import change_unit
+
+    try:
+        sentence = await change_unit(showing_id, unit, now=clock(), preview=True)
+        if effect != sentence:
+            return f"Not added yet. For approval, call showing_add_unit with effect={sentence!r}."
+        if not ctx.tool_call_approved:
+            raise ApprovalRequired(metadata={"effect": sentence})
+        return await change_unit(showing_id, unit, now=clock(), expected=effect)
+    except Refused as refused:
+        return _refusal("Not added.", refused)
 
 
 class ShowingTools(AbstractCapability[SerniaDeps]):

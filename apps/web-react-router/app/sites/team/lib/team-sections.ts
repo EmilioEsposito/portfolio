@@ -97,7 +97,7 @@ export const LISTING_PAGES = [
   { url: "/team/leads/listings", title: "Rental units", short: "Units", icon: House },
   { url: "/team/leads/settings", title: "AI lead agent", short: "AI agent", icon: Bot },
   { url: "/team/leads/bookings", title: "Bookings", short: "Bookings", icon: CalendarDays },
-  { url: "/team/leads/overview", title: "How it works", short: "Overview", icon: Workflow },
+  { url: "/team/leads/overview", title: "Leasing handbook", short: "Handbook", icon: Workflow },
 ] as const;
 
 export function isListingPage(url: string, pathname: string): boolean {
