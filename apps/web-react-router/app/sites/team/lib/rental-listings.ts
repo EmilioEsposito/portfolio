@@ -169,11 +169,22 @@ export function isOffMarket(unit: RentalListing, today: string): boolean {
   return unit.off_market_on !== null && unit.off_market_on <= today;
 }
 
-/** Today's date in the browser's time zone, as "YYYY-MM-DD". */
-export function localToday(now: Date = new Date()): string {
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${month}-${day}`;
+/** Switching back before saving restores the original date, including a future cutoff. */
+export function offMarketDateForToggle(original: RentalListing, active: boolean, today: string): string | null {
+  if (active === !isOffMarket(original, today)) return original.off_market_on;
+  return active ? null : today;
+}
+
+/** The same calendar day as the lead agent and showing bookings, even when editing from abroad. */
+export function localToday(timeZone: string, now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" })
+    .formatToParts(now);
+  const part = (type: string) => parts.find((entry) => entry.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+export function marketDateLabel(day: string): string {
+  return new Date(day).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
 }
 
 /**
@@ -248,7 +259,6 @@ const UNIT_FIELD_LABELS: Record<string, string> = {
   next_lease_start_earliest: "Next lease: earliest start",
   next_lease_start_latest: "Next lease: latest start",
   virtual_tours_allowed: "Virtual tours allowed",
-  off_market_on: "Off market from",
   showing_notice_hours: "Notice before a showing (hours)",
   zillow_listing_url_public_view: "Zillow ad (public)",
   zillow_listing_url_internal_editor_view: "Zillow ad (editor)",
@@ -306,6 +316,11 @@ export function describeChange(
     const was = before[field];
     const now = after[field];
     if (JSON.stringify(was) === JSON.stringify(now)) continue;
+    if (field === "off_market_on") {
+      if (typeof now === "string") lines.push(`Off market starting ${marketDateLabel(now)}`);
+      else if (typeof was === "string") lines.push(`Active (removed off-market date of ${marketDateLabel(was)})`);
+      continue;
+    }
     const label = UNIT_FIELD_LABELS[field] ?? field;
     if (LONG_TEXT_FIELDS.has(field)) {
       const line = describeLongText(label, was, now);

@@ -1,4 +1,5 @@
 import { useReducer, useState } from "react";
+import { Link } from "react-router";
 
 import type { Route } from "./+types/bookings";
 import { AgentsSection } from "~/sites/team/components/showing-bookings/AgentsSection";
@@ -31,8 +32,8 @@ export default function BookingSettingsPage({ loaderData }: Route.ComponentProps
       <div>
         <h2 className="text-2xl font-semibold">Booking settings</h2>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          Showing bookings are being built step by step. Showing windows, blackout dates and booking links are under
-          Rental listing data.{" "}
+          Showing bookings are being built step by step. Manage listing status, showing windows and blackout dates in{" "}
+          <Link to="/team/leads/listings" className="underline underline-offset-4">Rental listings</Link>.{" "}
           <a href="https://github.com/EmilioEsposito/portfolio/issues/368" className="underline underline-offset-4">
             Follow the booking work
           </a>

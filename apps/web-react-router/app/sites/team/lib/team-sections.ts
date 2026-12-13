@@ -89,7 +89,7 @@ export const TEAM_SECTIONS: TeamSection[] = [
 /** The lead agent's pages, shown as tabs under /team/leads: the leads list first, for daily use. */
 export const LEAD_TABS = [
   { url: "/team/leads", title: "Leads" },
-  { url: "/team/leads/listings", title: "Rental listing data" },
+  { url: "/team/leads/listings", title: "Rental listings" },
   { url: "/team/leads/settings", title: "Agent settings" },
   { url: "/team/leads/bookings", title: "Booking settings" },
   { url: "/team/leads/overview", title: "How it works" },

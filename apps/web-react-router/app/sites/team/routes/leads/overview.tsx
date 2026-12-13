@@ -19,7 +19,7 @@ export default function LeadAgentOverview() {
       <LeasingOverview />
       <footer className="mt-9 flex flex-wrap gap-x-6 gap-y-3 border-t pt-5 text-sm">
         <Link to="/team/leads" className="underline underline-offset-4">Leads</Link>
-        <Link to="/team/leads/listings" className="underline underline-offset-4">Rental listing data</Link>
+        <Link to="/team/leads/listings" className="underline underline-offset-4">Rental listings</Link>
         <Link to="/team/leads/settings" className="underline underline-offset-4">Agent settings</Link>
         <Link to="/team/leads/bookings" className="underline underline-offset-4">Booking settings</Link>
         <Link to="/team/chat" className="underline underline-offset-4">Agent conversations</Link>
