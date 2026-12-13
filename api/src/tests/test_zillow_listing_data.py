@@ -125,18 +125,31 @@ class TestShape:
             "public_facts",
             "internal_notes",
         }
-        # For the team and the general agent's ad check; leads are not given them.
+        # Team-only ad links and private resident notice instructions.
         not_given_to_the_lead_agent = {
+            "resident_policy",
             "zillow_listing_url_public_view",
             "zillow_listing_url_internal_editor_view",
         }
         # Applied by the booking service's open times, which the lead agent's tour
         # source passes on; the lead agent keeps its own 24-hour floor.
-        applied_by_the_tour_source = {"showing_notice_hours"}
+        # Only eligible combinations for a specific time enter the lead case.
+        applied_by_the_tour_source = {"showing_notice_hours", "show_with"}
         assert (
             set(RentalListing.model_fields)
             == mapped | not_given_to_the_lead_agent | applied_by_the_tour_source
         )
+
+    def test_private_arrangements_are_absent_even_when_the_unit_is_linked(self):
+        from api.src.rental_listings.schema import RelatedUnit, ResidentPolicy
+
+        private = LISTING.model_copy(
+            update={
+                "resident_policy": ResidentPolicy(mode="vacant"),
+                "show_with": {"other": RelatedUnit(mode="auto")},
+            }
+        )
+        assert rendered(private) == rendered(LISTING)
 
     def test_the_zillow_ad_links_leave_the_case_unchanged(self):
         """The lead agent's case reads byte for byte the same with or without them."""
