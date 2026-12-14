@@ -10,7 +10,7 @@ small **code-owned** catalog. Ordinary free-form SMS/email approval gates are un
 
 `delivery` must be `sms`, `email`, or `both`. The initial template sends exactly:
 
-> Automated reminder: Your lease end date has been detected to be within 2 weeks. Please setup mail-forwarding with USPS at https://moversguide.usps.com/. Thank you!
+> Automated reminder: Your lease end date has been detected to be within 3 weeks. Please set up mail forwarding with USPS at https://moversguide.usps.com/. Thank you!
 
 Email subject: `Automated reminder: USPS mail forwarding`. Email uses the shared
 `all@serniacapital.com` mailbox and From address; SMS uses `QUO_SHARED_EXTERNAL_PHONE_ID`.
@@ -20,7 +20,7 @@ Each call targets one contact, in separate one-to-one channels, never a group or
 
 The tool fetches `/v1/contacts/{contact_id}` fresh from Quo, bypassing the contact
 list cache. `Lease Start Date` must be on/before today; `Lease End Date` must be
-0–14 calendar days away (inclusive), using America/New_York. Missing, conflicting,
+0–21 calendar days away (inclusive), using America/New_York. Missing, conflicting,
 or invalid dates block. Each selected channel must have exactly one unique valid
 stored destination. Multiple addresses are rejected instead of guessing. All selected
 destinations are validated before either channel sends. No caller-supplied dates,
@@ -58,7 +58,7 @@ windows, including after weekends. There is no separate timer.
 | Days left | Automatic action |
 | --- | --- |
 | 0–50 | Send the newly due unit/end-date pairs to the configured shared Quo team number from the AI line and email `all@serniacapital.com` from the trigger's delegated mailbox. Confirm Buildium and update every roommate's Quo record. The email links the manual Google Sheet for refresh. Neither the Sheet nor Buildium is queried. |
-| 0–14 | Fetch each tenant again, check shared-line history, then send one individual SMS using the exact template above. A renewal or changed contact causes a fresh evaluation on the next scan. Inspection scheduling is independent. |
+| 0–21 | Fetch each tenant again, check shared-line history, then send one individual SMS using the exact template above. A renewal or changed contact causes a fresh evaluation on the next scan. Inspection scheduling is independent. |
 
 `auto_approved_sends` commits reservations before delivery. Team claims are per
 unit and lease end (contact ID if unit is missing), independently per channel.

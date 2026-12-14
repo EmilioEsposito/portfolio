@@ -27,6 +27,7 @@ from api.src.sernia_ai.config import (
     DEFAULT_SCHEDULE_DAYS_OF_WEEK,
     DEFAULT_SCHEDULE_HOURS,
 )
+from api.src.sernia_ai.messaging.templates import REMINDER_DAYS
 from api.src.sernia_ai.triggers.background_agent_runner import run_agent_for_trigger
 from api.src.utils.automation import _IS_PRODUCTION
 
@@ -41,7 +42,7 @@ JOB_INFO = JobInfo(
     description=(
         "At each time set under Scheduled Checks on the Settings page (/team/settings), "
         "it checks active Quo leases. The team gets a text and email within 50 days of lease end. "
-        "Within 14 days, each resident gets a fixed USPS reminder by text. "
+        f"Within {REMINDER_DAYS} days, each resident gets a fixed USPS reminder by text. "
         "It then starts the general Sernia AI agent, telling it to follow its "
         "scheduled-checks skill. That skill is kept in the agent's private workspace, not "
         "in this repository, so what a check covers is set there; the Sernia AI triggers "

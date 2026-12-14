@@ -175,14 +175,14 @@ async def test_full_schedule_to_provider_payloads(env):
     plain = msg.get_body(("plain",)).get_content()
     html = msg.get_body(("html",)).get_content()
     for body in (sms["content"], plain, html):
-        for value in [env.unit, str(env.end), "Buildium", "Quo", "14 days"]:
+        for value in [env.unit, str(env.end), "Buildium", "Quo", "21 days"]:
             assert value in body
     for body in (plain, html):
         assert "Roommate" in body and mod.SHEET in body and "raw_buildium_export" in body
     assert "&lt;script&gt;" in html and "<script>" not in html
 
     # A restart, another run and crossing into the resident window at ET midnight.
-    env.day(15)
+    env.day(22)
     Clock.instant = Clock.instant.replace(hour=23, minute=59).astimezone(UTC)
     await env.check()
     assert len(env.posts) == 1
@@ -196,6 +196,7 @@ async def test_full_schedule_to_provider_payloads(env):
         }
         for phone in (ONE, TWO)
     ]
+    assert "within 3 weeks" in env.posts[1]["content"]
     assert "discard" not in env.posts[1]["content"].lower()
     assert "Roommate" not in env.posts[2]["content"]
     assert "Never send or request" in env.inbox.await_args.kwargs["trigger_prompt"]
@@ -224,7 +225,7 @@ async def test_catch_up_missed_days_and_changed_dates(env):
     # A renewal pushes one out. A new unit appears inside both windows.
     a["customFields"][-1]["value"] = str(env.end + timedelta(days=365))
     env.contacts.append(tenant("new" + env.unit, THREE, env.end))
-    env.day(12)
+    env.day(18)
     await env.check()
     assert env.mail.call_count == 2
     assert env.posts[1]["to"] == [TEAM] and "new" + env.unit in env.posts[1]["content"]
@@ -375,4 +376,27 @@ async def test_old_template_history_and_invalid_contact_never_allow_custom_subst
     env.detail[b["id"]] = {**b, "id": "CT_wrong"}
     await env.check()
     assert [p["to"] for p in env.posts] == [[TEAM]]
+    assert env.mail.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_expanded_window_catches_up_only_residents_without_an_existing_text(env):
+    """A same-day manual template and a previous two-week text both count."""
+    env.contacts = [tenant(env.unit, phone, env.end) for phone in (ONE, TWO, THREE)]
+    template = templates.list_templates()[0].body
+    env.history[(ONE, None)] = {"data": [{"direction": "outgoing", "text": template}]}
+    env.history[(TWO, None)] = {
+        "data": [
+            {
+                "direction": "outgoing",
+                "text": "Automated reminder: Your lease end date has been detected to be within 2 weeks. "
+                "Please setup mail-forwarding with USPS at https://moversguide.usps.com/. Thank you!",
+            }
+        ]
+    }
+    for days_left in (18, 18, 14, 1):
+        env.day(days_left)
+        await env.check()
+    assert [p["to"] for p in env.posts] == [[TEAM], [THREE]]
+    assert env.posts[-1]["content"] == template
     assert env.mail.call_count == 1

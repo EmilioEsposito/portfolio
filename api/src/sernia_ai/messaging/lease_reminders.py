@@ -47,7 +47,7 @@ SHEET = f"https://docs.google.com/spreadsheets/d/{BUILDIUM_EXPORT_ID}/edit#gid=1
 SMS_INTRO = (
     "Please confirm these lease expirations in Buildium and correct any errors. "
     "Update Lease End Date on every tenant's Quo contact, including renewals. "
-    "Quo triggers the USPS text 14 days before lease end.\n\n"
+    f"Quo triggers the USPS text {REMINDER_DAYS} days before lease end.\n\n"
 )
 
 
@@ -127,7 +127,10 @@ def _email_bodies(rows: list[list[Lease]]) -> tuple[str, str]:
         "Update Lease End Date on every tenant's Quo contact, including roommates and renewals.",
         "Refresh the raw_buildium_export tab in the Google Sheet.",
     ]
-    note = "Quo dates trigger an automatic USPS forwarding text 14 days before lease end, even without a move-out notice."
+    note = (
+        f"Quo dates trigger an automatic USPS forwarding text {REMINDER_DAYS} days before "
+        "lease end, even without a move-out notice."
+    )
     plain = "\n\n".join(
         [
             intro,

@@ -332,7 +332,7 @@ The matching instruction lives in `instructions.py`: MEMORY.md's injected copy i
 
 `list_message_templates` discovers code-owned reminders. `send_templated_message` sends
 one to a known, eligible Quo contact by SMS, email, or both without HITL. The initial
-USPS reminder checks active lease dates within 14 days. No message text or sender is
+USPS reminder checks active lease dates within 21 days. No message text or sender is
 accepted from the model. See [policy and operation](../messaging/README.md).
 
 ### Quo inbox scope and internal history
