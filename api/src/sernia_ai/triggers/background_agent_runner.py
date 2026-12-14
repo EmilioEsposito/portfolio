@@ -20,6 +20,7 @@ from api.src.database.database import AsyncSessionFactory
 from api.src.google.common.config import GOOGLE_DELEGATION_EMAIL
 from api.src.sernia_ai.config import WORKSPACE_PATH
 from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.messaging.lease_reminders import run_lease_reminders
 from api.src.sernia_ai.runs import RunOutcome, run_and_finalize
 from api.src.utils.automation import is_sernia_ai_enabled
 
@@ -142,6 +143,13 @@ async def run_agent_for_trigger(
     }.get(trigger_source, "trigger:unknown")
 
     conv_id = conversation_id or str(uuid.uuid4())
+
+    if trigger_source == "scheduled_check":
+        try:
+            await run_lease_reminders(conv_id)
+        except Exception:
+            # Inbox checks must still run when the roster or history is unavailable.
+            logfire.exception("scheduled lease check failed", conversation_id=conv_id)
 
     outcome = await execute_trigger_run(
         trigger_source=trigger_source,

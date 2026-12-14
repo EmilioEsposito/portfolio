@@ -318,8 +318,8 @@ The same principle applies to all knowledge-repo content: `MEMORY.md` reads are 
 
 The agent can call `list_message_templates` / `send_templated_message` to send exact,
 code-owned reminders without HITL. SMS, email and dual delivery are supported.
-The USPS forwarding template validates fresh lease dates in Quo; general send tools
-retain approval gates. See [fixed-message policy](messaging/README.md).
+Scheduled Checks uses Quo dates for a 50-day team review and a 14-day individual
+USPS text. The template validates fresh contacts. General send tools retain approval gates. See [fixed-message policy](messaging/README.md).
 
 SMS reply delivery and current Quo group-history support are documented in
 [tools/README.md](tools/README.md#automatic-sms-replies) and

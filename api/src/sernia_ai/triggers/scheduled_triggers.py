@@ -1,7 +1,7 @@
 """
 Scheduled triggers for the Sernia AI agent.
 
-One job wakes the agent up periodically. All instructions live in the
+One job checks Quo lease dates, then wakes the agent to follow the
 scheduled-checks workspace skill.
 
 Schedule is configurable via the ``schedule_config`` AppSetting (JSONB):
@@ -40,7 +40,9 @@ JOB_INFO = JobInfo(
     summary="Starts a run of the Sernia AI agent to check the inboxes, at the times set in Settings.",
     description=(
         "At each time set under Scheduled Checks on the Settings page (/team/settings), "
-        "it starts one run of the general Sernia AI agent, telling it to follow its "
+        "it checks active Quo leases. The team gets a text and email within 50 days of lease end. "
+        "Within 14 days, each resident gets a fixed USPS reminder by text. "
+        "It then starts the general Sernia AI agent, telling it to follow its "
         "scheduled-checks skill. That skill is kept in the agent's private workspace, not "
         "in this repository, so what a check covers is set there; the Sernia AI triggers "
         "guide describes it as the email and SMS inbox checks."
@@ -64,7 +66,11 @@ async def run_scheduled_checks() -> None:
     logfire.info("scheduled_trigger: running scheduled checks")
     await run_agent_for_trigger(
         trigger_source="scheduled_check",
-        trigger_prompt="Scheduled inbox check. Follow the scheduled-checks skill.",
+        trigger_prompt=(
+            "Scheduled inbox check. Follow the scheduled-checks skill. "
+            "The system handles lease reviews and USPS reminders separately. "
+            "Never send or request those messages during this run, even on failure."
+        ),
         trigger_metadata={"trigger_source": "scheduled_check", "trigger_type": "scheduled_check"},
         rate_limit_key="scheduled_check",
     )

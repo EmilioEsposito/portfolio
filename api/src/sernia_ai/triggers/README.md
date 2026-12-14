@@ -126,11 +126,15 @@ A single scheduled job via APScheduler in `scheduled_triggers.py`:
 
 | Job | Interval | Scope |
 |-----|----------|-------|
-| `run_scheduled_checks()` | Configurable (default: Mon–Fri at 8am, 11am, 2pm, 5pm ET) | All inbox checks — agent follows the `scheduled-checks` skill |
+| `run_scheduled_checks()` | Configurable (default: Mon–Fri at 8am, 11am, 2pm, 5pm ET) | Check lease dates, then run the inbox agent with the `scheduled-checks` skill |
 
 The schedule is configurable via the general-agent Settings page (`/team/settings`) or the `schedule_config` key in `app_settings`. The DB-backed config stores `days_of_week` (0=Mon … 6=Sun) and `hours` (ET, 24-hour). Changes take effect immediately — the APScheduler job is re-registered on save. Setting either list to empty unregisters the job entirely (no scheduled checks).
 
-The trigger is a thin function that points the agent to the `scheduled-checks` workspace skill. All domain logic (what to check, how to assess, output rules) lives in `.claude/skills/scheduled-checks/SKILL.md`, not in trigger code.
+After the production, enablement and cooldown checks, the runner processes
+[Quo lease reminders](../messaging/README.md#scheduled-lease-review-and-resident-texts)
+in code. The inbox review still follows the private `scheduled-checks` skill,
+including physical move-out inspections. Failure in one step must not lead to
+duplicate sends by the other.
 
 Uses `background_agent_runner.run_agent_for_trigger()` with the silent/alert pattern. When the agent uses the `NoAction` structured output, the shared pipeline persists the conversation but delivers nothing.
 
@@ -206,7 +210,7 @@ phone and scheduling constants live in `sernia_ai/config.py`.
 
 Triggered runs can use `list_message_templates` / `send_templated_message` for
 code-approved reminders without modifying any approval-bypass dependency flags.
-This does not create a scheduled lease-reminder campaign. See
+The scheduled job already handles routine lease reminders. See
 [usage, eligibility, and retry limits](../messaging/README.md).
 
 ### SMS delivery reliability (September 2026)
