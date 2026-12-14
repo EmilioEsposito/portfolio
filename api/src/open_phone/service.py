@@ -335,6 +335,7 @@ async def get_contacts_by_external_ids(
         raise
 
 
+BUILDIUM_EXPORT_ID = "1Gi0Wrkwm-gfCnAxycuTzHMjdebkB5cDt8wwimdYOr_M"
 _contacts_sheet_cache: dict[str, Any] = {"data": None, "ts": 0.0}
 _CONTACTS_SHEET_CACHE_TTL = 300  # 5 minutes
 
@@ -349,8 +350,7 @@ def get_contacts_sheet_as_json(bypass_cache: bool = False) -> list[dict[str, Any
         logfire.info("Returning cached contacts sheet data")
         return _contacts_sheet_cache["data"]
 
-    spreadsheet_id = "1Gi0Wrkwm-gfCnAxycuTzHMjdebkB5cDt8wwimdYOr_M"
-    data = get_sheet_as_json(spreadsheet_id, sheet_name="OpenPhone")
+    data = get_sheet_as_json(BUILDIUM_EXPORT_ID, sheet_name="OpenPhone")
     _contacts_sheet_cache["data"] = data
     _contacts_sheet_cache["ts"] = now
     return data

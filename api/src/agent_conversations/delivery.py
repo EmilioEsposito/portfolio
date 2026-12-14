@@ -1,4 +1,4 @@
-"""Idempotency reservations for automatic email delivery by either agent."""
+"""Idempotency reservations for automatic sends by either agent."""
 
 from datetime import datetime
 
@@ -9,7 +9,7 @@ from api.src.database.database import Base
 
 
 class AutoApprovedSend(Base):
-    """One row per message the agent has replied to WITHOUT human approval.
+    """One row per automatically handled item and delivery channel.
 
     The idempotency record for auto-approved sends. An external send is a
     side effect that cannot be undone or overwritten, and the run that makes
@@ -20,8 +20,8 @@ class AutoApprovedSend(Base):
 
     __tablename__ = "auto_approved_sends"
 
-    # What was replied to: the RFC Message-ID of the original email. Unlike a
-    # Gmail message ID it is the same in every mailbox that holds the email.
+    # Email replies use the original RFC Message-ID across mailboxes. Lease
+    # reminders use a namespaced key for each item in a digest or resident text.
     idempotency_key: Mapped[str] = mapped_column(String, primary_key=True)
     tool_name: Mapped[str] = mapped_column(String)
     conversation_id: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -41,6 +41,20 @@ async def claim_auto_approved_send(
 
     Raises on a database error — the caller must treat that as "not claimed".
     """
+    return bool(
+        await claim_auto_approved_sends(
+            [idempotency_key], tool_name=tool_name, conversation_id=conversation_id
+        )
+    )
+
+
+async def claim_auto_approved_sends(
+    keys: list[str], *, tool_name: str, conversation_id: str | None, require_all: bool = False
+) -> set[str]:
+    """Return new reservations. For aliases of one delivery, claim all or none."""
+    if not keys:
+        return set()
+
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from api.src.database.database import AsyncSessionFactory
@@ -48,12 +62,18 @@ async def claim_auto_approved_send(
     stmt = (
         pg_insert(AutoApprovedSend)
         .values(
-            idempotency_key=idempotency_key, tool_name=tool_name, conversation_id=conversation_id
+            [
+                dict(idempotency_key=key, tool_name=tool_name, conversation_id=conversation_id)
+                for key in sorted(set(keys))
+            ]
         )
         .on_conflict_do_nothing(index_elements=["idempotency_key"])
         .returning(AutoApprovedSend.idempotency_key)
     )
     async with AsyncSessionFactory() as session:
-        claimed = (await session.execute(stmt)).scalar_one_or_none() is not None
+        claimed = set((await session.scalars(stmt)).all())
+        if require_all and claimed != set(keys):
+            await session.rollback()
+            return set()
         await session.commit()
     return claimed
