@@ -45,16 +45,44 @@ that the tenant received it. A provider exception returns `unknown`, preserves t
 other channel's result, and does not automatically repeat the send. Reconcile provider
 history before any retry. A failed contact lookup or validation sends nothing.
 
-There is **no durable duplicate-send ledger**: retries across calls, processes, or
-services can duplicate this fixed reminder. The once-per-lease rule is agent guidance,
-not a server-enforced guarantee. This tool does not install a scheduled campaign.
-Delivery is one immediate, explicitly invoked operation. No live external tests.
+## Scheduled lease review and resident texts
+
+The existing Scheduled Checks job runs `lease_reminders.py` after the production,
+triggers-enabled and cooldown gates, before starting the inbox agent. It uses the
+full paginated Quo roster and America/New_York calendar dates. An active lease
+needs one valid start and end with today between them, inclusive. Internal
+contacts and explicit non-tenant roles are excluded. No confirmed move-out or
+reply to the team review is required. The first run catches up within both
+windows, including after weekends. There is no separate timer.
+
+| Days left | Automatic action |
+| --- | --- |
+| 0–50 | Send the newly due unit/end-date pairs to the configured shared Quo team number from the AI line and email `all@serniacapital.com` from the trigger's delegated mailbox. Confirm Buildium and update every roommate's Quo record. The email links the manual Google Sheet for refresh. Neither the Sheet nor Buildium is queried. |
+| 0–14 | Fetch each tenant again, check shared-line history, then send one individual SMS using the exact template above. A renewal or changed contact causes a fresh evaluation on the next scan. Inspection scheduling is independent. |
+
+`auto_approved_sends` commits reservations before delivery. Team claims are per
+unit and lease end (contact ID if unit is missing), independently per channel.
+For resident SMS, both contact and hashed phone must be unclaimed for that end
+date. An earlier outgoing USPS reminder in the last 50 days, an outstanding
+scheduled approval for it or an unavailable history prevents a duplicate.
+Unknown provider outcomes retain their claims. Check the conversation ID in the
+ledger and Logfire, then reconcile Quo or Gmail history before intervening.
+Missing lease dates cannot trigger a date-based reminder. Keep them current
+when signing or renewing.
+
+The inbox agent must never run a parallel campaign or compensate for a failed
+check. Standalone, explicitly invoked tools are still immediate sends and do
+not share scheduled reservations. Always check actual history before a manual
+send. `test_lease_reminders.py` exercises the scheduler with local Postgres,
+a simulated clock, mock HTTP and actual Gmail MIME construction. Never trigger
+the production job for QA.
 
 ## Dependencies and troubleshooting
 
 Uses existing Quo (`QUO_API_KEY_PORTFOLIO` in both Sernia AI and MCP,
 and `QUO_SHARED_EXTERNAL_PHONE_ID`) and Gmail domain-wide
-delegation credentials. No new service, database, migration, or key is required.
+delegation credentials. The team SMS also checks the internal Quo contact against
+`SERNIA_TEAM_PHONE`. No new service, database, migration, or key is required.
 See [Quo tools](../tools/README.md) and the [Google integration](../../google/README.md)
 for credential setup; MCP has independent credentials documented in its README.
 Provider references: [Quo API](https://www.quo.com/docs),

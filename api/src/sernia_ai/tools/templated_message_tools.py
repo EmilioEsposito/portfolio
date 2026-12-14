@@ -1,5 +1,6 @@
 """Narrow approval-free send path. Free-form send tools keep their HITL gates."""
 
+import httpx
 import logfire
 from pydantic_ai import FunctionToolset
 
@@ -40,6 +41,7 @@ async def send_templated_message(
 ) -> TemplateSendResult:
     """Send a hard-coded external reminder by SMS, email, or both, without HITL.
 
+    Scheduled checks already handle routine USPS texts. Do not send a second one.
     Read list_message_templates first. contact_id is an existing Quo contact ID,
     never a phone/address. Fresh lease dates must establish eligibility. Each
     requested channel needs exactly one stored destination. Check history first:
@@ -52,32 +54,40 @@ async def send_templated_message(
         response.raise_for_status()
         contact = response.json()["data"]
 
-        async def sms(recipient: str, body: str) -> str | None:
-            result = await client.post(
-                "/v1/messages",
-                json={
-                    "to": [recipient],
-                    "from": QUO_SHARED_EXTERNAL_PHONE_ID,
-                    "content": body,
-                },
-            )
-            result.raise_for_status()
-            return result.json().get("data", {}).get("id")
+        return await deliver_contact_template(request, contact, client)
 
-        async def email(recipient: str, subject: str, body: str) -> str | None:
-            credentials = get_delegated_credentials(
-                user_email=SHARED_EXTERNAL_EMAIL,
-                scopes=["https://mail.google.com"],
-            )
-            result = await send_email(
-                to=recipient,
-                subject=subject,
-                message_text=body,
-                sender=SHARED_EXTERNAL_EMAIL,
-                credentials=credentials,
-            )
-            return result.get("id")
 
-        result = await deliver_template(request, contact, sms, email)
+async def deliver_contact_template(
+    request: TemplateRequest, contact: dict, client: httpx.AsyncClient
+) -> TemplateSendResult:
+    """The tool and scheduled checks share the exact policy and provider calls."""
+
+    async def sms(recipient: str, body: str) -> str | None:
+        result = await client.post(
+            "/v1/messages",
+            json={
+                "to": [recipient],
+                "from": QUO_SHARED_EXTERNAL_PHONE_ID,
+                "content": body,
+            },
+        )
+        result.raise_for_status()
+        return result.json().get("data", {}).get("id")
+
+    async def email(recipient: str, subject: str, body: str) -> str | None:
+        credentials = get_delegated_credentials(
+            user_email=SHARED_EXTERNAL_EMAIL,
+            scopes=["https://mail.google.com"],
+        )
+        result = await send_email(
+            to=recipient,
+            subject=subject,
+            message_text=body,
+            sender=SHARED_EXTERNAL_EMAIL,
+            credentials=credentials,
+        )
+        return result.get("id")
+
+    result = await deliver_template(request, contact, sms, email)
     logfire.info("templated external message result", result=result.model_dump())
     return result

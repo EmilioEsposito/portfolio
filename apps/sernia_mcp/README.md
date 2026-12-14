@@ -431,7 +431,9 @@ apps/sernia_mcp/
 `list_message_templates` lists deployed approved messages and usage guidance.
 `send_templated_message(template_id, contact_id, delivery)` supports `sms`, `email`,
 or `both`, with a fresh Quo contact lookup and server-side lease-date validation.
-The initial `lease_end_mail_forwarding` template sends the fixed USPS reminder.
+The API's Scheduled Checks job already sends `lease_end_mail_forwarding` by SMS
+for active leases ending within 14 days. Check Quo history first and avoid
+duplicating it. This standalone service does not schedule reminders.
 Email uses `all@serniacapital.com`; SMS uses `QUO_SHARED_EXTERNAL_PHONE_ID`.
 No model-controlled wording, sender, attachments, or headers. The regular auth
 middleware applies; ordinary free-form sends retain their approval cards.
