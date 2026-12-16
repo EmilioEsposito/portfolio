@@ -192,7 +192,9 @@ def allocate(checkout: Checkout) -> dict:
             return state
         used = {8000, 5173}
         for path in registered_worktrees(checkout.main):
-            if path == checkout.root or not path.exists():
+            # Temporary directories can outlive their .git file and remain
+            # registered until Git prunes them. They aren't checkouts to inspect.
+            if path == checkout.root or not (path / ".git").exists():
                 continue
             other = Checkout.find(path)
             recorded = read_state(other)
