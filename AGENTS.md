@@ -29,8 +29,11 @@ and the README nearest the code you are changing.
 
 ## Change boundaries
 
-- Preserve public-demo budgets and the separation between public and operational
-  inference credentials. Never fall back from the public key to an operations key.
+- Operations and evals use `PORTFOLIO_OPENROUTER_API_KEY` in every environment.
+  Local runs use a separate development value under that same name. Check
+  `pnpm config:check api` in the active checkout before reporting a missing key.
+  Preserve public-demo budgets and use only `PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`
+  for public demos. Never fall back to the operations key.
 - Preserve authentication, recipient gates, approval flows, and private workspace
   boundaries. Runtime prompts, tool docstrings, and Pydantic field descriptions
   affect agent behavior; treat them as functional code.
