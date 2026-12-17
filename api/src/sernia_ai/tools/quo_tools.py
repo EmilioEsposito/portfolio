@@ -1200,6 +1200,9 @@ def _format_group_activity_line(
     return f"[{created}]{_message_ids(item)} {sender_name} → {to_names}: {text}"
 
 
+_E164_RE = re.compile(r"\+[1-9]\d{7,14}")
+
+
 async def get_thread_messages_impl(
     client: httpx.AsyncClient,
     phone_number: str | list[str],
@@ -1220,14 +1223,26 @@ async def get_thread_messages_impl(
     """
     import asyncio
 
-    contacts = await get_all_contacts(client)
-    phone_map = _build_phone_map(contacts)
-
     participants_in: list[str] = (
         [phone_number] if isinstance(phone_number, str) else list(phone_number)
     )
     if len(participants_in) == 0:
         return "No phone numbers provided."
+
+    # Reject malformed numbers before calling Quo, which answers them with a
+    # 400 that surfaces as an error-level span. Agents occasionally pass
+    # truncated or placeholder values (e.g. "+141234?").
+    invalid = sorted({p for p in participants_in if not _E164_RE.fullmatch(p)})
+    if invalid:
+        return (
+            f"Invalid phone number(s): {', '.join(invalid)}. "
+            'Use full E.164 format, e.g. "+14125551234". '
+            "Look the number up with quo_search_contacts or quo_list_active_sms_threads "
+            "instead of guessing."
+        )
+
+    contacts = await get_all_contacts(client)
+    phone_map = _build_phone_map(contacts)
 
     # Deduplicate + sort so that [A, B] and [B, A] produce byte-identical
     # output. The OpenPhone conversation lookup is already order-insensitive
