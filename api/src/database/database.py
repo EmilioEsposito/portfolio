@@ -161,9 +161,21 @@ if DATABASE_URL_UNPOOLED:
     )
     try:
         # See module-level comment above for why QueuePool over NullPool.
-        sync_connect_args = (
-            {"sslmode": "require"} if DATABASE_REQUIRE_SSL else {"sslmode": "disable"}
-        )
+        sync_connect_args = {
+            "sslmode": "require" if DATABASE_REQUIRE_SSL else "disable",
+            # Bound libpq connection establishment (TCP + TLS + startup). This
+            # engine backs APScheduler's synchronous job store, which runs on
+            # the event loop; without a timeout a half-open Neon connection
+            # hung ~4 minutes (2026-12-12) and stalled scheduling until the
+            # server finally closed it.
+            "connect_timeout": 10,
+            # Detect dead peers on established connections instead of waiting
+            # for the OS default (~2h) TCP keepalive.
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 3,
+        }
         logfire.info(f"Using sync_connect_args: {sync_connect_args}")
         sync_engine = create_sync_engine(
             sync_db_url,
