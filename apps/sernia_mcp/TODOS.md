@@ -105,20 +105,21 @@ and `apps/sernia_mcp/src/sernia_mcp/core/*` both have their own copies of
 each tool's logic, often vendored from each other. This is intentional
 short-term scaffolding while we validate the MCP server in production.
 
-**The end state is**: `sernia_ai` calls `sernia_mcp` over HTTP (using the
-internal-bearer auth path) for every tool that this server exposes, and
+**The end state is**: `sernia_ai` calls `sernia_mcp` over HTTP
+for every tool that this server exposes, and
 the bolted-on Python implementations in `api/src/sernia_ai/tools/` are
 deleted. Sernia_ai keeps only the orchestration layer (PydanticAI agent,
 modality routing, triggers, instructions, conversation history) — its
-"tools" become a single MCP-client toolset pointing at `mcp.sernia.ai`.
+"tools" become a single MCP-client toolset pointing at `mcp.serniacapital.com`.
 
 Migration sequence (rough — adjust as we learn):
 
 1. **Stand up sernia_mcp parity** (this doc tracks the gap). Each tool
    ships on MCP first, with tests, before we touch sernia_ai.
 2. **Wire sernia_ai to use the MCP server as a toolset.** PydanticAI has
-   `MCPServerHTTP` toolset support — point it at `https://mcp.sernia.ai/mcp`
-   with `Authorization: Bearer ${SERNIA_MCP_INTERNAL_BEARER_TOKEN}`.
+   `MCPServerHTTP` toolset support. The internal bearer is development-only.
+   The production endpoint `https://mcp.serniacapital.com/mcp` requires Clerk OAuth.
+   Decide how to authorize the agent before any production cutover.
 3. **Per-tool cutover under a feature flag** so we can A/B compare. For
    each tool, sernia_ai exposes both versions; the flag picks one. Once
    the MCP version has run for ~1 week without regressions, delete the
@@ -147,7 +148,7 @@ migrate to MCP per the closing-thoughts decision above):
 
 Everything else (Quo, Google, ClickUp, workspace memory, send tools)
 collapses onto `sernia_mcp` over time. The end-state agent has TWO
-toolsets: an `MCPServerHTTP` toolset pointing at `mcp.sernia.ai` for the
+toolsets: an `MCPServerHTTP` toolset pointing at `mcp.serniacapital.com` for the
 portable surface, plus a native PydanticAI toolset for the DB/sandbox/
 scheduler tools that stay sernia_ai-only.
 

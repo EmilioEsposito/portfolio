@@ -20,16 +20,25 @@ from __future__ import annotations
 
 import time
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 import logfire
+from fastmcp.server.http import StarletteWithLifespan, create_streamable_http_app
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
+from starlette.routing import Host, Route
 
 from sernia_mcp.clients.git_sync import ensure_repo
-from sernia_mcp.config import WORKSPACE_PATH
+from sernia_mcp.config import (
+    LEGACY_BASE_URL,
+    PRODUCTION_BASE_URL,
+    SERNIA_MCP_BASE_URL,
+    WORKSPACE_PATH,
+    is_production,
+)
 from sernia_mcp.oauth_diagnostics import OAuthDiagnosticsMiddleware, install_jwt_diagnostics
-from sernia_mcp.server import mcp
+from sernia_mcp.server import _build_auth_provider, health, mcp
 
 install_jwt_diagnostics()
 
@@ -56,22 +65,44 @@ class _RequestLogMiddleware(BaseHTTPMiddleware):
             return response
 
 
-# Path is `/mcp` with no trailing slash — Claude (and the MCP spec at
-# modelcontextprotocol.io) POSTs to that exact URL. Mounting at `/mcp/`
-# would force a 307 redirect on every Claude request; many HTTP clients
-# drop the Authorization header when following redirects, so the redirected
-# request lands unauthenticated and the connector reports an auth failure.
-app = mcp.http_app(
-    path="/mcp",
-    stateless_http=True,
-    transport="http",
-    middleware=[
-        Middleware(_RequestLogMiddleware),
-        Middleware(OAuthDiagnosticsMiddleware),
-    ],
-)
+def _http_app() -> StarletteWithLifespan:
+    # Mount /mcp directly. A trailing-slash redirect can drop the bearer header.
+    middleware = [Middleware(_RequestLogMiddleware), Middleware(OAuthDiagnosticsMiddleware)]
+    primary = mcp.http_app(
+        path="/mcp", stateless_http=True, transport="http", middleware=middleware
+    )
+    if not is_production() or SERNIA_MCP_BASE_URL.rstrip("/") != PRODUCTION_BASE_URL:
+        return primary
+
+    # Existing clients pin the Railway issuer and audience. Keep their entire
+    # OAuth flow on that host, including discovery, callback and refresh.
+    # Never derive an issuer from a request header or share registrations.
+    legacy = create_streamable_http_app(
+        server=mcp,
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        auth=_build_auth_provider(base_url=LEGACY_BASE_URL),
+        middleware=middleware,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with primary.lifespan(primary), legacy.lifespan(legacy):
+            yield
+
+    return StarletteWithLifespan(
+        routes=[
+            # Railway probes the service with its own internal Host.
+            Route("/health", health),
+            Host(urlsplit(PRODUCTION_BASE_URL).netloc, app=primary),
+            Host(urlsplit(LEGACY_BASE_URL).netloc, app=legacy),
+            Host("mcp.sernia.ai", app=legacy),
+        ],
+        lifespan=lifespan,
+    )
 
 
+app = _http_app()
 _inner_lifespan = app.router.lifespan_context
 
 

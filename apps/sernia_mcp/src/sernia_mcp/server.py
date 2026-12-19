@@ -52,10 +52,12 @@ from sernia_mcp.bearer import (
     internal_bearer_configured,
 )
 from sernia_mcp.config import (
+    PRODUCTION_BASE_URL,
     SERNIA_MCP_BASE_URL,
     SERNIA_MCP_DISABLE_AUTH,
     clerk_oauth_configured,
     is_hosted,
+    is_production,
     local_auth_bypass_enabled,
     validate_clerk_configuration,
 )
@@ -78,7 +80,7 @@ logfire.instrument_httpx()
 logging.getLogger().addHandler(LogfireLoggingHandler(level=logging.INFO))
 
 
-def _build_auth_provider():
+def _build_auth_provider(*, base_url: str | None = None):
     """Build the auth provider for the configured combination of Clerk + bearer.
 
     Returns one of:
@@ -88,13 +90,14 @@ def _build_auth_provider():
       - ``BearerOnlyProvider`` (bearer only): no OAuth UI; service-to-service.
       - Missing or incomplete configuration raises before an HTTP app is built.
     """
+    from fastmcp.server.auth.jwt_issuer import derive_jwt_key
     from fastmcp.server.auth.providers.clerk import ClerkProvider
 
     validate_clerk_configuration()
     clerk_on = clerk_oauth_configured()
     bearer_on = internal_bearer_configured()
 
-    if os.environ.get("RAILWAY_ENVIRONMENT_NAME", "").strip().lower() == "production":
+    if is_production():
         if not clerk_on or bearer_on:
             raise RuntimeError("Production requires Clerk OAuth only; internal bearer is forbidden")
 
@@ -114,10 +117,20 @@ def _build_auth_provider():
         )
     client_id = os.environ["FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID"]
     client_secret = os.environ["FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET"]
-    base_url = os.environ["SERNIA_MCP_BASE_URL"]
+    base_url = base_url or os.environ["SERNIA_MCP_BASE_URL"]
 
     if not bearer_on:
+        # FastMCP selects its encrypted OAuth store from the signing key.
+        # Leave the Railway key untouched. Give the new issuer independent
+        # registrations, authorization codes and refresh tokens on the same volume.
+        signing_key = None
+        if base_url.rstrip("/") == PRODUCTION_BASE_URL:
+            signing_key = derive_jwt_key(
+                high_entropy_material=client_secret,
+                salt=f"fastmcp-jwt-signing-key:{PRODUCTION_BASE_URL}",
+            )
         return ClerkProvider(
+            jwt_signing_key=signing_key,
             domain=domain,
             client_id=client_id,
             client_secret=client_secret,
