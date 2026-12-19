@@ -61,6 +61,12 @@ baseline retains paths, proxy settings, and trusted CA configuration. The API
 uses `.local/workspace` for local agent files and skips GitHub workspace sync
 because no PAT is passed.
 
+The [Agent Messaging client](../api/src/sernia_ai/agent_messaging/README.md) accepts
+only local installation settings through this launcher. It excludes the five
+`AGENT_MESSAGING_*` settings from Railway imports and web processes. Local API
+access logging is disabled when that client is configured to avoid recording
+OAuth callback queries.
+
 The launcher disables subsequent Python dotenv loads and Vite's dotenv loading,
 so a stale file cannot overwrite the resolved service configuration. Required
 checks report names/status only; provider response bodies are suppressed.
