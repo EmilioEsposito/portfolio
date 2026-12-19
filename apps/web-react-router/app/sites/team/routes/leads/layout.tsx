@@ -1,36 +1,37 @@
-import { NavLink, Outlet } from "react-router";
+import { Link, Outlet, useLocation } from "react-router";
 
+import { useSidebar } from "~/components/ui/sidebar";
 import { cn } from "~/lib/utils";
-import { LEAD_TABS } from "~/sites/team/lib/team-sections";
+import { isListingPage, LISTING_PAGES } from "~/sites/team/lib/team-sections";
 
-// The lead agent's pages (/team/leads/*): an overview of how it works, then
-// its listing data, its settings and showing bookings, as tabs.
-
-export default function LeadAgentLayout() {
+export default function ListingsLayout() {
+  const { pathname } = useLocation();
+  const { state, isMobile } = useSidebar();
   return (
-    // The team layout's SidebarInset is the page's <main>.
-    <div className="mx-auto w-full max-w-7xl px-5 py-9 sm:px-8 sm:py-12">
-      <header className="mb-6">
-        <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Lead agent</h1>
-      </header>
-      <nav aria-label="Lead agent pages" className="mb-7 flex flex-wrap gap-x-5 gap-y-1 border-b">
-        {LEAD_TABS.map((tab) => (
-          <NavLink
-            key={tab.url}
-            to={tab.url}
-            end
-            className={({ isActive, isPending }) =>
-              cn(
-                "flex shrink-0 items-center gap-2 border-b-2 px-1 pb-3 pt-1 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                isActive ? "border-foreground text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
-                isPending && "animate-pulse text-foreground",
-              )
-            }
-          >
-            {tab.title}
-          </NavLink>
-        ))}
-      </nav>
+    <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-8 sm:py-8">
+      {/* The section links live in the sidebar whenever it is visible. */}
+      {(isMobile || state === "collapsed") && (
+        <nav aria-label="Listings" className="-mx-2 mb-5 flex max-w-xl border-b">
+          {LISTING_PAGES.map((page) => {
+            const active = isListingPage(page.url, pathname);
+            return (
+              <Link
+                key={page.url}
+                to={page.url}
+                aria-label={page.title}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "flex flex-1 flex-col items-center justify-center gap-1 border-b-2 py-2 text-xs font-medium focus-visible:ring-2",
+                  active ? "border-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <page.icon className="size-4" aria-hidden />
+                {page.short}
+              </Link>
+            );
+          })}
+        </nav>
+      )}
       <Outlet />
     </div>
   );

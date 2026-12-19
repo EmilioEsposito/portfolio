@@ -79,10 +79,17 @@ export function AddBooking({
   }
 
   const set = <K extends keyof TeamBookingForm>(key: K, value: TeamBookingForm[K]) => {
-    setForm((current) => ({ ...current, [key]: value, ...(key === "unit" ? { start: "" } : {}) }));
+    setForm((current) => ({
+      ...current,
+      [key]: value,
+      ...(key === "unit" ? { start: "" } : {}),
+      ...(["unit", "start"].includes(key) ? { additional_units: [] } : {}),
+    }));
     setFields((current) => ({ ...current, [key]: "" }));
   };
   const options = timeOptions(units, form.unit);
+  const picked = units.find((u) => u.unit === form.unit)?.offers.find((o) => o.start === form.start);
+  const extras = form.additional_units ?? [];
   const missing = missingFields(form);
   const hasMobile = form.mobile.trim() !== "";
 
@@ -93,7 +100,8 @@ export function AddBooking({
       return;
     }
     const question = describeTeamBooking(form, note(form.unit));
-    if (question && !window.confirm(question)) return;
+    const summary = extras.length ? " Also requested: " + extras.join(", ") + "." : "";
+    if (question && !window.confirm(question + summary)) return;
     setSaving(true);
     setError(null);
     setFields({});
@@ -113,12 +121,21 @@ export function AddBooking({
   }
 
   return (
-    <form onSubmit={(event) => void submit(event)} className="mt-2 space-y-3 rounded-lg border p-4" aria-label="Add a booking">
+    <form
+      onSubmit={(event) => void submit(event)}
+      className="mt-2 space-y-3 rounded-lg border p-4"
+      aria-label="Add a booking"
+    >
       <p className="text-sm font-medium">Add a booking for someone who called</p>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <Label htmlFor="team-booking-unit">Unit</Label>
-          <select id="team-booking-unit" className={SELECT} value={form.unit} onChange={(e) => set("unit", e.target.value)}>
+          <select
+            id="team-booking-unit"
+            className={SELECT}
+            value={form.unit}
+            onChange={(e) => set("unit", e.target.value)}
+          >
             {units.map((unit) => (
               <option key={unit.unit} value={unit.unit}>
                 {unit.unit}
@@ -147,6 +164,34 @@ export function AddBooking({
           </select>
           <FieldError id="team-booking-start-error" message={fields.start} />
         </div>
+        {picked?.meeting && (
+          <div className="space-y-1 rounded-lg bg-muted/50 p-3 text-sm sm:col-span-2">
+            <p>
+              Meet outside <strong>{picked.meeting}</strong>
+            </p>
+            {!!picked.also_available?.length && (
+              <fieldset>
+                <legend className="pt-1 text-xs text-muted-foreground">Also requested by this party</legend>
+                {picked.also_available.map((unit) => (
+                  <label className="flex min-h-9 items-center gap-2" key={unit}>
+                    <input
+                      type="checkbox"
+                      className="size-4"
+                      checked={extras.includes(unit)}
+                      onChange={(e) =>
+                        set("additional_units", e.target.checked ? [...extras, unit] : extras.filter((k) => k !== unit))
+                      }
+                    />
+                    {unit}
+                    {picked.automatic?.includes(unit) && !extras.includes(unit) && (
+                      <span className="text-xs text-muted-foreground">Included as optional</span>
+                    )}
+                  </label>
+                ))}
+              </fieldset>
+            )}
+          </div>
+        )}
         <div className="space-y-1 sm:col-span-2">
           <Label htmlFor="team-booking-name">Name</Label>
           <Input

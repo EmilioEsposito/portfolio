@@ -62,6 +62,25 @@ class TestCapabilityWiring:
     def test_instrumentation_enabled(self):
         _single(_agent_capabilities(), Instrumentation)
 
+    @pytest.mark.parametrize("module_name", ["rental_listing_tools", "showing_tools"])
+    def test_deferred_tool_capabilities_are_wired_once_with_error_logging(self, module_name):
+        """The rental listing and showing tools: deferred, each tool call logged on failure."""
+        import importlib
+
+        from api.src.sernia_ai.general_agent import RESERVED_SKILL_NAMES
+        from api.src.sernia_ai.tools._logging import ErrorLoggingToolset
+
+        module = importlib.import_module(f"api.src.sernia_ai.tools.{module_name}")
+        (capability,) = [
+            c for c in _agent_capabilities() if getattr(c, "id", None) == module.CAPABILITY_ID
+        ]
+        assert capability.defer_loading is True
+        assert capability.description == module.DESCRIPTION
+        assert capability.get_instructions() == module.GUIDE
+        assert isinstance(capability.get_toolset(), ErrorLoggingToolset)
+        # A workspace skill of the same name cannot take its place.
+        assert module.CAPABILITY_ID in RESERVED_SKILL_NAMES
+
     def test_native_tools_collected(self):
         kinds = {type(t) for t in sernia_agent._cap_native_tools}  # noqa: SLF001
         assert WebSearchTool in kinds
@@ -326,6 +345,87 @@ class TestInstructionsStableWithinRun:
         ]
         # Had the search run, it would have found the fixture's MEMORY.md.
         assert "MEMORY.md" not in str(search_return.content)
+
+    @pytest.mark.asyncio
+    async def test_a_lead_hand_off_names_tools_the_agent_has(self, deps):
+        """The hand-off block tells the model which tools to call, by name."""
+        import re
+
+        from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        from api.src.sernia_ai import lead_hand_off
+
+        seen: list[AgentInfo] = []
+
+        def model(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            seen.append(info)
+            return ModelResponse(parts=[TextPart("ok")])
+
+        with sernia_agent.override(native_tools=[]):
+            await sernia_agent.run("hello", deps=deps, model=FunctionModel(model))
+
+        from api.src.sernia_ai.tools.rental_listing_tools import rental_listing_toolset
+
+        named = set(re.findall(r"`([a-z_]+)`", lead_hand_off.GUIDANCE))
+        assert named == {"google_send_email", "rental_listing_update"}
+        # The email tool is there from the start. The listing tool arrives with
+        # the capability the block tells the model to load.
+        assert "google_send_email" in {tool.name for tool in seen[0].function_tools}
+        assert "rental_listing_update" in rental_listing_toolset.tools
+        assert f"`{lead_hand_off.LISTING_TOOLS}` capability" in lead_hand_off.block(
+            lead_hand_off.LeadContext(conversation_id="c", thread_id="t", text=""), by="Pat"
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_email_draft_to_an_outside_address_is_saved_without_approval(
+        self, deps, monkeypatch
+    ):
+        """`google_send_email` to this address would pause for a person; a draft must not."""
+        from unittest.mock import AsyncMock
+
+        from pydantic_ai.messages import (
+            ModelMessage,
+            ModelRequest,
+            ModelResponse,
+            TextPart,
+            ToolCallPart,
+            ToolReturnPart,
+        )
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        from api.src.sernia_ai.tools import google_tools
+
+        save = AsyncMock(return_value={"id": "r-1", "message": {"id": "m-1", "threadId": "t-1"}})
+        monkeypatch.setattr(google_tools, "_save_draft", save)
+        monkeypatch.setattr(google_tools, "get_delegated_credentials", lambda **_: object())
+
+        def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            assert "google_save_email_draft" in {tool.name for tool in info.function_tools}
+            if len(messages) == 1:
+                return ModelResponse(
+                    parts=[
+                        ToolCallPart(
+                            "google_save_email_draft",
+                            {"to": ["tenant@example.com"], "subject": "Lease", "body": "Hi"},
+                        )
+                    ]
+                )
+            return ModelResponse(parts=[TextPart("Saved.")])
+
+        with sernia_agent.override(native_tools=[]):
+            result = await sernia_agent.run("Draft it.", deps=deps, model=FunctionModel(model))
+
+        assert result.output == "Saved."  # a str, not a request for approval
+        save.assert_awaited_once()
+        (returned,) = [
+            part
+            for message in result.all_messages()
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        assert "Draft saved in" in returned.content and "Nothing was sent" in returned.content
 
     @pytest.mark.asyncio
     async def test_agent_offers_skills_and_loads_one_with_load_capability(self, deps):

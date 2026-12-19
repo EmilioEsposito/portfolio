@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from api.src.database.database import Base, provide_session
 from api.src.utils.llm_cost_breakdown import gateway_billed_cost
+from api.src.zillow_leads.identity import is_lead_conversation
 
 
 class AgentConversation(Base):
@@ -121,7 +122,11 @@ async def get_conversation_messages(
         if conversation and conversation.messages:
             messages = ModelMessagesTypeAdapter.validate_python(conversation.messages)
             return _repair_orphaned_tool_calls(
-                messages, conversation_id, include_terminal=include_terminal
+                messages,
+                conversation_id,
+                # A failed run saves its history before its last tool calls can finish.
+                include_terminal=include_terminal
+                or bool((conversation.metadata_ or {}).get("partial")),
             )
         return []
 
@@ -216,7 +221,8 @@ def _repair_orphaned_tool_calls(
                 synthetic_parts = [
                     ToolReturnPart(
                         tool_name=tc.tool_name,
-                        content="[Tool call was interrupted — approval timed out or session ended.]",
+                        content="[Tool call was interrupted before a result was recorded.]",
+                        outcome="failed",
                         tool_call_id=tc.tool_call_id,
                     )
                     for tc in orphans
@@ -556,8 +562,8 @@ def _compute_participant(
             or contact_identifier
             or "Email"
         )
-    if modality == "scheduled_check":
-        return "Scheduled Check"
+    if modality == "scheduled_check" or metadata.get("trigger_source") == "scheduled_check":
+        return "Scheduled check"
     # web_chat or fallback
     if user_email:
         return user_email.split("@")[0]
@@ -667,6 +673,24 @@ async def list_user_conversations(
             # Extract trigger metadata if present
             metadata = row.metadata_ or {}
             modality = row.modality or "web_chat"
+            preview = row.preview or ""
+            participant = _compute_participant(
+                modality=modality,
+                user_email=row.user_email,
+                contact_identifier=row.contact_identifier,
+                metadata=metadata,
+            )
+            # What names the conversation when its first message does not.
+            title = None
+            if is_lead_conversation(metadata):
+                # A lead run's first message is its case prompt: name the lead,
+                # the unit and the email it answered instead. Imported here: the
+                # lead inbox reads this module's pending rule.
+                from api.src.zillow_leads.inbox import run_label
+
+                label = run_label(metadata)
+                title = participant = label.title
+                preview = label.email or label.title
 
             conv_list.append(
                 {
@@ -675,23 +699,21 @@ async def list_user_conversations(
                     "clerk_user_id": row.clerk_user_id,
                     "user_email": row.user_email,
                     "modality": modality,
-                    "preview": row.preview or "",
+                    "title": title,
+                    "preview": preview,
                     "estimated_tokens": row.estimated_tokens or 0,
                     "cost_last_run": row.cost_last_run,
                     "cost_total": row.cost_total or 0,
                     "run_count": row.run_count or 0,
                     "run": metadata.get("web_chat_run"),
                     "contact_identifier": row.contact_identifier,
-                    "participant": _compute_participant(
-                        modality=modality,
-                        user_email=row.user_email,
-                        contact_identifier=row.contact_identifier,
-                        metadata=metadata,
-                    ),
+                    "participant": participant,
                     "pending": pending,
                     "has_pending": has_pending,
                     "trigger_source": metadata.get("trigger_source"),
                     "trigger_contact_name": metadata.get("trigger_contact_name"),
+                    # A Zillow lead's run: the team home links its page instead of the chat.
+                    "lead_thread_id": metadata.get("lead_thread_id"),
                     "created_at": row.created_at.isoformat() if row.created_at else None,
                     "updated_at": row.updated_at.isoformat() if row.updated_at else None,
                 }
@@ -757,6 +779,7 @@ _PENDING_APPROVALS = text("""
             FROM json_array_elements(c.messages) WITH ORDINALITY AS m(msg, ord)
         ) x
         WHERE c.id IN :ids AND x.ord >= x.last_response
+          AND (c.metadata_ ->> 'partial') IS DISTINCT FROM 'true'
     ),
     parts AS (
         SELECT t.id, t.ord, t.msg->>'kind' AS kind, p.part, p.part_ord
@@ -821,6 +844,15 @@ async def _pending_approvals(session: AsyncSession, ids: list[str]) -> dict[str,
             }
         )
     return pending
+
+
+async def pending_approvals(session: AsyncSession, ids: list[str]) -> dict[str, list[dict]]:
+    """The cards waiting in each of ``ids``, by the same rule as the team's pending list.
+
+    For readers outside this module that name the conversations themselves, such
+    as the lead inbox (``zillow_leads/inbox.py``). Reads no history into Python.
+    """
+    return await _pending_approvals(session, ids)
 
 
 def extract_pending_approval_from_messages(messages: list[ModelMessage]) -> list[dict]:

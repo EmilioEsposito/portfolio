@@ -33,6 +33,8 @@ export interface RentalListing {
   // Hours of notice before a showing of this unit, when its resident needs more
   // than the showing rules give. null uses the rules' notice.
   showing_notice_hours: number | null;
+  show_with?: Record<string, { mode: "auto" | "offer"; reciprocal: boolean }>;
+  resident_policy?: { mode: "normal" | "vacant" | "paused"; start?: string | null; end?: string | null };
   // The unit's Zillow ad: the page a lead sees, and the Rental Manager editor page.
   // For the team and Sernia AI's ad check; not shown to leads.
   zillow_listing_url_public_view: string;
@@ -169,11 +171,22 @@ export function isOffMarket(unit: RentalListing, today: string): boolean {
   return unit.off_market_on !== null && unit.off_market_on <= today;
 }
 
-/** Today's date in the browser's time zone, as "YYYY-MM-DD". */
-export function localToday(now: Date = new Date()): string {
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${month}-${day}`;
+/** Switching back before saving restores the original date, including a future cutoff. */
+export function offMarketDateForToggle(original: RentalListing, active: boolean, today: string): string | null {
+  if (active === !isOffMarket(original, today)) return original.off_market_on;
+  return active ? null : today;
+}
+
+/** The same calendar day as the lead agent and showing bookings, even when editing from abroad. */
+export function localToday(timeZone: string, now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" })
+    .formatToParts(now);
+  const part = (type: string) => parts.find((entry) => entry.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+export function marketDateLabel(day: string): string {
+  return new Date(day).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
 }
 
 /**
@@ -182,15 +195,20 @@ export function localToday(now: Date = new Date()): string {
  * `{detail: [{loc, msg}]}`; anything else falls back to the status.
  */
 /** What an off-market date would cancel, from the API's 409 `cancels_showings`. */
-export type Cancellations = { showings: number; people: number; people_texted: number };
+export type Cancellations = { continuing?: number; showings: number; people: number; people_texted: number };
 
 /** The counts when the save was refused because the person has not confirmed the cancellations, else null. */
 export function cancellationsFrom(body: unknown): Cancellations | null {
   const detail = (body as { detail?: unknown } | null)?.detail;
   if (!detail || typeof detail !== "object" || (detail as { code?: unknown }).code !== "cancels_showings") return null;
-  const { showings, people, people_texted } = detail as Record<string, unknown>;
+  const { showings, people, people_texted, continuing } = detail as Record<string, unknown>;
   if (typeof showings !== "number" || typeof people_texted !== "number") return null;
-  return { showings, people: typeof people === "number" ? people : people_texted, people_texted };
+  return {
+    ...(typeof continuing === "number" ? { continuing } : {}),
+    showings,
+    people: typeof people === "number" ? people : people_texted,
+    people_texted,
+  };
 }
 
 /**
@@ -201,11 +219,13 @@ export function listingSaveBody(
   listing: RentalListing,
   basedOn: RentalListing | null,
   agreed: Cancellations | null,
+  archiveLeads = false,
 ): Record<string, unknown> {
   return {
     listing,
     ...(basedOn ? { based_on: basedOn } : {}),
     ...(agreed ? { confirm_cancellations: agreed } : {}),
+    ...(basedOn && archiveLeads ? { archive_leads: true } : {}),
   };
 }
 
@@ -213,6 +233,14 @@ export function listingSaveBody(
 export function cancellationQuestion(cancels: Cancellations): string {
   const showings = cancels.showings === 1 ? "1 showing" : `${cancels.showings} showings`;
   const people = cancels.people_texted === 1 ? "1 person" : `${cancels.people_texted} people`;
+  if (cancels.continuing)
+    return (
+      "This removes the unit from " +
+      showings +
+      " and texts " +
+      people +
+      ". Shared visits for other apartments will keep their time and meeting place. Save?"
+    );
   return `This cancels ${showings} and texts ${people}. Save?`;
 }
 
@@ -248,7 +276,8 @@ const UNIT_FIELD_LABELS: Record<string, string> = {
   next_lease_start_earliest: "Next lease: earliest start",
   next_lease_start_latest: "Next lease: latest start",
   virtual_tours_allowed: "Virtual tours allowed",
-  off_market_on: "Off market from",
+  show_with: "Show together",
+  resident_policy: "Resident notices",
   showing_notice_hours: "Notice before a showing (hours)",
   zillow_listing_url_public_view: "Zillow ad (public)",
   zillow_listing_url_internal_editor_view: "Zillow ad (editor)",
@@ -268,6 +297,20 @@ function describeValue(value: unknown): string {
   if (Array.isArray(value)) {
     if (value.length === 0) return "none";
     return value.map((item) => (typeof item === "object" ? describeWindow(item) : String(item))).join(", ");
+  }
+  if (typeof value === "object") {
+    const policy = value as RentalListing["resident_policy"];
+    if (policy?.mode === "paused") return "paused " + policy.start + " through " + policy.end;
+    if (policy?.mode === "vacant") return "confirmed vacant";
+    if (policy?.mode === "normal") return "normal";
+    return (
+      Object.entries(value)
+        .map(
+          ([key, rule]) =>
+            key + " (" + (rule.mode === "auto" ? "automatic" : "offer") + (rule.reciprocal ? ", both ways" : "") + ")",
+        )
+        .join(", ") || "none"
+    );
   }
   return String(value);
 }
@@ -306,6 +349,11 @@ export function describeChange(
     const was = before[field];
     const now = after[field];
     if (JSON.stringify(was) === JSON.stringify(now)) continue;
+    if (field === "off_market_on") {
+      if (typeof now === "string") lines.push(`Off market starting ${marketDateLabel(now)}`);
+      else if (typeof was === "string") lines.push(`Active (removed off-market date of ${marketDateLabel(was)})`);
+      continue;
+    }
     const label = UNIT_FIELD_LABELS[field] ?? field;
     if (LONG_TEXT_FIELDS.has(field)) {
       const line = describeLongText(label, was, now);

@@ -19,7 +19,7 @@ import pytest_asyncio
 from fastapi import HTTPException
 from googleapiclient.errors import HttpError
 from pydantic import TypeAdapter
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 
 from api.src.agent_conversations.delivery import AutoApprovedSend
 from api.src.agent_conversations.hitl import ApprovalDecision
@@ -31,7 +31,7 @@ from api.src.agent_conversations.models import (
 )
 from api.src.database.database import AsyncSessionFactory
 from api.src.showing_bookings import lead_bookings, open_times
-from api.src.showing_bookings.models import ShowingAttendee, ShowingNotice
+from api.src.showing_bookings.models import LeadContactJob, ShowingAttendee, ShowingNotice
 from api.src.tests.showing_helpers import clear_showing_data, store_settings
 from api.src.tests.showing_public import (
     ALEX_EMAIL,
@@ -211,7 +211,9 @@ async def lead(world, monkeypatch):
     monkeypatch.setattr(handle, "datetime", clock)
     monkeypatch.setattr(auto_reply, "datetime", clock)
     monkeypatch.setattr(handle, "notify_pending_approval", AsyncMock())
-    monkeypatch.setattr(handle, "send_reply", AsyncMock(return_value="Email sent."))
+    monkeypatch.setattr(
+        handle, "send_reply", AsyncMock(return_value=handle.Delivery("Email sent."))
+    )
     monkeypatch.setattr(auto_reply, "is_sernia_ai_enabled", AsyncMock(return_value=True))
     loaded = listing_data_module.Loaded(data=as_listing_data([world.listing], world.rules))
     monkeypatch.setattr(listing_data_module, "load", AsyncMock(return_value=loaded))
@@ -312,9 +314,10 @@ async def test_an_approved_confirmation_books_a_provisional_place(lead):
     # The thread's number is saved for the host and never texted.
     assert jordan.mobile == JORDAN_MOBILE and not jordan.texts_accepted
     assert jordan.email is None and jordan.texts_consent_at is None
-    # The host's event and the residents' text, due now; nothing to the lead.
+    # The host's event and text, and the residents' text, due now; nothing to the lead.
     assert sorted((n.kind, n.status) for n in notices) == [
         ("host_event", "pending"),
+        ("host_late_join", "pending"),
         ("resident_new_showing", "pending"),
     ]
     assert all(n.not_before <= lead.world.now for n in notices)
@@ -334,6 +337,7 @@ async def test_the_residents_and_host_notices_go_out_with_the_job_and_nothing_to
     _, _, notices = await rows()
     assert sorted((n.kind, n.status) for n in notices) == [
         ("host_event", "captured"),
+        ("host_late_join", "captured"),
         ("resident_new_showing", "captured"),
     ]
     assert lead.world.texts.sent == []
@@ -473,7 +477,9 @@ async def test_a_place_whose_reply_was_never_sent_is_not_in_the_next_case(lead, 
     monkeypatch.setattr(handle, "send_reply", AsyncMock(side_effect=gmail_refused()))
     with pytest.raises(HTTPException):
         await lead.decide_on(await lead.decide(outcome()))
-    monkeypatch.setattr(handle, "send_reply", AsyncMock(return_value="Email sent."))
+    monkeypatch.setattr(
+        handle, "send_reply", AsyncMock(return_value=handle.Delivery("Email sent."))
+    )
 
     await lead.decide(outcome("no_reply", status="none"))
 
@@ -724,6 +730,8 @@ async def test_the_link_reads_the_provisional_place_and_nothing_else(lead):
     assert answer.json() == {
         "unit": UNIT,
         "address": "320 Example St",
+        "meeting": "320 Example St",
+        "requested_units": [UNIT],
         "starts_at": "2027-04-14T20:00:00Z",
         "ends_at": "2027-04-14T20:30:00Z",
         "timezone": "America/New_York",
@@ -769,6 +777,31 @@ async def test_completing_the_details_sends_the_confirmation_and_the_invite(lead
     kinds = by_kind(notices)
     assert [n.status for n in kinds["prospect_invite"]] == ["captured"]
     assert kinds["prospect_invite"][0].payload["attendees"] == [ALEX_EMAIL]
+
+
+@pytest.mark.asyncio
+async def test_completing_the_details_queues_the_quo_lead_contact_for_the_mobile(lead):
+    """The lead's mobile arrives with their details: its contact job is queued in
+    the same transaction, as a booking's is."""
+    token = await provisional(lead)
+
+    async with lead.world.client() as client:
+        answer = await client.post(
+            f"{PUBLIC}/units/{UNIT}/lead-booking/details", json=details(token)
+        )
+
+    assert answer.status_code == 201, answer.text
+    _, (jordan,), _ = await rows()
+    async with AsyncSessionFactory() as session:
+        jobs = (
+            await session.scalars(
+                select(LeadContactJob).where(LeadContactJob.attendee_id == jordan.id)
+            )
+        ).all()
+    # The number the lead gave in the thread, queued when they were booked by
+    # email, and the mobile they confirmed now.
+    thread_number, confirmed = (job.phone for job in sorted(jobs, key=lambda job: job.id))
+    assert confirmed == ALEX_MOBILE and thread_number != ALEX_MOBILE
 
 
 @pytest.mark.asyncio
@@ -1119,7 +1152,8 @@ async def test_a_repeated_confirmation_has_no_note(lead):
 async def test_trailing_whitespace_is_not_an_edit(lead):
     conversation_id = await lead.decide(outcome())
 
-    await lead.decide_on(conversation_id, body=outcome().reply_body + "\n\n  ")
+    (card,) = await pending_cards(conversation_id)
+    await lead.decide_on(conversation_id, body=card["args"]["body"] + "\n\n  ")
 
     _, attendees, _ = await rows()
     assert [a.status for a in attendees] == ["booked"]
@@ -1403,7 +1437,11 @@ async def test_approving_a_held_automatic_reply_books_and_sends(lead):
     handle.send_reply.assert_awaited_once()
     _, attendees, notices = await rows()
     assert [(a.source, a.status) for a in attendees] == [("lead_agent", "booked")]
-    assert sorted(n.kind for n in notices) == ["host_event", "resident_new_showing"]
+    assert sorted(n.kind for n in notices) == [
+        "host_event",
+        "host_late_join",
+        "resident_new_showing",
+    ]
     row, _ = await stored(conversation_id)
     assert row.metadata_["showing_booking"]["action"] == "booked"
 
@@ -1466,7 +1504,11 @@ async def test_a_ticked_new_booking_is_booked_and_sent_with_no_person(lead):
     assert (jordan.source, jordan.status, jordan.texts_accepted) == ("lead_agent", "booked", False)
     assert jordan.lead_reply_sent_at == lead.world.now
     # The host's event and the residents' text no longer wait for the send.
-    assert sorted(n.kind for n in notices) == ["host_event", "resident_new_showing"]
+    assert sorted(n.kind for n in notices) == [
+        "host_event",
+        "host_late_join",
+        "resident_new_showing",
+    ]
     assert all(n.not_before <= lead.world.now for n in notices)
     row, messages = await stored(conversation_id)
     assert row.metadata_["auto_delivery"]["status"] == "sent"
@@ -1956,3 +1998,142 @@ async def test_sent_then_approved_again_and_refused_keeps_the_place(lead, monkey
     assert place.status == "booked" and place.lead_reply_sent_at is not None
     _, _, notices = await rows()
     assert "cancelled" not in {n.status for n in notices}
+
+
+# ---------------------------------------------------------------------------
+# The host's event links back to the inquiry
+# ---------------------------------------------------------------------------
+
+
+async def host_description(lead: Lead) -> str:
+    """The host's event as rendered when it was delivered (captured, in capture mode)."""
+    _, _, notices = await rows()
+    (event,) = by_kind(notices)["host_event"]
+    assert event.status == "captured"
+    return event.payload["description"]
+
+
+@pytest.mark.asyncio
+async def test_someone_booking_through_a_leads_link_shows_whose_inquiry_it_was(lead):
+    """Jordan asked on Zillow; Alex, booking for them through Jordan's link, is shown
+    as booked from Jordan's inquiry, with the team's page for it."""
+    await lead.decide(outcome())
+    await booked_through_link(lead, at(17))
+
+    await lead.world.send_pending(lead.world.now + timedelta(minutes=1))
+
+    assert (
+        "- Alex Parker, 412-555-0117, alex@example.com\n"
+        "  Booked online from Jordan Lee's Zillow inquiry\n"
+        f"  Inquiry: http://localhost:5173/team/leads/threads/{THREAD}\n"
+    ) in await host_description(lead)
+
+
+@pytest.mark.asyncio
+async def test_the_latest_name_the_lead_agent_recorded_counts(lead):
+    await lead.decide(outcome(lead={"name": "Jordan"}))
+    await lead.decide(outcome(lead={"name": "Sam Rivera"}))
+    async with AsyncSessionFactory() as session:
+        await session.execute(
+            update(AgentConversation)
+            .where(AgentConversation.id == lead.conversations[0])
+            .values(updated_at=func.now() + timedelta(minutes=5))
+        )
+        await session.commit()
+    await booked_through_link(lead, at(17))
+
+    await lead.world.send_pending(lead.world.now + timedelta(minutes=1))
+
+    assert "Booked online from Jordan's Zillow inquiry" in await host_description(lead)
+
+
+@pytest.mark.asyncio
+async def test_a_thread_with_no_recorded_name_still_links_its_inquiry(lead):
+    """No conversation about the thread, and one whose outcome is not what the lead
+    agent writes: the event is written, with the link and no name."""
+    stray = f"test-lead-{uuid.uuid4().hex}"
+    lead.conversations.append(stray)
+    async with AsyncSessionFactory() as session:
+        session.add(
+            AgentConversation(
+                id=stray,
+                agent_name="zillow_lead",
+                messages=[],
+                metadata_={
+                    "handler": "zillow_lead_agent",
+                    "lead_thread_id": THREAD,
+                    "outcome": "?",
+                },
+            )
+        )
+        await session.commit()
+    await booked_through_link(lead, at(17))
+
+    await lead.world.send_pending(lead.world.now + timedelta(minutes=1))
+
+    description = await host_description(lead)
+    assert "  Booked online from a Zillow inquiry\n" in description
+    assert f"  Inquiry: http://localhost:5173/team/leads/threads/{THREAD}\n" in description
+
+
+@pytest.mark.asyncio
+async def test_a_lead_name_read_that_fails_answers_no_names_and_keeps_the_session(
+    lead, monkeypatch
+):
+    from api.src.showing_bookings import host_event
+
+    async with AsyncSessionFactory() as session:
+        real = session.execute
+
+        async def failing(statement, *args, **kwargs):
+            if "agent_conversations" in str(statement):
+                raise RuntimeError("database trouble")
+            return await real(statement, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", failing)
+        assert await host_event.lead_names(session, {THREAD}) == {}
+        # The outbox's own transaction is untouched and carries on.
+        assert (await real(select(func.count()).select_from(ShowingAttendee))).scalar() == 0
+
+
+@pytest.mark.asyncio
+async def test_an_extra_offer_and_an_acceptance_each_wait_for_review(lead, monkeypatch):
+    """A scripted decision through the real approval code, without inference."""
+    from api.src.rental_listings import service
+    from api.src.rental_listings.schema import RelatedUnit, RentalListing
+
+    more = RentalListing(unit="324-01", address="324 Example St")
+    primary = lead.world.listing
+    primary.show_with = {more.unit: RelatedUnit(mode="offer")}
+    lead.world.other_listings = [more]
+    lead.world.residents.add("Resident", "+14125550174", unit=more.unit)
+    monkeypatch.setattr(service, "read_listing", AsyncMock(return_value=more))
+    loaded = listing_data_module.Loaded(data=as_listing_data([primary, more], lead.world.rules))
+    monkeypatch.setattr(listing_data_module, "load", AsyncMock(return_value=loaded))
+    offer = outcome(
+        status="proposed",
+        tour={"offered_units": [more.unit]},
+        reply_body="Would you like to see 324-01 too?",
+    )
+    draft = await lead.decide(offer, auto=True)
+    assert await pending_cards(draft)
+    assert await rows() == ([], [], [])
+    await lead.decide_on(draft)
+    assert await rows() == ([], [], [])
+    confirm = outcome(
+        tour={"additional_units": [more.unit]},
+        reply_body="See you for both on Wednesday, April 14 at 4:00 PM.",
+    )
+    card_id = await lead.decide(
+        confirm, settings=LeadSettings(require_approval=False, auto_send_new_booking=True)
+    )
+    (card,) = await pending_cards(card_id)
+    assert (
+        "324-01" in " ".join(card["args"]["team_notes"])
+        and "320 Example St" in card["args"]["body"]
+    )
+    await lead.decide_on(card_id)
+    showings, attendees, notices = await rows()
+    assert len(showings) == len(attendees) == 1
+    assert attendees[0].requested_units == [UNIT, more.unit]
+    assert {notice.resident_unit for notice in notices if notice.resident_unit} == {UNIT, more.unit}

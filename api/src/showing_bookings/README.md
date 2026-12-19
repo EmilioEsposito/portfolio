@@ -13,10 +13,38 @@ calendar connections, the showing agents, the open times, the public
 booking API, cancelling, the residents' texts, the team's actions, the
 reminders (including the reminder by email in a Zillow lead's thread), the
 host's texts, the team's alerts, the host's morning text, the apply text,
-joins until 2 hours before, and removing prospects' details after 12 months.
+and joins until 2 hours before.
 Nothing is sent unless a person switches it on or sends it: the setting starts
 in capture mode, outside production only the test list can ever be reached, and
 the public booking API is off in production until the team opens it.
+
+## Shared visits
+
+The team's [leasing handbook](https://serniacapital.com/team/leads/overview#shared)
+explains the operating procedure. A party counts once, including when it requests
+several apartments. The showing owns the host, capacity and fixed front entrance.
+Its original unit and address remain the meeting point even when that unit
+comes off market. The itinerary records the apartments included in the visit.
+An empty itinerary on a legacy row means the original unit only.
+
+- Listing links are direct. Automatic extras are prepared at creation.
+  Other offers reserve nothing until accepted. Changing a link affects new visits.
+- Every write takes the shared booking lock and checks the roster again.
+  A requested apartment must be available. Omit any ineligible optional extras.
+  Existing units share one capacity count. The host stays busy for unrelated units.
+- Each resident notice belongs to a single apartment. Announcements, morning
+  digests and cancellations are deduplicated per unit. A stopped or captured
+  notice never proves delivery. The team checks problems from the visit.
+- The notice policy uses the local visit date. Recording a vacancy or a bounded
+  pause when including a unit suppresses its notices. Only staff may add a
+  confirmed vacancy at short notice. Never expose these settings to prospects.
+- Failed resident lookups and stuck or failed notices alert the team. The
+  internal SMS goes from the AI line to the configured team number only in
+  production for live units in live mode. Web push works independently.
+- For a rehearsal, run the shared-showing tests in an isolated worktree and
+  the web app browser suite against a disposable local database. See the
+  [browser guide](../../../apps/web-react-router/README.md#browser-test).
+  No phone, inbox, third-party calendar or model credentials are required.
 
 ## Tables
 
@@ -24,7 +52,7 @@ the public booking API is off in production until the team opens it.
 | --- | --- | --- |
 | `calendar_connections` | a Google account that has granted calendar access | the team account, connected by a team member, last read fine |
 | `showing_agents` | a person who can host showings | Jane Doe, busy when her calendar is busy, hours weekdays 4 to 7 PM, priority 1 |
-| `showings` | one unit at one start time with one host | unit `320-03`, Wed 4:00 to 4:30 PM, Jane, up to 4 parties, scheduled |
+| `showings` | one visit at one start time with one host and one or more units | unit `320-03`, Wed 4:00 to 4:30 PM, Jane, up to 4 parties, scheduled |
 | `showing_attendees` | one prospect in one showing | Alex, mobile and email, texts accepted with the wording version, both requirement ticks confirmed, booked on the page |
 | `showing_notices` | one text or calendar change a booking owes | the prospect's confirmation text for that showing, captured |
 
@@ -42,8 +70,9 @@ The database enforces three rules, so no code path can break them:
 - One notice per kind, showing and recipient key (a unique key), so a retry or
   a later attendee cannot text the same person twice.
 
-An attendee is booked on the page, by the team, or by the Zillow lead agent
-(`source` is `page`, `team` or `lead_agent`). A lead the lead agent books in an
+An attendee is booked on the page, by the team (on the tab, or through the
+general agent's showing tools), or by the Zillow lead agent (`source` is
+`page`, `team` or `lead_agent`). A lead the lead agent books in an
 email thread may not have given a mobile number or an email yet, so both can
 be empty; such a row is tied to its Zillow thread, and to the lead conversation
 whose reply booked it (`lead_conversation_id`). A booked mobile number, and
@@ -85,7 +114,7 @@ may work (Quo out of reach or rate limited), the row stays `pending` with a
 later `not_before`, up to five attempts.
 
 The only email ever sent is a lead's reminder in their Zillow thread
-(`lead_email_reminder`, see Reminders the evening before). An email notice is
+(`lead_email_reminder`, see Reminders on the day). An email notice is
 captured like any other; one of another kind that the guard would send is
 saved as `failed` with the reason `no_email_sender`. A notice whose check
 finds it cannot go and needs the team (the reminder by email with no usable
@@ -197,7 +226,7 @@ each row is locked, must still be captured and ready, and becomes `pending` (or
 answered as that. From there the outbox delivers it like any other, with every
 check again as it goes (`_prepare`, and `delivery_checks.by_hand_problem`), so
 two people pressing at once send nothing twice, and a process that stops midway
-leaves rows the job every minute finishes. A request delivers for up to 45
+leaves rows the job finishes. A request delivers for up to 45
 seconds and leaves the rest to the job. It answers what happened to each:
 `sent`, `waiting` (until when), `unknown`, `not_sent` (why), `kept` (outside
 production, not on the test list) or `handled`.
@@ -245,9 +274,15 @@ joins live a showing that was booked in capture mode.
 `providers.py` defines what the module needs from outside:
 
 - `TextSender`: send a text, send one group text to 2 to 10 numbers, and read
-  a text's status. `quo.QuoTextSender` sends from the shared team line through
+  a text's status. Each send names one of the team's two Quo lines, and the
+  notice kind alone decides which (`lines.line_for`): texts to a showing agent
+  go from the Sernia AI line (`QUO_SERNIA_AI_PHONE_ID`), every other text from
+  the shared team line (`QUO_SHARED_EXTERNAL_PHONE_ID`).
+  `test_showing_text_lines.py` fails when a new `host_` text kind is not on the
+  AI line. `quo.QuoTextSender` sends through
   the shared OpenPhone client; a group text is the same call with several
-  numbers in `to`. Quo's refusals
+  numbers in `to`. Both lines answer alike, and a status read needs only the
+  message id. Quo's refusals
   (opted out `0201400`, invalid number `0202400`, unreachable `0203400`) and
   other 4xx answers become `NotSent`; a 408, a 5xx or a timeout propagates and
   is saved as `unknown`. A 202 means Quo accepted the text and nothing more: on
@@ -677,8 +712,9 @@ tokens; a cancel token travels in the body for the same reason.
      the invite are due now, and with no email there is no invite.
 
    Steps 3 and 4 are `bookings.place_booking`, which every booking goes
-   through: the page, the team (see The team's actions below) and later the
-   Zillow lead agent. It takes a `Person` (name, source, and optionally a
+   through: the page, the team (the tab's Add a booking and the general
+   agent's `showing_book`, both through `team_actions.book_for_caller`; see
+   The team's actions below) and the Zillow lead agent's replies. It takes a `Person` (name, source, and optionally a
    mobile, an email, consent to texts, the form's confirmations, a lead
    token or Zillow thread) and an optional `checks(session)` run under the
    locks, which is how the page applies its limits and a moved showing checks
@@ -737,9 +773,18 @@ captured), an update is queued behind the new text.
 A host event notice is rendered when the outbox delivers it, not when it is
 queued (`host_event.py`, called from `outbox._prepare` under a lock
 on the showing): the summary and description list the attendees booked then,
-with their current mobiles and emails and how each booked ("booked on the
-booking page", "booked by the team", "booked by email with the lead agent",
-and "no texts" for someone who takes none), and the notice creates the showing's
+with their current mobiles and emails and how each booked ("Booked online",
+"Booked by the team", "Booked by email", and "gets no texts" for someone who
+takes none). An attendee tied to a Zillow thread (`zillow_thread_id`) is
+"from their Zillow inquiry", with a link to the team's page for that lead
+(`team_links.lead_thread_path`). When someone else booked through the lead's
+link, the lead is named ("Booked online from Sam's Zillow inquiry"): the name
+is the one the lead agent last recorded for the thread
+(`host_event.lead_names`, from `outcome.lead.name` in the lead conversation's
+metadata). With no name recorded it says "a Zillow inquiry", and a read that
+goes wrong names no one and never stops the event. The description ends with a
+link to the showing in the Showings section (`team_links.showing_path`, which
+the tab scrolls to and marks). The notice creates the showing's
 event if it has none yet (saving its id on the showing) or updates it. So a
 showing has one event whatever order its notices are released in: an update
 released before the first booking's create creates the event, and the create
@@ -761,6 +806,18 @@ the calendar and remove it by hand". A cancellation never creates an event.
 
 All wording, with versions, is in `wording.py`: the three confirmations, the
 consent small print, and the texts and calendar entries a booking sends.
+
+The prospect's invite (`INVITE_VERSION`) is titled "Showing: <their name as
+given> - <the address up to the first comma>" ("Showing: Pat Example - 324 S
+Main St Apt 11"), with the full address as its location. Its description says
+a Sernia agent will meet them, gives the cancel link, says that declining the
+invite does not cancel the showing and only the link does, and gives the team
+number for questions (`SERNIA_TEAM_PHONE`; left out when it is not set). A
+moved showing's invite first says which showing it replaces; a withdrawn one
+says the showing is cancelled. Google sends the invitation, with
+`sendUpdates=all`. Gmail marks an invitation from a sender the recipient has
+never dealt with "Invitation from an unknown sender" and asks before adding it
+to their calendar; that is Gmail's own and is accepted.
 Emilio reviews it before launch.
 
 ### Changing the host
@@ -829,7 +886,7 @@ because phones and mail scanners open links to preview them.
   the invite is still withdrawn. Nor is a lead about a place whose reply never
   went (`delivery_checks.reply_unsettled`), which they never heard of. A
   prospect's or the team's cancellation text is delivered at once; calendar
-  changes go with the job every minute. Off-market cancellations queue
+  changes go with the job's next run. Off-market cancellations queue
   everything for the job.
 - A showing that moved texts the lead no cancellation: the old place is
   cancelled with `moved` (`cancelling.cancel_attendee`), which leaves out that
@@ -896,13 +953,46 @@ counts as stuck ten minutes after it was due, so the team is alerted.
 
 The status is read from Quo through `outbox.refresh_text_status`.
 `holds.send_pending(now=)` runs, in order, `release_held`,
-`reminders.queue_due`, `daily_texts.queue_due` (the host's morning text and
+`reminders.queue_due`, `daily_texts.queue_due` (the host's morning text, the text 1 hour before and
 the apply text), `outbox.drain` and `alerts.check`. The APScheduler job
-`showing-notices` runs it every minute, registered only when background
-automation is on; with nothing held, due, recently failed, coming up in the
-next two days or owed an apply text it returns after one query. Outside
-production, where the job is off, "Run the every-minute job once" on the tab runs
-the same steps. Each step runs on its own: one that raises
+`showing-notices` runs it, registered only when background automation is on;
+with nothing held, due, recently failed, coming up in the next two days or owed
+an apply text it returns after one query. Outside production, where the job is
+off, "Run the sending job once" on the tab runs the same steps.
+
+The job is not on a timer: it is the queue's wake-up
+([wake-up jobs](../schedulers/README.md#wake-up-jobs)), set for the next moment
+something is due (`due_times.next_due`):
+
+- a pending notice's `not_before`; a send cut off midway, 10 minutes on; a held
+  notice's 5-minute wait for its confirmation's report; the team's alerts
+  (a failure when it happens, a pending or held notice when it counts as stuck);
+- 8 AM on each day with a scheduled showing (the reminders, the host's morning
+  text); 1 hour before each scheduled showing; 2 hours after each showing that
+  went ahead (the apply text); a unit to look up for residents again, an hour
+  after it was found empty;
+- a minute after the last run while work due by then still waits (a held invite
+  whose confirmation has no report yet, a text waiting for a lead's reply to
+  settle), as the job did every minute;
+- a minute after any committed change to `showings`, `showing_attendees` or
+  `showing_notices` (a booking, a cancellation, a corrected mobile, a message
+  sent by hand, attendance marked): `holds` listens for it on every session,
+  savepoints aside. A request delivers what it can itself first. The change is
+  a moment of its own, since it can make something due with no time of its own
+  (a person marked as having come after all is owed the apply text);
+- until the team is alerted about a notice that needs it (`alerts.needs_team`),
+  a minute after the last run;
+- while a showing is within two days, every 30 minutes from 8 AM to 9 PM, as a
+  safety net.
+
+Only moments after the last complete run count: a moment that passed owed
+nothing (a reminder for someone booked after 8 AM) does not wake it again. A
+run with a step that failed is not complete: its moments stay due, and it runs
+again a minute later. After startup, until a run completes, it is due at once. With no showing
+near and nothing waiting, it is idle. `test_showing_due_times.py` replays two
+real-looking days both ways, the job every minute and woken only at these
+moments (without the safety net), and checks that the same texts, invites and
+emails go, with the same words, within a minute of each other. Each step runs on its own: one that raises
 is logged at error level (`logfire.exception`, naming the step) and the rest
 still run, so held notices are always released and due notices always
 delivered.
@@ -932,10 +1022,38 @@ booking transaction, as it may read Quo.
 
 | When | The residents get |
 | --- | --- |
-| A new showing is booked | one text from the team number (`resident_new_showing`), held behind the booking prospect's confirmation text like the host's event |
+| A new showing is booked | one text from the team number (`resident_new_showing`), held behind the booking prospect's confirmation text like the host's event, listing every upcoming showing they were told of with the new one |
 | Someone joins a booked showing | nothing |
-| The showing is cancelled after they were told | a cancellation text (`resident_cancelled`) to the same numbers |
+| The showing is cancelled after they were told | a cancellation text (`resident_cancelled`) to the same numbers, with what is still scheduled |
 | The showing is cancelled before their text went out | nothing: their text is stopped with the showing's other notices |
+| 8 AM on a day with showings there | a reminder with the day's times (`resident_reminder`, see Reminders on the day) |
+
+What a text says is written when it goes (`digests.py`, `wording.resident_text`,
+version `RESIDENT_VERSION`), from the unit's showings then:
+
+- One new showing and nothing else they know of: "Automated showing alert:
+  We've scheduled an in-person showing of your unit on Wed, Apr 14 at 4:00 PM.
+  A Sernia agent will be there the whole time. You may be present or we can
+  let ourselves in if you are not home."
+- A new showing among others: "Automated showing alert: We've scheduled
+  another in-person showing of your unit. Upcoming showings:", one line per
+  upcoming showing they were told of ("- Wed, Apr 14 at 4:00 PM"), "(new)"
+  after the new ones only when the list mixes new and earlier ones, and the
+  same closing sentence. Several new and none earlier: "We've scheduled
+  in-person showings of your unit."
+- A cancellation: "Automated showing alert: The in-person showing of your
+  unit on Wed, Apr 14 at 4:00 PM is cancelled." and, when others remain,
+  "Still scheduled:" and their lines.
+- A showing whose own announcement is still held (behind a confirmation not
+  delivered yet) is left out of every list until its own text goes.
+- Texts due together for the same unit and the same numbers (an announcement
+  and a cancellation, two announcements after 9 PM, the 8 AM reminder and the
+  night's news) go as one text: cancellations first, then the reminder, then
+  the new showings and the list. A showing announced in that very text needs
+  no reminder besides. The others are saved cancelled, "Not sent by itself:
+  it went in the same text as notice N", and the text names every showing it
+  tells of in `showing_ids`, so each counts as told once it went
+  (`resident_texts.told_ids`).
 
 - One notice per showing for all of a unit's residents (recipient key
   `residents`): an ordinary text for one resident, one group text for
@@ -966,26 +1084,29 @@ booking transaction, as it may read Quo.
   applied by the outbox when the text is due, in capture mode too). One whose
   showing has started by then, or a new-showing text whose showing is
   cancelled, is cancelled instead of sent.
-- "Told" means the first text was sent, captured, may have gone out
-  (unknown), or is being sent when the showing is cancelled; when the
-  cancellation would really go, captured is not enough (Told already, above). The cancellation
-  text never overtakes the announcement: while the announcement is being sent
-  it waits a minute, then goes only if the announcement went out, and is
-  cancelled ("never went out") if it failed or was stopped.
+- "Told" means a text that told them of the showing (its announcement, or one
+  that listed it) was sent, captured, may have gone out (unknown), or is being
+  sent when the showing is cancelled; when the cancellation would really go,
+  captured is not enough (Told already, above). The cancellation text never
+  overtakes what told them: while that is being sent it waits a minute, then
+  goes only if it went out, and is cancelled ("never went out") if it failed
+  or was stopped (`resident_texts.check`).
 - A lookup that goes wrong never blocks a booking. The booking stands, no
   resident text is queued, and the showing gets `resident_attention`, which
   the Showings section shows beside it: `lookup_failed` (Quo out of reach),
   `lease_dates_missing` (no one at the unit has a current lease, and a
   non-internal contact naming it exactly lacks a readable lease start or end
   date, so it may be lived in; a past or future tenant with both dates
-  readable is not this), `unit_key_unreadable` (a key with no hyphen),
+  readable is not this, nor is a contact whose role is Lead, Prior Tenant,
+  Vendor or Partner, which names a unit without living there), `unit_key_unreadable` (a key with no hyphen),
   `unit_spelled_differently` (no
   contact matches exactly, but a current tenant's contact names the unit
   another way, such as `3` for `03`), `resident_without_mobile`, or
   `too_many_residents` (more than ten).
 - Behind the guard like every notice; every number in the text counts.
-- Wording: `wording.resident_new_showing_text` and
-  `wording.resident_cancelled_text`, version `RESIDENT_VERSION`.
+- Wording: `wording.resident_text`, version `RESIDENT_VERSION`. Written when
+  it goes, so a change of wording reaches texts already queued, such as one
+  waiting for 8 AM.
 - No public answer carries anything about residents.
 
 ### Showings booked by email
@@ -1057,13 +1178,13 @@ read again under the booking locks; one that changed meanwhile holds the reply
   never go while the reply is unsettled, and neither does a reminder, an apply
   text or a cancellation text about the place. A process that stopped before
   the send therefore texts the lead nothing until a person decides the card.
-  The run every minute leaves such a text and invite out before its limit, so
+  Each run of the job leaves such a text and invite out before its limit, so
   they never hold up other messages, and stops them once the showing starts.
 - A definite failure cancels the place before anything went, with no text.
 - If Quo refuses the number, or the text is undelivered, the place stands,
   marked for the team (`confirmation_refused`, `confirmation_undelivered`), and
   the invite is not sent. The host's event and the residents' text do not wait
-  for the text. The reminder the evening before then goes by email.
+  for the text. The reminder on the day then goes by email.
 
 The lead adds their details (`lead_details.py`). The reply's link carries the
 thread's token; on that unit's page the web app's loader asks
@@ -1091,32 +1212,37 @@ The Showings section marks such a place "Booked by email with the lead agent"
 with "details not added yet" or "details added" (`details_pending`) and a
 link to the conversation (`lead_conversation_id`).
 
-Until the lead adds their details, the reminder the evening before goes by
-email in their thread (see Reminders the evening before). The Messages list
+Until the lead adds their details, the reminder on the day goes by
+email in their thread (see Reminders on the day). The Messages list
 shows it as "Lead's reminder by email, in their Zillow thread", to the relay
 address, with a link to the conversation.
 
-### Reminders the evening before
+### Reminders on the day
 
-`reminders.py`. "The evening before" is 6 PM in the showing rules' time zone
-on the day before the showing (`reminders.due_at`). `reminders.queue_due(now=)`
-is a step of the job every minute: it queues every reminder due by `now` that
-is not queued yet, so it is safe to run every minute and catches up after a
-missed evening while the showing is still ahead.
+`reminders.py`. "On the day" is 8 AM in the showing rules' time zone on the
+showing's day (`reminders.due_at`). `reminders.queue_due(now=)` is a step of
+the job, which runs at 8 AM on the day (`due_times`): it queues every reminder
+due by `now` that is not queued yet, so it is safe to run at any time and
+catches up after a missed morning while the showing is still ahead.
 
 | Reminder | Kind | Goes to | Says |
 | --- | --- | --- | --- |
 | The prospect's | `prospect_reminder`, one per booking | someone still booked, with a mobile, who accepted texts and whose number is not known to be wrong (and not for a place whose lead agent's reply is not settled) | when, where, and the cancel link |
-| The residents' | `resident_reminder`, one per unit and day (recipient key `residents:<day>`) | the unit's residents, found afresh that evening by the announcement's own lookup, one group text for roommates | the times of the next day's scheduled showings there, in order |
+| The residents' | `resident_reminder`, one per unit and day (recipient key `residents:<day>`) | the unit's residents, found afresh that morning by the announcement's own lookup, one group text for roommates | the times of the day's scheduled showings there they were told of, in order, with any of their texts due at 8 AM in the same text (Residents' texts, above) |
 | A lead's, by email | `lead_email_reminder`, one per booking, channel `email` | a place the Zillow lead agent booked in an email thread whose confirming reply was sent (`lead_reply_sent_at`), for a lead with no mobile we text; only while `lead_agent_uses_open_times` is on | when, where, the cancel link, and the lead's own link to add their details, as a plain-text reply in their Zillow thread |
 
-- A booking made at or after 6 PM the day before gets no reminder: the
+- A booking made at or after 8 AM on the day gets no reminder: the
   confirmation it just received is enough. A showing first booked then is
   left out of the residents' list too; its own announcement covers it.
-- The residents' reminder belongs to the day's first showing and lists every
-  showing in `payload.showing_ids`. A cancelled showing never stops it; at
-  delivery it is rewritten without the showings cancelled or started since,
-  and with none left it is not sent.
+- Never two reminders within 90 minutes: the prospect's reminder is not
+  queued, and is cancelled at delivery ("the text 1 hour before goes soon
+  after it"), when they are owed the text 1 hour before
+  (`delivery_checks.hour_text_wins`) and it comes less than 90 minutes after
+  (`REMINDER_GAP`), as for a showing before about 10:30 AM. The 1-hour text wins.
+- The residents' reminder belongs to the day's first showing and names every
+  showing in `payload.showing_ids`. A cancelled showing never stops it; it is
+  written when it goes, from the day's showings still ahead that they were
+  told of, and with none left it is not sent.
 - A vacant unit gets none. A lookup problem marks the day's showings at the
   unit (`resident_attention`), as for an announcement. A unit looked up with no
   one to text is not looked up again for an hour in that process.
@@ -1127,8 +1253,10 @@ missed evening while the showing is still ahead.
 - The step reads the residents before its transaction, as that may reach Quo,
   then queues everything holding the shared booking lock, in the module's lock
   order.
-- Wording: `wording.prospect_reminder_text` and `wording.resident_reminder_text`,
-  version `REMINDER_VERSION`.
+- Wording: `wording.prospect_reminder_text` ("Sernia Capital: a reminder of
+  your in-person showing today at 4:00 PM at <place>.", the cancel link and the
+  STOP line) and `wording.resident_text`, versions `REMINDER_VERSION` and
+  `RESIDENT_VERSION`.
 
 The lead's reminder by email (`lead_email.py`, queued by the same step):
 
@@ -1139,7 +1267,7 @@ The lead's reminder by email (`lead_email.py`, queued by the same step):
   text is queued by the next run.
 - Not for a place whose reply is uncertain (`reply_uncertain`, no
   `lead_reply_sent_at`) or was never sent, nor one whose reply was sent at or
-  after 6 PM the day before (the reply just confirmed it).
+  after 8 AM on the day (the reply just confirmed it).
 - Where it goes: the `reply_route` stored on the lead conversation that booked
   the place (`lead_conversation_id`), never the attendee's own fields, a
   request or anything a lead wrote. `lead_email.route_of` reads it when the
@@ -1160,38 +1288,65 @@ The lead's reminder by email (`lead_email.py`, queued by the same step):
 - Wording: `wording.lead_email_reminder_text`, version `LEAD_EMAIL_VERSION`;
   the subject is the thread's (`Re: …`).
 
-### The host's texts inside 2 hours
+### The host's texts
 
-`host_texts.py`. The host's calendar event follows every change, but inside 2
-hours of the start a change also texts the host, from the team number, at
-their own mobile:
+`host_texts.py`. The host's calendar event follows every change, and every
+change also texts the host, from the AI line, at their own mobile:
 
-| When, less than 2 hours before the start | Kind | Paths |
+| When | Kind | Paths |
 | --- | --- | --- |
-| Someone books, joining or as a new showing | `host_late_join` | the page, the team's booking for a caller (`bookings.place_booking`) |
-| Someone cancels, or the team removes them | `host_late_cancel` | the cancel link, the team's Remove |
+| Someone books, joining or as a new showing | `host_late_join` | the page, the team's booking for a caller, the lead agent (`bookings.place_booking`) |
+| Someone cancels, or the team removes them | `host_late_cancel` | the cancel link, the team's Remove, a lead's cancellation or move by email |
 | The showing is cancelled | `host_showing_cancelled` | the team's Cancel showing, an off-market date |
 | The team gives the showing to another host | `host_moved_to` to the new host, `host_moved_from` to the old | the team's Change host |
 
-- Delivered at once after the change commits, except an off-market save, whose
-  texts go with the job a minute later. A booking's host text goes after its
-  confirmation; a withdrawn booking's is stopped at delivery.
-- An agent with no mobile gets none. A text names the person and the showing,
-  never a number: no more than the host's event shows.
+(The kinds keep their names from when only changes inside 2 hours texted.)
+
+- At once from 8 AM to 9 PM in the showing rules' time zone; a change after
+  9 PM waits for 8 AM. A booking's host text goes after its confirmation; a
+  withdrawn booking's is stopped at delivery. An off-market save's texts go
+  with the job a minute later.
+- One text for everything due at once (`digests.py`): "Sernia Capital: " and
+  what changed, one change per line in the order it happened, then a blank
+  line, "Your upcoming showings:" and one line per upcoming showing of theirs
+  ("- Wed, Apr 14 at 4:00 PM at 320 Example St (unit 320-03), 2 people"), or
+  "You have no upcoming showings." Changes waiting for 8 AM open the morning
+  text instead (below). The others are saved cancelled, "Not sent by itself:
+  it went in the same text as notice N".
+- The changes, each its own sentence (`TextPayload.line`): "Alex Parker booked
+  your showing of <place> on <when>.", "Alex Parker cancelled your showing of
+  <place> on <when>." (or "The team removed Alex Parker from …"), adding "No
+  one is booked now, so the showing is cancelled." when no one is left, "Your
+  showing of <place> on <when> is cancelled. <why>", "The showing of <place>
+  on <when> is now yours to host.", and "The showing of <place> on <when> has
+  moved to another host. You are no longer hosting it."
+- A text that someone left, that the showing is cancelled or that it moved
+  away is queued only when something already told that host of the showing
+  (their event or a text, sent or captured: `told.host_heard_of`), so a
+  booking stopped before anything went tells the host nothing.
+- An agent with no mobile gets none. A text names the people who changed
+  something and the showing, never a number: no more than the host's event shows.
 - At delivery: only before the start; "someone booked" only while that person
   is still booked; the cancel texts to the showing's host then; after a change
   of host, each text to the host it names, the new host's only while they
   still host it and the old host's only while they do not, so after quick
   moves (A to B to A, or A to B to C) every text that goes is true when it goes.
-- Wording: `wording.host_joined_text`, `host_left_text`,
-  `host_showing_cancelled_text`, `host_moved_to_text`, `host_moved_from_text`,
-  version `HOST_TEXT_VERSION`.
+- Wording: `wording.host_joined_line`, `host_left_line`,
+  `host_showing_cancelled_line`, `host_moved_to_line`, `host_moved_from_line`
+  and `host_text`, version `HOST_TEXT_VERSION`.
+- A host's reply, to these or to the morning text, reaches Sernia AI's SMS
+  conversation (`sernia_ai/triggers/ai_sms_event_trigger.py`). When Quo lists
+  the host's mobile as a Sernia Capital LLC contact, Sernia AI answers with the
+  showing text in its thread and its showing tools at hand; its approvals take
+  only a Y or Yes sent straight after their own prompt, so a reply to a showing
+  text approves nothing. When Quo does not list them as internal, Sernia AI does
+  not answer, and in production the team is pushed to read it in Quo.
 
 ### The host's morning text
 
 `daily_texts.py`. From 8 AM in the showing rules' time zone, each agent
 hosting at least one scheduled showing that day that has not started gets one
-text (`host_morning`) at their own mobile from the team number: the day's
+text (`host_morning`) at their own mobile from the AI line: the day's
 showings in order, each with its time, place and how many people are booked.
 
 - One per agent per day: recipient key `agent:<id>:morning:<day>`, with every
@@ -1205,12 +1360,16 @@ showings in order, each with its time, place and how many people are booked.
   the Messages list still shows it. It never mixes the two. Sent by hand, it lists
   every showing of the day. The same rule runs
   when it is queued and again at delivery, where it may move to another of the
-  day's showings; the outbox then judges it by that showing's unit. It is the
-  only notice that lists more than one unit: the residents' reminder lists one
-  unit's showings, and every other notice names one showing.
+  day's showings; the outbox then judges it by that showing's unit. A host's
+  change text lists their upcoming showings too, and goes with others only
+  when the guard judges them alike (`digests.py`).
+- Changes due at 8 AM (made after 9 PM, or before 8 AM) open it, in one text:
+  "Sernia Capital: " and the changes, a blank line, then "Your showings today,
+  Wed, Apr 14:" and the list. With no change it reads "Sernia Capital: your
+  showings today, Wed, Apr 14:" and the list, as before.
   The step looks for it by kind and key, so it is queued once whichever
   showing comes first.
-- Safe every minute and after a missed run: queued from 8 AM up to noon. A
+- Safe to run at any time and after a missed run: queued from 8 AM up to noon. A
   morning missed past noon is not sent, and one queued before noon but
   delivered from noon is cancelled ("the morning had passed").
 - Written again when it is delivered (`delivery_checks`): the agent's
@@ -1226,6 +1385,27 @@ showings in order, each with its time, place and how many people are booked.
   per line), and if still too long lists as many showings as fit and ends
   with "…and 3 more showings today."
 - Wording: `wording.host_morning_text`, version `HOST_MORNING_VERSION`.
+- A host's reply to any of these texts reaches Sernia AI (The host's texts, above).
+
+### The text 1 hour before
+
+`daily_texts.py`. From 1 hour before a showing's start, each person still
+booked whom we may text (a mobile, consent, a number not known to be wrong, a
+settled reply) gets one text (`prospect_hour_reminder`, recipient key
+`attendee:<id>`), from the team line:
+
+"Hi Pat. Reminder: You have an in-person showing at 324 S Main St Apt 11 in 1
+hour at 1:30 PM"
+
+- Not for someone who booked less than 75 minutes before the start
+  (`HOUR_BOOKED_BY`): their confirmation just told them.
+- Any hour of the day; never once less than 45 minutes are left (`HOUR_LAST`),
+  after the start, or after a cancellation, which stops it with the booking's
+  other notices. Checked again when delivered, to the mobile on the booking then.
+- One per person, never repeated. Behind the guard and capture mode.
+- Wording: `wording.hour_reminder_text` (the first name as given, the address
+  up to the first comma, the time in the "1:30 PM" style), version
+  `HOUR_REMINDER_VERSION`.
 
 ### The apply text
 
@@ -1246,35 +1426,50 @@ number is not known to be wrong and who is not marked a no-show, gets one text
   past.
 - Wording: `wording.apply_text`, version `APPLY_VERSION`.
 
-### Removing prospects' details after 12 months
+### Quo Lead contacts
 
-`retention.py`. The design keeps a prospect's details for 12 months after the
-showing unless they apply. Applications live in another system, which keeps an
-applicant's details itself, so here everyone's are removed.
+`lead_contacts.py`. Everyone whose mobile we have gets a Quo Lead contact, as
+the team's `quo-contact` skill writes them (sernia-knowledge,
+`.claude/skills/quo-contact/SKILL.md`): first name `Lead 324-11 Quinn`, last
+name the rest of the name or `.`, role `Lead`, company `324`, the mobile in
+E.164 labelled `mobile`, an email labelled `Email`, the Property and Unit #
+fields, and tags `324` and, for a Zillow lead, `Zillow Lead`. Never the
+external id.
 
-For each showing that started 12 months ago or more and still holds details:
-
-| Row | Changed | Kept |
-| --- | --- | --- |
-| `showing_attendees` | `name` becomes "Removed"; `mobile`, `email`, `user_agent`, `signature_agent`, `client_ip_hash`, `lead_token` and `texts_consent_page` emptied; `requirement_confirmations` emptied; `cancel_token` replaced by a new random value (`removed-<uuid>`) that was never sent, so the old link answers 404 `unknown_booking` | the row and its id, status, attendance, source, `texts_accepted`, consent time and version, cancel reason, `attention_reason`, Zillow thread and conversation ids, calendar event id and times |
-| `showing_notices` of the showing, to anyone (prospects, residents, the host, a lead's reminder by email) | `recipient` becomes `removed` (for the email reminder, the Zillow relay address); `payload` becomes `{"body" or "summary": "Removed 12 months after the showing.", "removed": true}` (for the email reminder, its subject, conversation id and message id go too); `last_error`, when set, becomes that same marker, since a provider's message can quote a number or an address | the row and its kind, channel, status, mode, guard reason, attempts, provider id and status (codes and opaque ids), who sent it by hand (a Sernia email, the team's own) and times |
-| `showings` | nothing | everything |
-
-- 12 months is `interval '12 months'` before the database's own clock
-  (`now()`). A test may pass an earlier `now`, never a later one: the cut-off
-  is 12 months before whichever is earlier.
-- In batches of 100 showings, one transaction each, up to 50 batches a run;
-  the next run carries on. A showing is taken while any attendee or notice of
-  it still holds one of the fields above, so a row cleared before a field was
-  covered is taken again; a cleared showing is not, so running it twice
-  changes nothing.
-- The free-form fields on these rows: a notice's `last_error` (the one that
-  can quote a provider's message), the attendee fields above, and payloads.
-  Everything else is a code (`cancel_reason`, `attention_reason`,
-  `resident_attention`, `guard_reason`, `alert_reason`, `provider_status`), an
-  opaque id, or the unit's own address.
-- No route calls it. The APScheduler job `showing-details-removal` runs it
-  daily at 3:30 AM Eastern, registered only when background automation is on.
+- Who: every attendee with a mobile (booked on the page, by the team, or a
+  lead adding their details; a corrected mobile too), queued by
+  `queue_attendee` in the booking's own transaction (`bookings.py`,
+  `lead_details.py`), under a savepoint so a failure there never undoes the
+  booking; and a Zillow lead whose thread gave a phone number, queued from
+  the lead agent's outcome (`zillow_leads/handle.py`), with the thread's name
+  and unit and no email (a lead's address in a thread is Zillow's relay). The
+  contact is for the person whose number it is, whoever booked.
+- The number is looked up in Quo first. A number held by any contact that is
+  not a Lead (a Tenant, Prior Tenant, Vendor, Partner, staff, or no role) is
+  left alone. An existing Lead only gets what it lacks: an email when it has
+  none, a last name where it has none or `.`, and the tags; it is never
+  renamed and its unit never changes. Otherwise a new Lead contact is made.
+  Quo's update replaces a contact's lists whole, so every email, number and
+  custom field is sent back.
+- A booking's job waits 10 minutes, and is skipped when the confirmation text
+  found the number wrong, Quo refused the number and the booking was
+  withdrawn, or the mobile has changed since (the new number has its own job).
+- The job `quo-lead-contacts` is the queue's wake-up
+  ([wake-up jobs](../schedulers/README.md#wake-up-jobs)): it runs when a job is
+  due, set once the booking commits and at the end of each run, and is idle
+  otherwise.
+- Jobs are rows in `lead_contact_jobs`. Quo out of reach, rate limited or
+  failing is tried again 2, 4, 8 and 16 minutes later, then fails; any other
+  refusal fails at once. A failure is logged and never touches a booking.
+  Once a job is done or has failed, its phone, name and email are emptied:
+  it keeps the booking or thread, a digest of the number in its key, the
+  unit, what was done (`created`, `updated`, `unchanged`, `left_alone` or
+  `skipped`) and the Quo contact's id.
+- Outside production the contacts go to an in-memory stand-in, so nothing
+  writes to the real Quo; only `lead_contacts.py` imports the live writer
+  (`quo_lead_contacts.py`), which sends no text.
+- No contact note: Quo's v1 API, which the rest of the code uses, has no
+  note endpoint.
 
 ### Alerts to the team
 
@@ -1327,7 +1522,8 @@ Mounted at `/api/showing-bookings`, every route behind the Sernia sign-in:
   The lead agent's and the public booking switches are kept as stored.
 - `PUT /settings/lead-agent`: `{lead_agent_uses_open_times}`, changing nothing else.
 - `GET /notices`: notices newest first, with their wording, status and mode,
-  what each is in words (`kind_label`), whether it failed or is stuck
+  what each is in words (`kind_label`), the line a text goes from (`from_line`:
+  `ai` or `team`), whether it failed or is stuck
   (`attention`), when the team was alerted (`alerted_at`) and who sent it by hand
   and when (`send_approved_by`, `send_approved_at`); a group text's
   other numbers are in `payload.also_to`.
@@ -1335,7 +1531,7 @@ Mounted at `/api/showing-bookings`, every route behind the Sernia sign-in:
   them: see Captured messages, and sending them by hand.
 - `POST /notices/send-pending`: run `holds.send_pending` once (release or
   stop held notices, queue the reminders due, `drain`, alert the team) and
-  answer its counts. 403 in production, where the job does this every minute.
+  answer its counts. 403 in production, where the job does this on its own.
 - `PUT /settings/public-booking`: `{public_booking_enabled: true | false}`,
   changing nothing else.
 - `GET /calendar/connections`: each connection with its last read and whether
@@ -1403,6 +1599,88 @@ A booking for a caller:
   when there is none. The answer's `notices` lists the residents' text with
   the others. Changing the host and marking attendance tell the residents
   nothing.
+
+The general agent (Sernia AI) is one more caller of the same code, through
+its deferred `showing-bookings` capability (`sernia_ai/tools/showing_tools.py`,
+documented in [its tool policies](../sernia_ai/tools/README.md#showings-showing_toolspy)):
+
+- `showings_read` reads what the Showings section shows, with each unit's
+  booking link or why it has none, and a Zillow thread's own link and
+  showings (`lead_tours.lead_booking_for`).
+- `showing_book` calls `book_for_caller` with `taken_by` set to the signed-in
+  person's email and "(via Sernia AI)", and the approved paragraph as
+  `expected_effect`. It may pass `zillow_thread_id`, which
+  `book_for_caller` takes as a keyword (the tab's form has no such field) and
+  puts on the `Person`: the row is tied to the lead's thread as a page booking
+  through the lead's link is, with source `team` and no lead conversation.
+- `showing_cancel` calls `cancelling.cancel_showing` or
+  `cancelling.remove_attendee`.
+
+The read's document is built in `team_view.py` (`read(now=, unit=,
+zillow_thread_id=)`), so the Sernia MCP service's read below is the same
+document. It raises `Refused`: 503 `unavailable` when the rental listing data
+fails its checks, 404 `unknown_unit`.
+
+Each booking and cancellation waits for a person's approval, on a card that
+states what it does and who is told. The agent has no move, host change or
+attendance tool.
+
+That statement comes from `effects.py`, so every place that asks a person to
+approve a team action from a chat says the same thing. `preview_booking(body,
+now=, zillow_thread_id=)` returns a `BookingPreview` (the paragraph, unit,
+start, name, time zone). `preview_cancellation(showing_id, attendee_id, now=)`
+returns the paragraph. Neither changes anything. Each runs the checks the real
+action makes before it saves, and raises `Refused` with a plain message:
+`invalid`, `unknown_unit`, `unknown_thread`, `not_open` (a time the unit cannot
+be booked for now, with the reason), `unknown_showing`, `unknown_attendee`,
+`already_cancelled` or `started`. The paragraph names who is booked or
+cancelled, the unit, the time in local words and the host. It says who is
+told: the host's calendar event and a text, the residents'
+text, the prospect's confirmation text and invite, or cancellation texts. It
+ends with what the send mode does with those messages (`sending_sentence`).
+The booking preview reads calendars afresh (`open_times.recheck`), so the
+host it names is the host the booking would get. Because a preview is read
+before the action's locks, the actions take the approved paragraph as
+`expected_effect`: `book_for_caller` works the preview out again as
+`place_booking`'s `checks`, under the booking's locks, and `cancel_showing` and
+`remove_attendee` right after the shared booking lock. Unless it reads the same,
+they raise `effects.EffectChanged` (a `Refused`, 409 `effect_changed`) before
+anything is written or sent. Its `effect` holds the paragraph as it now reads,
+for the person to approve again, or is None when the action can no longer be
+done (the message says why). A join or calendar change between the approval
+and the action therefore changes nothing until a person approves again.
+
+### The Sernia MCP service
+
+`mcp_routes.py`, mounted at `/api/showing-bookings/mcp`, is what the Sernia
+MCP service (`apps/sernia_mcp`) calls for its `showings_read`, `showing_book`
+and `showing_cancel` tools, which match the general agent's. The MCP service
+has no database; it calls here with the signed-in person's Clerk OAuth token.
+
+Only that token is accepted (`mcp_user`): an OAuth access token issued to the
+client named by `SERNIA_MCP_CLERK_OAUTH_CLIENT_ID`, for a verified
+@serniacapital.com user, as on the rental listing routes. A browser session is
+refused here, and the MCP's token is refused on every Team API route above,
+so these five routes are all the MCP can reach in this module:
+
+| Route | Body | Does |
+| --- | --- | --- |
+| `GET /showings` | `?unit=&zillow_thread_id=` | `team_view.read`: the general agent's read document. |
+| `POST /showings/bookings/preview` | `{unit, start, name, mobile?, email?, texts_accepted?, zillow_thread_id?}` | `{effect}`: `preview_booking`'s paragraph. Books nothing. |
+| `POST /showings/bookings` | the same, plus `effect` | 201 `{result, booking}`. `book_for_caller` with `taken_by` "<email> (via Sernia MCP)". |
+| `POST /showings/cancellations/preview` | `{showing_id, attendee_id?}` | `{effect}`: `preview_cancellation`'s paragraph. Cancels nothing. |
+| `POST /showings/cancellations` | the same, plus `effect` | `{result, cancellation}`. `cancel_showing`, or `remove_attendee` with an attendee. |
+
+The MCP shows the preview's paragraph on its Approve card and sends it back
+on Approve. The booking and cancellation routes work the paragraph out again
+first; if it differs, nothing is done and the answer is 409 `effect_changed`
+with the paragraph as it now reads in `detail.effect`. They then pass it as
+`expected_effect`, so the action checks it once more under its own locks and
+refuses the same way (`EffectChanged`; `detail.effect` is null when the action
+can no longer be done, and the message says why). Refusals answer
+`{"detail": {"code", "message", "fields"}}` with the codes above. These
+routes do not check that a person clicked Approve; the card is the MCP's.
+There is no route for another host or attendance.
 
 Changing the host refuses: 404 `unknown_showing` or `unknown_agent`; 409
 `not_scheduled`, `started`, `same_host`, `event_being_sent`, and the agent's
@@ -1502,7 +1780,7 @@ moves, cancellations and the decisions that make them; and the lead adding
 their details (the confirmation and the invite, a refused number, twice,
 another thread's or unit's token, the limits, the switches, nothing about
 anyone else), and the Showings section. `test_zillow_lead_email_reminder.py`
-covers the reminder by email: queued at 6 PM for a place whose reply was sent
+covers the reminder by email: queued at 8 AM on the day for a place whose reply was sent
 and not for one booked after, never sent or uncertain; the text instead for a
 lead who added details, before or after it was queued, and never both; none
 after a cancellation or with the switch off; the 8 AM to 9 PM window; the
@@ -1526,14 +1804,18 @@ hosting none, an agent without a mobile, a showing cancelled before and after
 it is queued, never twice) and the apply text (at two hours, held to the
 daytime, a no-show marked before and after it is queued, a cancelled person or
 showing, no consent, no mobile, a wrong number, a showing long past, never
-twice), and the Messages list's labels. `test_showing_retention.py` covers
-removing details (not at 12 months less a day, every field at 12 months,
-counts and history kept, a showing 11 months old untouched, twice, the cancel
-link answering not found, a later clock unable to remove a younger showing,
-the daily job on the database's clock). `test_showing_late_joins.py` covers
+twice), and the Messages list's labels. `test_showing_late_joins.py` covers
 joins until 2 hours before (offered 3 hours ahead and not 1, booking,
 the team, a new time still refused, the re-check, a full showing, the lead
 agent's times unchanged).
+`test_showing_notice_schedule.py` covers when each party is told and what
+texts due together say: a booking at 7 PM, 10 PM and 7 AM for the prospect,
+the host and the residents; the 8 AM merges into the host's morning text and
+the residents' text; a booking after 8 AM on the day; an early showing where
+the 1-hour text wins; changes at night in order; a second showing listed with
+the first; cancellations with and without others left; an announcement still
+held left out; told staying true for a showing a merged text covered; and
+capture mode keeping one merged text.
 `test_showing_guard.py` runs the guard over every mode, environment, tick, set of
 addresses and approval, and the rows saved before test mode.
 `test_showing_captured.py` covers captured messages: each state and the list, a
@@ -1544,7 +1826,7 @@ several notices, mode switches, alerts, the logs and removing details.
 `test_showing_told.py` covers what follows a message that was only captured, in
 live and capture mode. `test_showing_unit_gate.py` covers which units may be
 booked on every public and lead path, and what stays untouched.
-`test_showing_job_steps.py` makes each step of the every-minute job raise in
+`test_showing_job_steps.py` makes each step of the job raise in
 turn and checks the release and the drain still deliver and the failure is
 logged with the step's name.
 

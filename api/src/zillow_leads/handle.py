@@ -26,6 +26,13 @@ is made here, in code, from facts the lead cannot influence:
   sent if the time is refused; see ``apply_approval``. The automatic send
   sends a reply that would change a booking only when the setting for its
   kind is on, and books it the same way (``auto_reply``).
+- **An email reaches a lead only from production.** A preview's database is
+  a copy of production's, so its threads are real people's. Anywhere else an
+  approved reply is captured, not sent (``captures_lead_email``, the booking
+  guard's own rule): it is saved on the conversation as a sent one would be,
+  marked ``captured``, and settles its booking as capture mode settles a
+  captured notice, as if it had gone out. ``send_thread_email``, the one Gmail
+  call, refuses outside production too.
 
 A conversation saved by this module is marked with ``HANDLER``. Approvals for
 it are applied here (``apply_approval``) and never resume a model: the reply
@@ -70,10 +77,12 @@ from api.src.google.common.config import (
 from api.src.google.common.service_account_auth import get_delegated_credentials
 from api.src.google.gmail.service import send_email as _send_email
 from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
-from api.src.showing_bookings import lead_bookings
+from api.src.showing_bookings import guard, lead_bookings, lead_contacts
 from api.src.showing_bookings.lead_tours import lead_booking_for, tour_source_for_lead_agent
+from api.src.showing_bookings.settings import current_environment, read_test_recipients
+from api.src.utils import team_links
 from api.src.utils.background_tasks import create_logged_task
-from api.src.zillow_leads import listing_data
+from api.src.zillow_leads import listing_data, reply_links
 from api.src.zillow_leads.agent import (
     LEAD_AGENT_MODEL,
     Escalate,
@@ -83,7 +92,7 @@ from api.src.zillow_leads.agent import (
     TourState,
     respond,
 )
-from api.src.zillow_leads.case import build_case, case_record, render_case
+from api.src.zillow_leads.case import TourSlot, build_case, case_record, render_case
 from api.src.zillow_leads.identity import HANDLER
 from api.src.zillow_leads.relay import relay_address
 from api.src.zillow_leads.thread import LeadThread, load_lead_thread
@@ -92,9 +101,17 @@ from api.src.zillow_leads.tours import NoTours, TourSource, tours_for_case
 # Where open tour times and booked tours come from while the booking service's
 # switch is off (``showing_bookings/lead_tours.py``): nothing open, nothing booked.
 TOUR_SOURCE: TourSource = NoTours()
-# Names shown on the approval card. Neither is a tool the model can call.
+# Names of the two cards a person sees. Neither is a tool the model can call.
+# The send card is approved or rejected. The other is a task for the team: a
+# person marks it handled, or hands the thread on (``handoff.py``).
 SEND_REPLY = "send_lead_reply"
 ASK_TEAM = "lead_needs_a_person"
+# A phone shows about this much of a push before cutting it off.
+PUSH_BODY_LIMIT = 180
+# Added to an approval's result when its booking links were given this thread's token.
+LINKS_FIXED = (
+    "The booking link was given this lead's own token, so a booking through it shows on their page."
+)
 
 
 @dataclass(frozen=True)
@@ -104,6 +121,19 @@ class ReplyRoute:
     to: str
     subject: str
     reply_to_message_id: str  # the lead's latest message, in the shared mailbox
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """What sending a reply did: the line saved in the conversation, and whether
+    it was captured here instead of sent (outside production)."""
+
+    text: str
+    captured: bool = False
+
+
+class NotProduction(RuntimeError):
+    """An email to a lead was refused before Gmail, because this is not production."""
 
 
 @dataclass(frozen=True)
@@ -232,6 +262,39 @@ async def handle_thread(
     else:
         outcome = await respond(case)
     route = reply_route(thread)
+    if isinstance(outcome, Reply):
+        tour = outcome.tour
+        slot = next(
+            (
+                item
+                for item in case.offerable_slots
+                if item.unit == outcome.lead.unit and item.start == tour.start
+            ),
+            None,
+        )
+        if tour.offered_units:
+            outcome.team_notes.append(
+                "Offer only, no extra reservation yet: " + ", ".join(tour.offered_units)
+            )
+        if (
+            slot
+            and slot.meeting
+            and tour.status in ("confirmed", "rescheduled")
+            and not tour.virtual
+        ):
+            if (
+                "meet outside" not in outcome.reply_body.lower()
+                or slot.meeting not in outcome.reply_body
+            ):
+                outcome.reply_body = (
+                    f"Please meet outside the front entrance of {slot.meeting}.\n\n"
+                    + outcome.reply_body
+                )
+            if slot.automatic or tour.additional_units or slot.also_available:
+                extras = [key for key in slot.automatic if key not in tour.additional_units]
+                outcome.team_notes.append(
+                    f"Meet outside {slot.meeting}. Requested: {', '.join([slot.unit, *tour.additional_units])}. Optional: {', '.join(extras) or 'none'}."
+                )
     messages = conversation_for(render_case(case), outcome, route)
     if isinstance(outcome, Reply) and route is not None:
         # The send card says what sending it does to the showings, before anyone
@@ -298,6 +361,16 @@ async def handle_thread(
         logfire.exception("zillow lead: conversation not saved", conversation_id=conversation_id)
         persisted = False
 
+    if persisted and outcome.lead.phone:
+        # A Quo Lead contact for the number the thread gave (never the relay address).
+        await lead_contacts.queue_zillow_lead(
+            thread_id,
+            name=outcome.lead.name,
+            phone=outcome.lead.phone,
+            unit=outcome.lead.unit,
+            now=now,
+        )
+
     if persisted and isinstance(outcome, NoReply):
         # Nothing is sent, so nothing waits: a lead who wrote that they cannot
         # come has the thread's showing at that unit cancelled now.
@@ -329,6 +402,10 @@ async def handle_thread(
                 conversation_id=conversation_id,
                 tool_name=first["tool_name"],
                 tool_args=first.get("args"),
+                # The lead's page, where the card is decided beside the lead's
+                # emails and showings.
+                url=team_links.lead_thread_path(thread_id),
+                **push_text(first),
             ),
             name="notify_pending_approval",
         )
@@ -340,6 +417,21 @@ async def handle_thread(
         pending=bool(pending),
     )
     return Handled(persisted=persisted, action=outcome.action, pending=bool(pending))
+
+
+def push_text(card: dict[str, Any]) -> dict[str, str]:
+    """The words of the push for a waiting card, where the default would mislead.
+
+    An escalation asks for a person, not for an approval: nothing on it can be
+    approved. Its push says so and carries the question. A drafted reply keeps
+    the default approval push, which names its recipient and subject.
+    """
+    if card["tool_name"] != ASK_TEAM:
+        return {}
+    question = " ".join(str((card.get("args") or {}).get("question") or "").split())
+    if len(question) > PUSH_BODY_LIMIT:
+        question = question[: PUSH_BODY_LIMIT - 1].rstrip() + "…"
+    return {"title": "Lead needs a person", "body": question or "Open it to see why."}
 
 
 def _when(start: datetime, timezone: str) -> str:
@@ -431,16 +523,42 @@ def listed_units(record: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def captures_lead_email(to: str) -> bool:
+    """True when an email to ``to`` is captured here instead of sent.
+
+    The booking guard's rule (``guard.may_reach``) on the booking module's
+    environment (``settings.current_environment``), so a lead reply and a
+    booking notice never disagree about where they are: in production every
+    email goes; anywhere else only one to an address on the booking test list.
+    """
+    return not guard.may_reach(
+        [to], environment=current_environment(), test_recipients=read_test_recipients()
+    )
+
+
+def captured_line(to: str) -> str:
+    """What a captured reply says in its conversation and the approval result."""
+    where = "preview" if current_environment() else "local"
+    return f"Captured, not sent ({where}): no email went to {to}."
+
+
 async def send_reply(
     route: dict[str, str], body: str, *, threading: dict[str, str] | None = None
-) -> str:
-    """Send an approved reply to the stored route, on the lead's thread."""
+) -> Delivery:
+    """Send an approved reply to the stored route, on the lead's thread.
+
+    Outside production (``captures_lead_email``) Gmail is not called at all and
+    the reply is captured; the caller saves it on the conversation.
+    """
+    if captures_lead_email(route["to"]):
+        logfire.info("zillow lead: reply captured, not sent", environment=current_environment())
+        return Delivery(captured_line(route["to"]), captured=True)
     if threading is None:
         threading = await _get_threading_headers(
             route["reply_to_message_id"], SHARED_EXTERNAL_EMAIL
         )
     result = await send_thread_email(route, body, threading=threading)
-    return f"Email sent to {route['to']} (message ID: {result.get('id', 'unknown')})."
+    return Delivery(f"Email sent to {route['to']} (message ID: {result.get('id', 'unknown')}).")
 
 
 async def send_thread_email(
@@ -451,13 +569,20 @@ async def send_thread_email(
 
     The one Gmail call behind ``send_reply`` and the showing reminder by email
     (``showing_bookings/gmail_thread.py``). ``route`` is always a route stored
-    on a lead conversation, never anything typed or written by a lead.
+    on a lead conversation, never anything typed or written by a lead. Raises
+    ``NotProduction``, with nothing sent, for an address ``captures_lead_email``
+    captures: both callers check first, so this is the backstop.
+
+    ``body`` is plain text. The Gmail service adds the same words as a very
+    plain HTML part, which is the part Zillow puts in the email it sends the
+    lead (see the Gmail README).
     """
+    if captures_lead_email(route["to"]):
+        raise NotProduction("A lead's email goes out only from production; nothing was sent.")
     return await _send_email(
         to=route["to"],
         subject=route["subject"],
         message_text=body,
-        message_html=None,
         sender=GOOGLE_DELEGATION_EMAIL,
         credentials=get_delegated_credentials(
             user_email=SHARED_EXTERNAL_EMAIL, scopes=GMAIL_SCOPES
@@ -477,10 +602,13 @@ async def apply_approval(
     """Carry out a person's decisions on a lead conversation. No model runs.
 
     An approved reply is sent to the stored route with the approved words (the
-    draft, or the approver's edit). A rejected one is not sent. Acknowledging
-    an escalation sends nothing. Each decision is recorded in the conversation
-    so it is no longer pending, and so approvals can later be read as labels:
-    sent unchanged, edited, or rejected.
+    draft, or the approver's edit); outside production it is captured instead,
+    and its result says so. A rejected one is not sent. Marking an
+    escalation handled sends nothing. Each decision is recorded in the
+    conversation so it is no longer pending, and so approvals can later be read
+    as labels: sent unchanged, edited, or rejected. A hand-off to the general
+    agent closes what is waiting through here too, as a rejection with its
+    reason (``handoff.close``).
 
     Two approvals of one reply send one email. The conversation's row is locked
     from here until the decisions are saved, so a second approval (two people
@@ -514,19 +642,29 @@ async def apply_approval(
             continue
         args = call["args"] or {}
         edited = False
+        captured = False
         body = None
+        links_fixed = 0
         if call["tool_name"] == SEND_REPLY and decision.approved:
             # Only the words can be changed by an approver; any other key in an
             # override is ignored, and the recipient comes from the stored route.
-            body = (decision.override_args or {}).get("body") or args.get("body", "")
-            edited = body != args.get("body", "")
+            written = (decision.override_args or {}).get("body") or args.get("body", "")
+            edited = written != args.get("body", "")
+            # Every link to a unit's booking page goes out with this thread's own
+            # token, so a booking through it is tied to this lead (``reply_links``).
+            # Whether the words were edited is decided on what the person wrote.
+            body, links_fixed = await reply_links.with_thread_token(
+                written, metadata.get("lead_thread_id")
+            )
             if not route or not body.strip():
                 outcome = "Not sent: this conversation has no stored route or no text."
-            elif body.strip() != (args.get("body") or "").strip():
+            elif written.strip() != (args.get("body") or "").strip():
                 # Edited words: the booking the draft would make may no longer be
                 # what the reply says, so no booking change is applied at all.
                 plan = await _plan_booking(conversation_id, metadata)
-                outcome = await send_reply(route, body)
+                delivery = await send_reply(route, body)
+                outcome = _with_links_note(delivery.text, links_fixed)
+                captured = delivery.captured
                 skipped = await _not_applied(conversation_id, plan)
                 if skipped is not None:
                     line, booking = skipped
@@ -560,7 +698,7 @@ async def apply_approval(
                     booking = prepared.record()
                     continue
                 try:
-                    outcome = await send_reply(route, body)
+                    delivery = await send_reply(route, body)
                 except Exception as error:
                     if prepared is not None:
                         # Gmail refused it: the booking goes. Unknown: it stays, marked.
@@ -568,7 +706,12 @@ async def apply_approval(
                             prepared, send_result(error), now=datetime.now(UTC)
                         )
                     raise
+                outcome = _with_links_note(delivery.text, links_fixed)
+                captured = delivery.captured
                 if prepared is not None:
+                    # A captured reply settles as sent, as capture mode treats a
+                    # captured notice: the booking stands, and its held notices
+                    # are captured in turn by the booking guard.
                     prepared = await lead_bookings.after_send(
                         prepared, "sent", now=datetime.now(UTC)
                     )
@@ -580,7 +723,13 @@ async def apply_approval(
             if await lead_bookings.cancel_unsent(conversation_id, now=datetime.now(UTC)):
                 booking = {"action": "cancelled_unsent", "at": datetime.now(UTC).isoformat()}
         else:
-            outcome = "Acknowledged." if decision.approved else "Dismissed."
+            # Nothing is sent either way. The card is the team's task: done when
+            # someone says so, or closed with the reason it was closed for.
+            outcome = (
+                f"Marked handled by {approver}."
+                if decision.approved
+                else decision.denial_reason or "Dismissed."
+            )
         returns.append(
             ToolReturnPart(
                 tool_name=call["tool_name"], content=outcome, tool_call_id=decision.tool_call_id
@@ -595,8 +744,11 @@ async def apply_approval(
                 "sent_body": body
                 if call["tool_name"] == SEND_REPLY and decision.approved
                 else None,
+                **({"booking_links_fixed": links_fixed} if links_fixed else {}),
                 "by": approver,
                 "at": datetime.now(UTC).isoformat(),
+                # Approved outside production: kept here, never sent (``send_reply``).
+                **({"captured": True} if captured else {}),
             }
         )
 
@@ -647,6 +799,10 @@ async def apply_approval(
     }
 
 
+def _with_links_note(outcome: str, links_fixed: int) -> str:
+    return f"{outcome} {LINKS_FIXED}" if links_fixed else outcome
+
+
 def _timezone(metadata: dict[str, Any]) -> str:
     return (metadata.get("case") or {}).get("timezone") or "America/New_York"
 
@@ -658,7 +814,18 @@ async def _prepare_booking(
     reply = _stored_reply(metadata)
     if reply is None:
         return None
+    options = (metadata.get("case") or {}).get("offerable_slots", [])
+    slot = next(
+        (
+            slot
+            for item in options
+            if item.get("unit") == reply.lead.unit
+            and (slot := TourSlot.model_validate(item)).start == reply.tour.start
+        ),
+        None,
+    )
     return await lead_bookings.prepare_reply(
+        slot=slot,
         conversation_id=conversation_id,
         thread_id=metadata.get("lead_thread_id") or "",
         lead=reply.lead,

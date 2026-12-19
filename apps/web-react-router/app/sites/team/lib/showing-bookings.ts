@@ -55,6 +55,12 @@ export type NoticeStatus =
   | "skipped"
   | "cancelled";
 export type Channel = "sms" | "calendar_event" | "calendar_invite" | "email";
+export type TextLine = "team" | "ai";
+
+export const LINE_LABELS: Record<TextLine, string> = {
+  team: "the team line",
+  ai: "the AI line",
+};
 
 // Why a notice needs the team (alerts.py): it failed and will not be tried
 // again, or it has not gone out ten minutes after it was due.
@@ -66,6 +72,9 @@ export interface Notice {
   // What the notice is, in words, such as "Prospect's reminder".
   kind_label: string;
   channel: Channel;
+  // The team's Quo line a text goes from: "ai" for a showing agent, "team" for
+  // everyone else. Null for anything that is not a text.
+  from_line?: TextLine | null;
   showing_id: number;
   attendee_id: number | null;
   unit: string;
@@ -406,7 +415,7 @@ export function summarizeSend(results: SendResult[]): string {
   return parts.length ? `${parts.join(", ")}.` : "Nothing was sent.";
 }
 
-/** One line for the result of one run of the every-minute job. */
+/** One line for the result of one run of the sending job. */
 export function describeDrain(report: DrainReport): string {
   const parts: string[] = [];
   const add = (count: number, words: string) => {
@@ -676,6 +685,9 @@ export function describeWindows(windows: Window[], empty: string): string {
 // (open_times.py's OpenTimes and routes.py's ShowingsView).
 
 export interface Offer {
+  meeting?: string;
+  automatic?: string[];
+  also_available?: string[];
   start: string;
   kind: "join" | "new";
   preferred: boolean;
@@ -712,6 +724,7 @@ export interface OpenTimes {
 }
 
 export interface BookedPerson {
+  requested_units?: string[];
   id: number;
   name: string;
   /** "412-555-0117", or "no mobile". */
@@ -731,6 +744,9 @@ export interface BookedPerson {
 }
 
 export interface BookedShowing {
+  meeting?: string;
+  units?: Record<string,string>;
+  resident_issues?: Record<string,string>;
   id: number;
   unit: string;
   starts_at: string;
@@ -766,8 +782,18 @@ export function leadAgentLine(person: Pick<BookedPerson, "source" | "details_pen
   return `Booked by email with the lead agent · ${person.details_pending ? "details not added yet" : "details added"}`;
 }
 
+/**
+ * The showing a link opened the tab on, from the address's hash: `#showing-12` is 12.
+ * The host's calendar event links each showing this way. Null for any other hash.
+ */
+export function linkedShowingId(hash: string): number | null {
+  const match = /^#showing-([1-9]\d{0,9})$/.exec(hash);
+  return match ? Number(match[1]) : null;
+}
+
 /** Why a booking needs the team, in words; any reason not listed is shown humanized. */
 export function describeAttention(reason: string): string {
+  if(reason==="unit_removed")return "An apartment was taken off market. Confirm the remaining visit with this guest.";
   return ATTENTION_LABELS[reason] ?? `${humanize(reason)}: call them`;
 }
 

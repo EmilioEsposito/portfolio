@@ -1,15 +1,20 @@
 import {
   Bot,
+  Building2,
   CalendarClock,
+  CalendarDays,
   Home,
+  House,
   Inbox,
   LayoutList,
   ListChecks,
   MessagesSquare,
   Settings,
   Smartphone,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
+import { isLeadsPath, LEADS_PATH } from "~/sites/team/lib/lead-inbox";
 
 // The team's pages as the navigation and the team home list them. The paths
 // are the backend's too (api/src/utils/team_links.py), so they do not change
@@ -46,10 +51,10 @@ export const TEAM_SECTIONS: TeamSection[] = [
     icon: Bot,
   },
   {
-    title: "Lead agent",
-    description: "Zillow leads: listing data, the agent's settings and showing bookings.",
+    title: "Listings",
+    description: "Review leads, manage rental units and bookings, and set up the AI lead agent.",
     url: "/team/leads",
-    icon: Inbox,
+    icon: Building2,
   },
   {
     title: "Message tenants",
@@ -86,13 +91,18 @@ export const TEAM_SECTIONS: TeamSection[] = [
   },
 ];
 
-/** The lead agent's pages, shown as tabs under /team/leads. */
-export const LEAD_TABS = [
-  { url: "/team/leads", title: "Overview" },
-  { url: "/team/leads/listings", title: "Rental listing data" },
-  { url: "/team/leads/settings", title: "Agent settings" },
-  { url: "/team/leads/bookings", title: "Booking settings" },
+/** One set of destinations for the sidebar and compact navigation. */
+export const LISTING_PAGES = [
+  { url: "/team/leads", title: "Lead inbox", short: "Inbox", icon: Inbox },
+  { url: "/team/leads/listings", title: "Rental units", short: "Units", icon: House },
+  { url: "/team/leads/settings", title: "AI lead agent", short: "AI agent", icon: Bot },
+  { url: "/team/leads/bookings", title: "Bookings", short: "Bookings", icon: CalendarDays },
+  { url: "/team/leads/overview", title: "Leasing handbook", short: "Handbook", icon: Workflow },
 ] as const;
+
+export function isListingPage(url: string, pathname: string): boolean {
+  return url === LEADS_PATH ? isLeadsPath(pathname) : pathname.replace(/\/+$/, "") === url;
+}
 
 /** The sections a user sees: every one, less the admin's unless they are the admin. */
 export function visibleSections(admin: boolean): TeamSection[] {

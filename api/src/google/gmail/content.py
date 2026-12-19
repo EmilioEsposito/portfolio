@@ -1,9 +1,132 @@
 """Deterministic email cleanup shared by the general and Zillow agents."""
 
+import html as html_lib
 import re
 from email.utils import parseaddr
 
 from api.src.google.common.config import INTERNAL_EMAIL_DOMAIN
+
+_URL = re.compile(r"https?://[^\s<>\"]+")
+# Punctuation that ends a sentence, not a link.
+_AFTER_URL = ".,;:!?'"
+
+
+def _linked(line: str) -> str:
+    """One line of text as HTML, with each web address made a link."""
+    out: list[str] = []
+    at = 0
+    for match in _URL.finditer(line):
+        url = match.group(0).rstrip(_AFTER_URL)
+        # "(see https://example.com/page)" closes the sentence's bracket, not the link's.
+        while url.endswith(")") and url.count(")") > url.count("("):
+            url = url[:-1].rstrip(_AFTER_URL)
+        out.append(html_lib.escape(line[at : match.start()], quote=False))
+        out.append(f'<a href="{html_lib.escape(url)}">{html_lib.escape(url, quote=False)}</a>')
+        at = match.start() + len(url)
+    out.append(html_lib.escape(line[at:], quote=False))
+    return "".join(out)
+
+
+def plain_text_as_html(text: str) -> str:
+    """The same words as very plain HTML, the shape Gmail's own compose sends.
+
+    One ``<br>`` per line break and nothing else: no paragraphs, lists or
+    styles, so a reader that turns the HTML back into text gets the lines it
+    started from. Indentation is kept (nested bullets), and a web address
+    becomes a link so it stays clickable where a client does not link bare text.
+    """
+    lines = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        body = line.lstrip(" \t")
+        indent = line[: len(line) - len(body)].replace("\t", "    ")
+        lines.append("&nbsp;" * len(indent) + _linked(body))
+    return '<div dir="ltr">' + "<br>\n".join(lines) + "</div>"
+
+
+# What only a web page has. Gmail drops or ignores all of it except the body's
+# styles, which it keeps on a box around the message.
+_PAGE_ONLY = ["head", "title", "meta", "link", "style", "script"]
+# Elements a model wraps a whole email in, to give it a frame.
+_WRAPPERS = {"div", "section", "article", "main", "center"}
+# Settings that frame the whole email rather than format part of it: spacing
+# around it, its width, a background, a border, its font and colour.
+_FRAMING = re.compile(
+    r"(?:margin|padding|background|border|font|box-shadow)(?:-[a-z-]+)?"
+    r"|(?:min-|max-)?width|line-height|color|text-align"
+)
+_FRAMING_ATTRIBUTES = ("align", "width", "bgcolor", "background")
+
+
+def _without_framing(tag) -> bool:
+    """Drop the framing settings from ``tag``; True when anything was dropped."""
+    changed = False
+    for name in _FRAMING_ATTRIBUTES:
+        if tag.has_attr(name):
+            del tag[name]
+            changed = True
+    if not tag.has_attr("style"):
+        return changed
+    declarations = [d.strip() for d in tag["style"].split(";") if d.strip()]
+    kept = [d for d in declarations if not _FRAMING.fullmatch(d.split(":", 1)[0].strip().lower())]
+    if len(kept) == len(declarations):
+        return changed
+    if kept:
+        tag["style"] = "; ".join(kept)
+    else:
+        del tag["style"]
+    return True
+
+
+def _sole_wrapper(node):
+    """The one element ``node`` holds, when it is a wrapper and nothing sits beside it."""
+    from bs4 import NavigableString, Tag
+
+    content = [c for c in node.children if not (isinstance(c, NavigableString) and not c.strip())]
+    if len(content) == 1 and isinstance(content[0], Tag) and content[0].name in _WRAPPERS:
+        return content[0]
+    return None
+
+
+def email_body_html(html: str) -> str:
+    """Model-written HTML cut down to what goes inside an email's body.
+
+    A model often writes a whole web page: ``<html>``, a ``<head>`` with a
+    ``<style>`` block, and a ``<body>`` styled with padding and a font. Gmail
+    keeps the body's styles on a box around the message, so every line starts
+    further in than in mail written in Gmail, in the writer's font. Gmail's
+    own compose sends the content alone and leaves font and spacing to the
+    reader's mail app.
+
+    So this keeps what is inside ``<body>``, drops what only a page has
+    (doctype, comments, ``<head>``, ``<style>``), and takes the spacing, width,
+    background, border, font and colour off an element that wraps the whole
+    message. Formatting inside the message, such as a table's borders, stays.
+    HTML that needs none of this is returned exactly as given.
+    """
+    from bs4 import BeautifulSoup, Comment, Doctype
+
+    soup = BeautifulSoup(html, "html.parser")
+    changed = False
+    for node in soup.find_all(string=lambda s: isinstance(s, (Comment, Doctype))):
+        node.extract()
+        changed = True
+    for tag in soup.find_all(_PAGE_ONLY):
+        tag.decompose()
+        changed = True
+    for tag in soup.find_all(["html", "body"]):
+        tag.unwrap()
+        changed = True
+
+    node = soup
+    while (wrapper := _sole_wrapper(node)) is not None:
+        if wrapper.name == "center":
+            wrapper.unwrap()
+            changed = True
+            continue
+        changed = _without_framing(wrapper) or changed
+        node = wrapper
+
+    return str(soup).strip() if changed else html
 
 
 def _html_to_markdown(html: str) -> str:

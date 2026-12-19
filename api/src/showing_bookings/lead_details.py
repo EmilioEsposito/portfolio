@@ -53,6 +53,7 @@ from api.src.showing_bookings import (
     holds,
     host_event,
     lead_bookings,
+    lead_contacts,
     outbox,
     wording,
 )
@@ -86,6 +87,8 @@ class LeadPlaceView(BaseModel):
     ends_at: datetime
     timezone: str
     # False while the page asks for their details; true when it says they are booked.
+    meeting: str = ""
+    requested_units: list[str] = []
     details_added: bool
     # Their confirmation text went out, or may have: the page says where the text with
     # the cancel link is only once it did.
@@ -111,7 +114,12 @@ def _places(thread_id: str, unit: str, now: datetime):
             ShowingAttendee.status == "booked",
             Showing.status == "scheduled",
             Showing.starts_at > now,
-            func.lower(Showing.unit) == unit.strip().casefold(),
+            (func.lower(ShowingAttendee.requested_units[0].astext) == unit.strip().casefold())
+            | (
+                (ShowingAttendee.requested_units == [])
+                & (func.lower(Showing.unit) == unit.strip().casefold())
+            )
+            | ShowingAttendee.requested_units.contains([unit]),
         )
     )
 
@@ -169,8 +177,10 @@ async def place(unit: str, body: LeadTokenRequest, *, now: datetime) -> LeadPlac
         attendee, showing = found
         texted = await bookings.was_texted(session, attendee)
     return LeadPlaceView(
-        unit=showing.unit,
-        address=showing.address,
+        unit=unit,
+        address=showing.itinerary.get(unit, {}).get("address", showing.address),
+        meeting=showing.meeting,
+        requested_units=attendee.requested_units or [unit],
         starts_at=showing.starts_at,
         ends_at=showing.ends_at,
         timezone=rules.timezone,
@@ -283,6 +293,7 @@ async def complete(
                 # The lead has the time: the reply reached them.
                 attendee.attention_reason = None
             await session.flush()
+            await lead_contacts.queue_attendee(session, attendee.id, now=now)
             confirmation_id = await _queue_notices(
                 session, showing, attendee, rules=rules, attempt=attempt, now=now
             )
@@ -345,7 +356,7 @@ async def _queue_notices(
     """The confirmation text, due now, and what waits behind it: the invite and,
     when the host's event already went out, an update with the new details."""
     key = f"attendee:{attendee.id}:details:{attempt}"
-    visit = bookings.visit_of(showing, rules)
+    visit = bookings.visit_of(showing, rules, attendee)
     link = bookings.cancel_url(attendee.cancel_token)
     confirmation = await outbox.enqueue(
         session,
@@ -371,9 +382,9 @@ async def _queue_notices(
         payload=CalendarPayload(
             operation="create",
             calendar_id=calendar_id,
-            summary=wording.invite_summary(visit),
-            description=wording.invite_description(link),
-            location=showing.address,
+            summary=wording.invite_summary(visit, attendee.name),
+            description=wording.invite_description(visit, link, bookings.team_phone_or_none()),
+            location=showing.meeting,
             starts_at=showing.starts_at,
             ends_at=showing.ends_at,
             attendees=[attendee.email],

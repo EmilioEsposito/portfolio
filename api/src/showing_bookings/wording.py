@@ -7,14 +7,17 @@
   attendee row with the wording, so a later change of wording or of a
   listing's dates does not change what a person agreed to.
 - What a booking sends (``NOTICES_VERSION``): the prospect's confirmation
-  text, the host's calendar event and the prospect's own invite.
+  text and the host's calendar event; the prospect's own invite, its move and
+  its withdrawal (``INVITE_VERSION``).
+- The prospect's text 1 hour before the showing (``HOUR_REMINDER_VERSION``).
 - The confirmation text when a lead moved their showing by email and the new
   place keeps their details (``MOVED_VERSION``).
 - What a cancellation sends (``CANCELLATION_VERSION``): the prospect's text
   confirming their own cancellation, the text when the team cancels (or the
   unit goes off the market), and the cancelled event and invite.
 - What a unit's residents are texted (``RESIDENT_VERSION``): a new showing at
-  their home, and its cancellation.
+  their home, and its cancellation. Both are written again when they go out
+  (``residents.text_for``), so a change here reaches texts already queued.
 - The reminders the evening before (``REMINDER_VERSION``): the prospect's,
   with the cancel link, and the residents' list of the next day's showings.
 - The reminder by email in a lead's Zillow thread, for a showing agreed there
@@ -30,6 +33,7 @@ Change the wording here and raise the version beside it. Emilio reviews the
 wording before launch.
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -41,14 +45,16 @@ from api.src.rental_listings.schema import RentalListing
 
 CONFIRMATIONS_VERSION = "v1"
 TEXTS_CONSENT_VERSION = "v1"
-NOTICES_VERSION = "v1"
-MOVED_VERSION = "v1"
+NOTICES_VERSION = "v3"
+MOVED_VERSION = "v2"
 CANCELLATION_VERSION = "v1"
-RESIDENT_VERSION = "v1"
-REMINDER_VERSION = "v1"
-LEAD_EMAIL_VERSION = "v1"
-HOST_TEXT_VERSION = "v1"
-HOST_MORNING_VERSION = "v1"
+RESIDENT_VERSION = "v4"
+REMINDER_VERSION = "v3"
+HOUR_REMINDER_VERSION = "v2"
+INVITE_VERSION = "v3"
+LEAD_EMAIL_VERSION = "v2"
+HOST_TEXT_VERSION = "v2"
+HOST_MORNING_VERSION = "v2"
 APPLY_VERSION = "v1"
 ALERT_VERSION = "v1"
 
@@ -122,6 +128,22 @@ class Visit:
     starts_at: datetime
     ends_at: datetime
     timezone: str
+    meeting: str = ""
+    requested: tuple[str, ...] = ()
+
+
+def entrance(address: str, unit: str) -> str:
+    """Use the first building's street address, retaining city and postal code."""
+    street = re.sub(
+        r"(?i)\s*,?\s+(?:(?:apt|unit|suite|apartment)\.?\s*#?|#)\s*[\w-]+(?=\s*(?:,|$))",
+        "",
+        address.strip(),
+    )
+    return street or f"the building for {unit}"
+
+
+def arrival(visit: Visit) -> str:
+    return f" Meet outside the front entrance of {visit.meeting}." if visit.meeting else ""
 
 
 @dataclass(frozen=True)
@@ -136,12 +158,17 @@ class Guest:
     source: str = "page"
     # Whether they take texts about the showing.
     texts: bool = True
+    # The team's page for the Zillow inquiry they came from, when they came from one.
+    inquiry_url: str | None = None
+    # The lead's name as the lead agent recorded it from that inquiry, when it did.
+    lead_name: str | None = None
+    requested: tuple[str, ...] = ()
 
 
 _HOW_BOOKED = {
-    "page": "booked on the booking page",
-    "team": "booked by the team",
-    "lead_agent": "booked by email with the lead agent",
+    "page": "Booked online",
+    "team": "Booked by the team",
+    "lead_agent": "Booked by email",
 }
 
 
@@ -164,6 +191,8 @@ def when(visit: Visit) -> str:
 
 
 def place(visit: Visit) -> str:
+    if len(visit.requested) > 1:
+        return "units " + ", ".join(visit.requested)
     return f"{visit.address} (unit {visit.unit})" if visit.address else f"unit {visit.unit}"
 
 
@@ -178,7 +207,7 @@ def confirmation_text(visit: Visit, cancel_url: str) -> str:
     """The prospect's confirmation text: from whom, when, where, and the cancel link."""
     return (
         f"Sernia Capital: your in-person showing is booked for {when(visit)} "
-        f"at {place(visit)}.\nTo cancel: {cancel_url}\nReply STOP to opt out."
+        f"for {place(visit)}.{arrival(visit)}\nTo cancel: {cancel_url}\nReply STOP to opt out."
     )
 
 
@@ -190,7 +219,7 @@ def moved_confirmation_text(visit: Visit, replaces: Sequence[datetime], cancel_u
     earlier = f"showing on {old[0]}" if len(old) == 1 else f"showings on {' and '.join(old)}"
     return (
         f"Sernia Capital: your in-person showing has moved to {when(visit)} "
-        f"at {place(visit)}. It replaces your {earlier}.\n"
+        f"for {place(visit)}.{arrival(visit)} It replaces your {earlier}.\n"
         f"To cancel: {cancel_url}\nReply STOP to opt out."
     )
 
@@ -200,31 +229,88 @@ def host_event_summary(visit: Visit, guests: Sequence[Guest]) -> str:
     return f"Showing: {visit.unit} ({people})"
 
 
-def host_event_description(guests: Sequence[Guest]) -> str:
-    """Who is coming and how each booked, true for every way a booking is made."""
-    lines = ["Booked for this Sernia Capital showing:"]
+def _same_person(name: str, other: str) -> bool:
+    """Whether two names are one person's, by the first name: "Sam" and "Sam Rivera"
+    are; "Sam Rivera" and "Alex Parker" are not."""
+    first, second = name.split(), other.split()
+    return bool(first and second) and first[0].casefold() == second[0].casefold()
+
+
+def _how_booked(guest: Guest) -> str:
+    """ "Booked online from Sam's Zillow inquiry", "Booked by the team, gets no texts"."""
+    line = _HOW_BOOKED.get(guest.source, "Booked")
+    if guest.inquiry_url:
+        if not guest.lead_name:
+            whose = "a"
+        elif _same_person(guest.name, guest.lead_name):
+            whose = "their"
+        else:
+            whose = f"{guest.lead_name}'s"
+        line += f" from {whose} Zillow inquiry"
+    if not guest.texts:
+        line += ", gets no texts"
+    return line
+
+
+def host_event_description(guests: Sequence[Guest], showing_url: str | None = None) -> str:
+    """Who is coming, how to reach them, how each booked (with a link to the Zillow
+    inquiry they came from), what they confirmed, and a link to the showing on the
+    team's site (``NOTICES_VERSION``)."""
+    lines = ["Booked for this showing:"]
     for guest in guests:
-        how = _HOW_BOOKED.get(guest.source, "booked")
-        if not guest.texts:
-            how += ", no texts"
-        lines.append(
-            f"- {guest.name}, {display_phone(guest.mobile)}, {guest.email or 'no email'} ({how})"
-        )
+        lines.append(f"- {guest.name}, {display_phone(guest.mobile)}, {guest.email or 'no email'}")
+        lines.append(f"  {_how_booked(guest)}")
+        if guest.inquiry_url:
+            lines.append(f"  Inquiry: {guest.inquiry_url}")
+        if guest.requested:
+            lines.append("  Requested: " + ", ".join(guest.requested))
         for confirmed in guest.confirmations:
             lines.append(f"  Confirmed: {confirmed}")
+    if showing_url:
+        lines += ["", f"Manage this showing: {showing_url}"]
     return "\n".join(lines)
 
 
-def invite_summary(visit: Visit) -> str:
-    return f"Showing of {place(visit)} with Sernia Capital"
+def street(visit: Visit) -> str:
+    """ "324 S Main St Apt 11": the address up to the first comma, or the unit when
+    there is no address."""
+    return visit.address.split(",")[0].strip() if visit.address else f"unit {visit.unit}"
 
 
-def invite_description(cancel_url: str) -> str:
-    return (
-        "Your in-person showing with Sernia Capital.\n"
-        f"To cancel, use this link: {cancel_url}\n"
-        "Declining this invite does not cancel the showing; please use the link."
-    )
+def _questions(team_phone: str | None) -> list[str]:
+    return [f"Questions? Text or call us at {display_phone(team_phone)}."] if team_phone else []
+
+
+def invite_summary(visit: Visit, name: str) -> str:
+    """The prospect's invite: "Showing: Pat Example - 324 S Main St Apt 11". The
+    name is as they gave it; the event's location holds the full address
+    (``INVITE_VERSION``)."""
+    return f"Showing: {' '.join(name.split()) or 'Prospect'} - {place(visit) if len(visit.requested) > 1 else street(visit)}"
+
+
+def invite_description(
+    visit: Visit,
+    cancel_url: str,
+    team_phone: str | None,
+    replaces: Sequence[datetime] = (),
+) -> str:
+    """Who meets them, the cancel link, that declining cancels nothing, and the team
+    number. With ``replaces`` it first says which showing this one replaces."""
+    lines = []
+    if replaces:
+        old = [_day_and_time(start, visit.timezone) for start in sorted(replaces)]
+        earlier = "showing on " + old[0] if len(old) == 1 else "showings on " + " and ".join(old)
+        lines.append(f"Your showing has moved to this time. It replaces your {earlier}.")
+    lines += [
+        f"Viewing {place(visit)}.{arrival(visit)}"
+        if visit.meeting
+        else "A Sernia agent will meet you there.",
+        "Please wait outside for your agent. If you arrive late, your agent may already be inside. Call us and allow a few minutes for a reply. Please do not buzz residents or enter on your own.",
+        f"To cancel, use this link: {cancel_url}",
+        "Declining this invite does not cancel the showing. Only the link does.",
+        *_questions(team_phone),
+    ]
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -265,12 +351,19 @@ def host_event_cancelled_description(reason: str | None) -> str:
     return f"This showing is cancelled. {_REASONS.get(reason or '', '')}".strip()
 
 
-def invite_cancelled_summary(visit: Visit) -> str:
-    return f"Cancelled: {invite_summary(visit)}"
+def invite_cancelled_summary(visit: Visit, name: str) -> str:
+    return f"Cancelled: {invite_summary(visit, name)}"
 
 
-def invite_cancelled_description() -> str:
-    return "Your in-person showing with Sernia Capital is cancelled."
+def invite_cancelled_description(visit: Visit, team_phone: str | None) -> str:
+    """The withdrawn invite. Google's own cancellation email carries the event; this
+    is what the Messages list shows of it."""
+    return "\n".join(
+        [
+            f"Your in-person showing on {when(visit)} at {street(visit)} is cancelled.",
+            *_questions(team_phone),
+        ]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -278,26 +371,102 @@ def invite_cancelled_description() -> str:
 # ---------------------------------------------------------------------------
 
 
-def _minutes(visit: Visit) -> int:
-    return round((visit.ends_at - visit.starts_at).total_seconds() / 60)
+def resident_when(visit: Visit) -> str:
+    return (
+        when(visit).replace(" at ", " at approximately ")
+        + f" (arrival by {_clock(_local(visit.ends_at, visit.timezone))})"
+    )
 
 
 def resident_new_showing_text(visit: Visit) -> str:
     """To the residents of a unit, once, when a new showing of it is booked."""
     return (
-        f"Hi, this is Sernia Capital. We've scheduled an in-person showing of your home at "
-        f"{place(visit)} on {when(visit)}. It will take about {_minutes(visit)} minutes, and "
-        "a Sernia agent will be there the whole time. Questions? Reply to this number."
+        "Automated showing alert: We've scheduled an in-person showing of your unit on "
+        f"{resident_when(visit)}. A Sernia agent will be there the whole time. You may be present or "
+        "we can let ourselves in if you are not home."
     )
 
 
-def resident_cancelled_text(visit: Visit) -> str:
-    """To the residents who were told of a showing that is now cancelled."""
-    return (
-        f"Hi, this is Sernia Capital. The showing of your home at {place(visit)} on "
-        f"{when(visit)} is cancelled, so no one will come by for it. "
-        "Questions? Reply to this number."
-    )
+RESIDENT_ALERT = "Automated showing alert:"
+RESIDENT_CLOSING = (
+    "A Sernia agent will be there the whole time. You may be present or we can let "
+    "ourselves in if you are not home."
+)
+
+
+@dataclass(frozen=True)
+class Upcoming:
+    """One of a unit's upcoming showings a residents' text lists; ``new`` when this
+    text is the first to tell them of it."""
+
+    visit: Visit
+    new: bool = False
+
+
+def resident_text(
+    *,
+    upcoming: Sequence[Upcoming],
+    cancelled: Sequence[Visit] = (),
+    today: Sequence[Visit] = (),
+) -> str:
+    """Everything a unit's residents are told at once (``RESIDENT_VERSION``).
+
+    ``upcoming``: the unit's upcoming showings they have been told of, with the
+    ones this text tells them of first (``new``). ``cancelled``: the showings
+    this text says are cancelled. ``today``: the day's showings, for the
+    reminder at 8 AM.
+
+    - One new showing and nothing else to say: the announcement as it has
+      always read (``resident_new_showing_text``).
+    - New showings among others: "We've scheduled another in-person showing of
+      your unit. Upcoming showings:" and the dated list, marking "(new)" only
+      when the list mixes new and earlier ones.
+    - Cancellations come first; with no new showing they end with "Still
+      scheduled:" and the list, or with nothing when none remain.
+    - The 8 AM reminder names the day's times.
+    """
+    upcoming = sorted(upcoming, key=lambda item: item.visit.starts_at)
+    new = [item for item in upcoming if item.new]
+    if len(new) == 1 and len(upcoming) == 1 and not cancelled and not today:
+        return resident_new_showing_text(new[0].visit)
+    sentences = [
+        f"The in-person showing of your unit on {resident_when(visit)} is cancelled."
+        for visit in sorted(cancelled, key=lambda visit: visit.starts_at)
+    ]
+    if today:
+        today = sorted(today, key=lambda visit: visit.starts_at)
+        sentences.append(
+            f"Reminder: an in-person showing of your unit is scheduled today at approximately {_times(today)}."
+            if len(today) == 1
+            else f"Reminder: in-person showings of your unit are scheduled today at approximately {_times(today)}."
+        )
+    if new:
+        earlier = len(new) < len(upcoming)
+        if earlier:
+            sentences.append(
+                "We've scheduled another in-person showing of your unit."
+                if len(new) == 1
+                else "We've scheduled more in-person showings of your unit."
+            )
+        else:
+            sentences.append(
+                "We've scheduled an in-person showing of your unit."
+                if len(new) == 1
+                else "We've scheduled in-person showings of your unit."
+            )
+        items = [
+            f"- {resident_when(item.visit)}{' (new)' if item.new and earlier else ''}"
+            for item in upcoming
+        ]
+        return "\n".join(
+            [f"{RESIDENT_ALERT} {' '.join(sentences)} Upcoming showings:", *items, RESIDENT_CLOSING]
+        )
+    if today:
+        return f"{RESIDENT_ALERT} {' '.join(sentences)} {RESIDENT_CLOSING}"
+    if upcoming:
+        items = [f"- {resident_when(item.visit)}" for item in upcoming]
+        return "\n".join([f"{RESIDENT_ALERT} {' '.join(sentences)} Still scheduled:", *items])
+    return f"{RESIDENT_ALERT} {' '.join(sentences)}"
 
 
 # ---------------------------------------------------------------------------
@@ -315,15 +484,30 @@ def host_event_moved_description() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Reminders the evening before (REMINDER_VERSION)
+# Reminders on the day (REMINDER_VERSION)
 # ---------------------------------------------------------------------------
 
 
 def prospect_reminder_text(visit: Visit, cancel_url: str) -> str:
-    """To a prospect still booked, the evening before: when, where, and the cancel link."""
+    """To a prospect still booked, at 8 AM on the day: when, where, and the cancel link."""
+    start = _clock(_local(visit.starts_at, visit.timezone))
     return (
-        f"Sernia Capital: a reminder of your in-person showing on {when(visit)} "
-        f"at {place(visit)}.\nTo cancel: {cancel_url}\nReply STOP to opt out."
+        f"Sernia Capital: a reminder of your in-person showing today at {start} "
+        f"for {place(visit)}.{arrival(visit)}\nTo cancel: {cancel_url}\nReply STOP to opt out."
+    )
+
+
+def hour_reminder_text(visit: Visit, name: str) -> str:
+    """To a prospect 1 hour before their showing, in Emilio's words: "Hi Pat. Reminder:
+    You have an in-person showing at 324 S Main St Apt 11 in 1 hour at 1:30 PM"
+    (``HOUR_REMINDER_VERSION``)."""
+    first = name.split()[0] if name.split() else ""
+    hello = f"Hi {first}." if first else "Hi."
+    start = _clock(_local(visit.starts_at, visit.timezone))
+    if visit.meeting:
+        return f"{hello} Your showing is in 1 hour at {start}.{arrival(visit)} Running late? Call us and wait outside."
+    return (
+        f"{hello} Reminder: You have an in-person showing at {street(visit)} in 1 hour at {start}"
     )
 
 
@@ -334,7 +518,7 @@ def lead_email_reminder_text(visit: Visit, cancel_url: str, details_url: str) ->
     Plain text (``LEAD_EMAIL_VERSION``)."""
     return (
         "Hello,\n\n"
-        f"A reminder of your in-person showing on {when(visit)} at {place(visit)}.\n\n"
+        f"A reminder of your in-person showing on {when(visit)} for {place(visit)}.{arrival(visit)}\n\n"
         f"If you can no longer make it, please cancel here: {cancel_url}\n\n"
         f"To get a text reminder and a calendar invite, add your details here: {details_url}\n\n"
         "Sernia Capital Team"
@@ -349,87 +533,55 @@ def _times(visits: Sequence[Visit]) -> str:
     return f"{', '.join(clocks[:-1])} and {clocks[-1]}"
 
 
-def resident_reminder_text(visits: Sequence[Visit]) -> str:
-    """To a unit's residents, the evening before: the next day's showings there, in order."""
-    visits = sorted(visits, key=lambda visit: visit.starts_at)
-    first = visits[0]
-    start = _local(first.starts_at, first.timezone)
-    day = f"{start:%a}, {start:%b} {start.day}"
-    if len(visits) == 1:
-        booked = f"an in-person showing of your home at {place(first)} is booked for {day} at"
-        length = f"It will take about {_minutes(first)} minutes"
-    else:
-        booked = f"in-person showings of your home at {place(first)} are booked for {day} at"
-        length = f"Each will take about {_minutes(first)} minutes"
-    return (
-        f"Hi, this is Sernia Capital. A reminder: {booked} {_times(visits)}. {length}, and a "
-        "Sernia agent will be there the whole time. Questions? Reply to this number."
-    )
-
-
 # ---------------------------------------------------------------------------
-# The host's texts when something changes inside 2 hours (HOST_TEXT_VERSION)
+# The host's texts (HOST_TEXT_VERSION) and morning text (HOST_MORNING_VERSION)
 # ---------------------------------------------------------------------------
+#
+# A host is texted on every change to their showings: one sentence per change
+# (``host_*_line``), then their upcoming showings in order (``host_text``).
+# Changes due together (after hours, or at 8 AM) go as one text, and at 8 AM
+# they open the morning text, which lists the day's showings instead
+# (``host_morning_text``).
 
 
-def _booked(count: int) -> str:
-    return "1 person is booked" if count == 1 else f"{count} people are booked"
+def host_joined_line(visit: Visit, name: str) -> str:
+    """Someone booked the host's showing, a new one or a join."""
+    return f"{name} booked your showing of {place(visit)} on {when(visit)}."
 
 
-def host_joined_text(visit: Visit, name: str, booked: int) -> str:
-    """To the host, when someone books their showing less than 2 hours ahead."""
-    return (
-        f"Sernia Capital: {name} just booked your showing of {place(visit)} on {when(visit)}. "
-        f"{_booked(booked)} now."
-    )
-
-
-def host_left_text(visit: Visit, name: str, *, by_team: bool, booked: int) -> str:
-    """To the host, when someone cancels (or the team removes them) less than 2 hours ahead."""
+def host_left_line(visit: Visit, name: str, *, by_team: bool, booked: int) -> str:
+    """Someone cancelled, or the team removed them; ``booked`` is how many are left."""
     showing = f"your showing of {place(visit)} on {when(visit)}"
-    if by_team:
-        opening = f"Sernia Capital: the team removed {name} from {showing}."
-    else:
-        opening = f"Sernia Capital: {name} cancelled {showing}."
+    opening = (
+        f"The team removed {name} from {showing}." if by_team else f"{name} cancelled {showing}."
+    )
     if booked == 0:
         return f"{opening} No one is booked now, so the showing is cancelled."
-    return f"{opening} {_booked(booked)} still."
+    return opening
 
 
-def host_moved_to_text(visit: Visit, booked: int) -> str:
-    """To the new host, when the team gives them a showing less than 2 hours ahead."""
+def host_moved_to_line(visit: Visit) -> str:
+    """The team gave the host a showing."""
+    return f"The showing of {place(visit)} on {when(visit)} is now yours to host."
+
+
+def host_moved_from_line(visit: Visit) -> str:
+    """The team gave the host's showing to someone else."""
     return (
-        f"Sernia Capital: the showing of {place(visit)} on {when(visit)} is now yours to host. "
-        f"{_booked(booked)}."
+        f"The showing of {place(visit)} on {when(visit)} has moved to another host. "
+        "You are no longer hosting it."
     )
 
 
-def host_moved_from_text(visit: Visit) -> str:
-    """To the old host, when the team gives their showing to someone else less than
-    2 hours ahead."""
-    return (
-        f"Sernia Capital: the showing of {place(visit)} on {when(visit)} has moved to "
-        "another host. You are no longer hosting it."
-    )
-
-
-def host_showing_cancelled_text(visit: Visit, reason: str | None) -> str:
-    """To the host, when the team cancels the showing (or the unit goes off the market)
-    less than 2 hours ahead."""
-    return (
-        f"Sernia Capital: your showing of {place(visit)} on {when(visit)} is cancelled. "
-        f"{_REASONS.get(reason or '', '')}"
-    ).strip()
-
-
-# ---------------------------------------------------------------------------
-# The host's morning text (HOST_MORNING_VERSION)
-# ---------------------------------------------------------------------------
+def host_showing_cancelled_line(visit: Visit, reason: str | None) -> str:
+    """The team cancelled the showing, or its unit went off the market."""
+    why = _REASONS.get(reason or "", "")
+    return f"Your showing of {place(visit)} on {when(visit)} is cancelled. {why}".strip()
 
 
 @dataclass(frozen=True)
 class DayShowing:
-    """One of the host's showings on the day, as the morning text lists it."""
+    """One of the host's showings, as their texts list it."""
 
     visit: Visit
     booked: int
@@ -443,13 +595,59 @@ def _people(count: int) -> str:
 TEXT_LIMIT = 1600
 
 
-def _more(count: int) -> str:
-    return f"…and {count} more showing{'' if count == 1 else 's'} today."
+def _more(count: int, *, today: bool) -> str:
+    showings = f"showing{'' if count == 1 else 's'}"
+    return f"…and {count} more {showings}{' today' if today else ''}."
 
 
-def host_morning_text(showings: Sequence[DayShowing], *, limit: int = TEXT_LIMIT) -> str:
-    """To a host at 8 AM: the day's showings in order, each with its time, place and
-    how many people are booked. Names no one booked and no phone number.
+def _fit(head: list[str], full: list[str], short: list[str], *, today: bool, limit: int) -> str:
+    """``head`` then the list, never longer than ``limit``: the full lines, else the
+    short ones, else as many short ones as fit and how many more there are."""
+    for items in (full, short):
+        text = "\n".join([*head, *items])
+        if len(text) <= limit:
+            return text
+    kept: list[str] = []
+    for index, line in enumerate(short):
+        left = len(short) - index - 1
+        candidate = "\n".join([*head, *kept, line] + ([_more(left, today=today)] if left else []))
+        if len(candidate) > limit:
+            break
+        kept.append(line)
+    return "\n".join([*head, *kept, _more(len(short) - len(kept), today=today)])[:limit]
+
+
+def _changes(lines: Sequence[str]) -> list[str]:
+    """What changed, as a text's opening: "Sernia Capital: " and one change per line."""
+    return [f"Sernia Capital: {lines[0]}", *lines[1:]] if lines else []
+
+
+def host_text(
+    lines: Sequence[str], upcoming: Sequence[DayShowing], *, limit: int = TEXT_LIMIT
+) -> str:
+    """To a host when their showings change: what changed, then their upcoming
+    showings in order with how many people are booked. The list names no one
+    and no phone number."""
+    upcoming = sorted(upcoming, key=lambda item: item.visit.starts_at)
+    head = [*_changes(lines), ""]
+    if not upcoming:
+        return "\n".join([*head, "You have no upcoming showings."])
+    head.append("Your upcoming showings:")
+    full = [
+        f"- {when(item.visit)} at {place(item.visit)}, {_people(item.booked)}" for item in upcoming
+    ]
+    short = [
+        f"- {when(item.visit)}, unit {item.visit.unit}, {_people(item.booked)}" for item in upcoming
+    ]
+    return _fit(head, full, short, today=False, limit=limit)
+
+
+def host_morning_text(
+    showings: Sequence[DayShowing], *, lines: Sequence[str] = (), limit: int = TEXT_LIMIT
+) -> str:
+    """To a host at 8 AM: any changes due then, then the day's showings in order,
+    each with its time, place and how many people are booked. The list names no
+    one and no phone number.
 
     Never longer than ``limit``: when the full list is too long, the lines are
     compacted (the address once when every showing shares it, then time, unit
@@ -462,33 +660,21 @@ def host_morning_text(showings: Sequence[DayShowing], *, limit: int = TEXT_LIMIT
     def clock(item: DayShowing) -> str:
         return _clock(_local(item.visit.starts_at, item.visit.timezone))
 
-    full = [f"Sernia Capital: your showings today, {day}:"] + [
-        f"- {clock(item)} at {place(item.visit)}, {_people(item.booked)}" for item in showings
-    ]
-    text = "\n".join(full)
+    opening = [*_changes(lines), ""] if lines else []
+    title = "Your showings today" if lines else "Sernia Capital: your showings today"
+    full = [f"- {clock(item)} at {place(item.visit)}, {_people(item.booked)}" for item in showings]
+    text = "\n".join([*opening, f"{title}, {day}:", *full])
     if len(text) <= limit:
         return text
-
     addresses = {item.visit.address for item in showings}
     if len(addresses) == 1 and showings[0].visit.address:
-        header = f"Sernia Capital: your showings today, {day}, at {showings[0].visit.address}:"
+        header = f"{title}, {day}, at {showings[0].visit.address}:"
     else:
-        header = f"Sernia Capital: your showings today, {day}:"
-    lines = [
+        header = f"{title}, {day}:"
+    short = [
         f"- {clock(item)}, unit {item.visit.unit}, {_people(item.booked)}" for item in showings
     ]
-    text = "\n".join([header, *lines])
-    if len(text) <= limit:
-        return text
-
-    kept: list[str] = []
-    for index, line in enumerate(lines):
-        left = len(lines) - index - 1
-        candidate = "\n".join([header, *kept, line] + ([_more(left)] if left else []))
-        if len(candidate) > limit:
-            break
-        kept.append(line)
-    return "\n".join([header, *kept, _more(len(lines) - len(kept))])[:limit]
+    return _fit([*opening, header], short, short, today=True, limit=limit)
 
 
 # ---------------------------------------------------------------------------
@@ -511,11 +697,13 @@ def apply_text(visit: Visit, apply_url: str) -> str:
 NOTICE_LABELS = {
     "prospect_confirmation": "Prospect's confirmation",
     "prospect_invite": "Prospect's invite",
-    "prospect_reminder": "Prospect's reminder",
+    "prospect_reminder": "Prospect's reminder: 8 AM on the day",
+    "prospect_hour_reminder": "Prospect's text: 1 hour before",
     "lead_email_reminder": "Lead's reminder by email, in their Zillow thread",
     "prospect_cancelled": "Prospect's cancellation",
     "prospect_cancelled_by_team": "Team's cancellation to the prospect",
     "prospect_invite_cancel": "Prospect's invite withdrawn",
+    "prospect_unit_removed": "Guest update after a unit went off market",
     "host_event": "Host's event",
     "host_event_update": "Host's event update",
     "host_event_cancel": "Host's event cancelled",
@@ -524,7 +712,7 @@ NOTICE_LABELS = {
     "host_showing_cancelled": "Host's text: showing cancelled",
     "resident_new_showing": "Residents' text: new showing",
     "resident_cancelled": "Residents' text: showing cancelled",
-    "resident_reminder": "Residents' reminder",
+    "resident_reminder": "Residents' reminder: 8 AM on the day",
     "host_event_moved": "Old host's event cancelled",
     "host_moved_to": "Host's text: showing now theirs",
     "host_moved_from": "Host's text: showing moved away",
@@ -571,5 +759,5 @@ def alert_body(kind: str, visit: Visit, reason: str) -> str:
     )
     return (
         f"{notice_label(kind)} for unit {visit.unit}, showing {when(visit)}. {what} "
-        "Check it under Messages on the Booking settings tab."
+        "Check Messages under Bookings."
     )

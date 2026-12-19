@@ -40,7 +40,7 @@ from typing import Annotated, Literal
 
 import logfire
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.database.database import AsyncSessionFactory
@@ -295,7 +295,10 @@ async def list_captured(session: AsyncSession, *, now: datetime) -> list[Capture
     names = await _Names.read(
         session, {notice.attendee_id for notice, _ in rows if notice.attendee_id is not None}
     )
-    looks = {notice.id: await _look(session, notice, showing.unit, now) for notice, showing in rows}
+    looks = {
+        notice.id: await _look(session, notice, notice.resident_unit or showing.unit, now)
+        for notice, showing in rows
+    }
     ready = {notice_id for notice_id, look in looks.items() if look.state == "ready"}
     listed: list[CapturedNotice] = []
     for notice, showing in rows:
@@ -311,7 +314,7 @@ async def list_captured(session: AsyncSession, *, now: datetime) -> list[Capture
                 kind=notice.kind,
                 kind_label=wording.notice_label(notice.kind),
                 channel=notice.channel,
-                unit=showing.unit,
+                unit=notice.resident_unit or showing.unit,
                 showing_starts_at=showing.starts_at,
                 to=names.to(notice, showing.agent_id, look.seen.recipient, look.seen.payload),
                 wording=wording.notice_text(notice.channel, look.seen.payload),
@@ -352,7 +355,10 @@ async def _approve(ids: list[int], *, by: str, now: datetime) -> _Picked:
     async with AsyncSessionFactory() as session, session.begin():
         rows = (
             await session.execute(
-                select(ShowingNotice, Showing.unit)
+                select(
+                    ShowingNotice,
+                    func.coalesce(ShowingNotice.resident_unit, Showing.unit).label("unit"),
+                )
                 .join(Showing, Showing.id == ShowingNotice.showing_id)
                 .where(ShowingNotice.id.in_(ids))
                 .order_by(ShowingNotice.id)
@@ -510,7 +516,7 @@ async def _report(ids: list[int], picked: _Picked, now: datetime) -> SendReport:
             SendResult(
                 id=notice_id,
                 kind_label=wording.notice_label(notice.kind),
-                unit=showing.unit,
+                unit=notice.resident_unit or showing.unit,
                 showing_starts_at=showing.starts_at,
                 to=names.to(notice, showing.agent_id, notice.recipient, notice.payload),
                 outcome=outcome,

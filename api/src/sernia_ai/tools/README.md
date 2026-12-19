@@ -177,17 +177,122 @@ logs the conversation ID + message to Logfire. The underlying flow execution is
 `trigger_twilio_escalation()` in `api/src/open_phone/escalate.py`, shared with
 the automatic SMS-webhook escalation pipeline (`analyze_for_twilio_escalation`).
 
+## Email bodies (`body`, `body_html`)
+
+`send_email` and `save_email_draft` take the email twice: `body` as plain text,
+always, and `body_html` when formatting helps the reader. The model reads when
+to write which from the descriptions of those two parameters, and that wording
+is in one place:
+`EmailBodyText` and `EmailBodyHtml` in `google_tools.py`. A tool that writes an
+email takes those types for its `body` and `body_html` instead of describing
+them again; `test_email_body_rule.py` fails for one that does not.
+
+| Email | `body_html` |
+|-------|-------------|
+| Has structure: steps or items to list, the same details for several items (a table), more than one section, a link shown as link text | Given, as simple HTML (`p`, `ul`, `ol`, `table`, `a`, `b`) with inline styles only where needed, such as table borders. No images, no `<style>` block. Content only: no `<html>`, `<head>`, `<body>` or other element around the whole email, and no padding, margin, width, background, font or colour for the email as a whole. |
+| A note of one or two sentences | Left empty. The Gmail service sends the text with a matching plain HTML part. |
+
+Styles are inline because mail apps drop `<style>` blocks, and there are no
+images so the email reads in full without anything being fetched.
+`schedule_email` takes plain text only.
+
+The HTML is the email's content only. A `<body>` or a wrapping `<div>` that
+carries padding, a width or a font shows in Gmail as a block set in from the
+reader's other mail, in a typeface of its own. A request or a skill can ask for
+exactly that. Given a style guide with a padded `<body>`, the real model wrote
+that `<body>` in two runs of two on the wording before this section existed and
+in none of seven on this one; the guide's font and size went on each paragraph
+and list instead. Asked only for "14px text", it put the size on one wrapping
+`<div>` in four runs of four without the content-only sentence and in one run
+of six with it, that one without padding.
+
+A change to the wording changes what the agent writes, so check it against the
+real model, more than once per email. The first version named "a table" as a
+reason for HTML, and a three-unit rent summary came back as plain lines in one
+run of two: the model had to decide on a table before the rule applied.
+Describing the content instead ("the same details for several items") gave a
+table in eight runs of eight across the two tools. With the content-only
+sentence added it was a table in nine runs of ten and an HTML list in the other.
+
 ## Other Tool Modules
 
 | Module | Description |
 |--------|-------------|
-| `google_tools.py` | Gmail (search, read, send), Calendar (list, create), Drive (search, read docs/sheets/PDFs). Core email routing (`EmailRouting`, `resolve_email_routing`) exported for scheduling. Email tools include: Zillow email boilerplate cleanup (`_clean_zillow_email`), and LLM summarization fallback (`_summarize_if_long`) that replaces hard truncation with Haiku-based summarization. Each email/thread message includes its Message ID for daisy-chaining with `send_email`'s `reply_to_message_id`. |
+| `google_tools.py` | Gmail (search, read, send, save a draft), Calendar (list, create), Drive (search, read docs/sheets/PDFs). Core email routing (`EmailRouting`, `resolve_email_routing`) exported for scheduling. Email tools include: Zillow email boilerplate cleanup (`_clean_zillow_email`), and LLM summarization fallback (`_summarize_if_long`) that replaces hard truncation with Haiku-based summarization. Each email/thread message includes its Message ID for daisy-chaining with `send_email`'s `reply_to_message_id`. See [Email drafts](#email-drafts-save_email_draft). |
 | `clickup_tools.py` | Task management and workspace member lookup. Use `clickup_list_members` to resolve names to IDs. Create accepts optional `assignee_ids` and otherwise leaves assignment to ClickUp. Update accepts `add_assignee_ids` and `remove_assignee_ids` together or independently. |
 | `db_search_tools.py` | Search past agent conversations and SMS history; chronological contact SMS history |
 | `code_tools.py` | `run_python`: Python sandbox (pydantic-monty 1.x) for math, formatting, data manipulation. See [Python sandbox](#python-sandbox-code_toolspy). |
 | `workspace_tools.py` | Workspace file tools (`workspace_read_file`, `_write_file`, `_edit_file`, `_list_directory`, `_find_files`, `_search_files`, `_delete_file`). The harness `FileSystem` tools behind an adapter: `/workspace/...` and relative paths both work, only `.md`/`.txt`/`.json` files, `.git` denied, parent directories created on write, and recoverable errors raised as `WorkspaceToolError` instead of tool retries. Contributed by the `SerniaWorkspace` capability, which also makes each run's `deps.workspace_path` its workspace; the harness refuses its file tools from plain `toolsets=`. |
 | `rental_listing_tools.py` | `rental_listings_read`, `rental_listing_update`, `showing_rules_update`, `rental_listing_history`, `rental_listing_zillow_ad_read`: read and change each rental unit's listing, meaning the next lease on offer (`asking_rent`, `next_lease_start_*`, `off_market_on`, `zillow_listing_url_*`, `preferred_showing_times`, `listing_description` (the Zillow ad's description as published), `public_facts`, `internal_notes`) and the showing rules, in the [`rental_listings`](../../rental_listings/README.md) tables. The Zillow lead agent's case is built from this. A deferred capability (`rental-listing-data`), so the tools appear after `load_capability`. Every change must pass the checks in `rental_listings/checks.py`; a new listing, an address, the listing description, a public fact, an internal note, or a Zillow ad link also needs HITL approval, and so does an off-market date that would cancel booked showings (the approval states how many showings and people texted); other typed fields are saved at once. `rental_listing_zillow_ad_read` reads a unit's live Zillow ad as text, through Jina Reader (`rental_listings/zillow_ad.py`), and returns it beside the listing, so the agent can propose changes from it, the ad's description copied into `listing_description` among them. Every save is recorded in `rental_listing_changes` with the user and the conversation. |
+| `showing_tools.py` | `showings_read`, `showing_book`, `showing_cancel`: tour times and showings from the [booking service](../../showing_bookings/README.md), the same code the Booking settings tab uses. A deferred capability (`showing-bookings`). See [Showings](#showings-showing_toolspy). |
 | `_logging.py` | Shared error logging wrapper for tool failures. Workspace file-tool errors (`WorkspaceToolError`) log at warn (not error) so they don't page; a missed edit (`WorkspaceEditMiss`) gets a "re-read the file, don't guess whitespace" hint, and repeated identical recoverable failures escalate with explicit STOP guidance. |
+
+## Email drafts (`save_email_draft`)
+
+`save_email_draft` (the model sees `google_save_email_draft`) saves an email in
+Gmail Drafts through `gmail/service.save_draft`, for a person to review and send
+from Gmail. It never asks for HITL approval, for any recipient: a draft reaches
+nobody until a person sends it, and it can be edited or discarded in Gmail.
+
+| Case | Where the draft is saved |
+|------|--------------------------|
+| A new email | The current user's own mailbox, or the one `user_email_account` names. This is not `send_email`'s routing: an external draft does not go to the shared mailbox unless asked. |
+| A reply (`reply_to_message_id`) | The thread of the message it answers, in the mailbox that holds it. The tool looks in the mailbox asked for, then the user's, then the shared one, because Gmail's thread ID means nothing in another mailbox. A message found in none of them saves nothing. |
+| A revision (`draft_id`) | The same draft, replaced whole. The model passes every field again. A draft that was sent or deleted is reported, not recreated. |
+
+The result names the mailbox and the draft ID, and carries a link: the thread
+for a reply, the Drafts folder otherwise. The link uses `authuser=<mailbox>`, so
+it opens the right account in a browser signed in to several. `to` may be empty
+and `cc` is supported; `send_email` has no `cc`.
+
+## Showings (`showing_tools.py`)
+
+Tour times, booking links and booked showings live in the booking service, not
+in the rental listing. These tools make the general agent one more caller of the
+code behind the Booking settings tab. A deferred capability (`showing-bookings`),
+loaded with `load_capability`; the lead agent never sees it.
+
+| Tool | Approval | Description |
+|------|----------|-------------|
+| `showings_read(unit?, zillow_thread_id?)` | No | Built in `showing_bookings/team_view.py`, which the Sernia MCP service's read shares. The send mode; each unit's booking link (`bookings.unit_url`) or why it has none (off the market, public booking off, not live in live mode); its open times (`open_times.open_times`, 8 per unit, 60 for one named unit); the scheduled showings in the next 14 days that have not started, with each person's attendee id, name, mobile, email, whether they take texts and who booked them, as the tab's list shows staff; and how each agent's calendar was read. With a Zillow thread id: that thread's own link for each unit and its own showings, from `lead_tours.lead_booking_for`, whatever the lead agent's switch says (a note says when it is off). The first read of a thread saves its link token (`lead_links.token_for_thread`); a thread id the lead agent never handled gets no token. |
+| `showing_book(unit, start, name, mobile?, email?, texts_accepted=False, zillow_thread_id?, effect?)` | Always | Books through `team_actions.book_for_caller`, so through `bookings.place_booking` with source `team`, with the same checks and notices as the tab's Add a booking. `taken_by` is the signed-in person's email with "(via Sernia AI)", which becomes the consent record's page when texts are accepted. A `Refused` is answered as its message. |
+| `showing_cancel(showing_id, attendee_id?, effect?)` | Always | `cancelling.cancel_showing` for the whole showing, or `cancelling.remove_attendee` for one person, as the tab does. |
+
+**What the approval card says.** `showing_book` and `showing_cancel` first book
+or cancel nothing: they answer with what would happen (who, the unit, the time
+in local words, the host, who is told: the host's calendar, the residents'
+text, the prospect's confirmation text and invite, cancellation texts, and
+what the send mode does with them). The agent calls again with that exact text
+as `effect`, which the approval card shows in the call's arguments, and the
+call raises `ApprovalRequired`. On approval the text is worked out again; if it
+differs (someone else booked the time, a person left), nothing is done and the
+new text is returned. The tool passes the approved text to the action as
+`expected_effect`, and the action checks it once more inside its own
+transaction, under the booking lock. A join or a calendar change in between
+(another host, someone new in the showing) raises `effects.EffectChanged`
+(`effect_changed`) instead of booking or cancelling something the person did
+not see. This is `rental_listing_update`'s `off_market_effect`
+pattern. The text comes from `showing_bookings/effects.py` (`preview_booking`,
+`preview_cancellation`), so another caller asking a person to approve the same
+action, such as the Sernia MCP service, says the same thing.
+
+**Texts.** `texts_accepted` defaults to false. The docstring and guide allow it
+only when the person in the chat says the prospect agreed to texts about the
+showing. Without it the prospect gets no confirmation, reminder or cancellation
+by text.
+
+**A lead's thread.** `showing_book` takes an optional `zillow_thread_id`, passed
+through `book_for_caller` to `Person.zillow_thread_id`, so the lead agent's
+next case for the thread lists the showing as the lead's own, and a later
+"can we move it?" plans, moves or cancels it like any of the thread's places.
+The row keeps source `team` and no `lead_conversation_id`, the same shape as a
+page booking through the lead's own link: every check that applies only to a
+place a lead-agent reply booked (`delivery_checks.reply_unsettled`, the reminder
+by email, the link's "add your details") keys on source `lead_agent` and leaves
+it alone. The id must belong to a thread the lead agent handled.
+
+There is no move tool: a move is a booking at the new time, then a removal from
+the old showing, which sends the team's cancellation text for the old time.
 
 ## Python sandbox (`code_tools.py`)
 
@@ -227,7 +332,7 @@ The matching instruction lives in `instructions.py`: MEMORY.md's injected copy i
 
 `list_message_templates` discovers code-owned reminders. `send_templated_message` sends
 one to a known, eligible Quo contact by SMS, email, or both without HITL. The initial
-USPS reminder checks active lease dates within 14 days. No message text or sender is
+USPS reminder checks active lease dates within 21 days. No message text or sender is
 accepted from the model. See [policy and operation](../messaging/README.md).
 
 ### Quo inbox scope and internal history

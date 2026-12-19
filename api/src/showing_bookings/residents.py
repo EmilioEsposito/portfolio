@@ -21,7 +21,9 @@ a ``problem`` the team sees on the showing, and the booking goes ahead with
 no resident text. No residents and no problem means the unit is vacant.
 
 Resident texts go out only in the daytime, 8 AM to 9 PM in the showing rules'
-time zone (``next_daytime``); the outbox applies it when one is due.
+time zone (``next_daytime``); the outbox applies it when one is due, and
+writes the text again then (``text_for``), from the showing and the wording as
+they are when it goes.
 """
 
 import re
@@ -39,7 +41,9 @@ from api.src.open_phone.tenants import (
     is_internal_contact,
     parse_lease_date,
 )
+from api.src.showing_bookings import wording
 from api.src.showing_bookings.fakes import StandInContacts
+from api.src.showing_bookings.models import Showing
 from api.src.showing_bookings.quo_contacts import LiveQuoInTests, QuoContacts
 from api.src.showing_bookings.schema import normalize_us_mobile
 from api.src.showing_bookings.settings import current_environment
@@ -70,12 +74,34 @@ PROBLEMS = {
     "too_many_residents": "More residents than one group text takes: tell them yourself",
 }
 
+# Contacts that name a unit without living there: a Lead carries the unit it
+# asked about, and none of these has lease dates (the quo-contact skill's roles).
+NOT_RESIDENT_ROLES = frozenset({"lead", "prior tenant", "vendor", "partner"})
+
 SHOWING_CANCELLED_NOTE = "Not sent: the showing was cancelled."
 TOO_LATE_NOTE = "Not sent: the showing's time had passed before it was daytime."
 NEVER_TOLD_NOTE = (
     "Not sent: the residents' text about this showing never went out, "
     "so there is nothing to cancel."
 )
+
+
+def text_for(kind: str, showing: Showing, timezone: str) -> str:
+    """The words of a resident text of ``kind`` about ``showing`` alone, with its date
+    and time in ``timezone``, as it is queued. It is written again when it goes,
+    with the unit's other showings (``digests.py``)."""
+    visit = wording.Visit(
+        unit=showing.unit,
+        address=showing.address,
+        starts_at=showing.starts_at,
+        ends_at=showing.ends_at,
+        timezone=timezone,
+    )
+    if kind == NEW_SHOWING_KIND:
+        return wording.resident_new_showing_text(visit)
+    if kind == CANCELLED_KIND:
+        return wording.resident_text(upcoming=[], cancelled=[visit])
+    raise ValueError(f"not a resident text: {kind}")
 
 
 class ContactSource(Protocol):
@@ -120,11 +146,18 @@ def _loose(value: str) -> str:
     return text.lstrip("0") or text
 
 
+def _not_a_resident(contact: dict) -> bool:
+    """Staff, or a role that names a unit without living there (``NOT_RESIDENT_ROLES``)."""
+    role = (contact.get("defaultFields", {}).get("role") or "").strip().casefold()
+    return is_internal_contact(contact) or role in NOT_RESIDENT_ROLES
+
+
 def _lacks_lease_dates(contact: dict, prop: str, number: str) -> bool:
-    """A non-internal contact naming exactly this unit, without a readable lease start
-    or end date. Dates that read but are not current (a past or future tenant) are
-    not missing."""
-    if get_contact_unit(contact) != (prop, number) or is_internal_contact(contact):
+    """A contact that could be a resident, naming exactly this unit, without a readable
+    lease start or end date. Dates that read but are not current (a past or future
+    tenant) are not missing. A Lead, Prior Tenant, Vendor or Partner has no lease
+    dates to miss."""
+    if get_contact_unit(contact) != (prop, number) or _not_a_resident(contact):
         return False
     dates = {field.get("name"): field.get("value") for field in contact.get("customFields", [])}
     return any(

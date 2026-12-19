@@ -1,6 +1,5 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Button } from "~/components/ui/button";
-import { Textarea } from "~/components/ui/textarea";
 import { Badge } from "~/components/ui/badge";
 import {
   Card,
@@ -10,12 +9,22 @@ import {
 } from "~/components/ui/card";
 import { Label } from "~/components/ui/label";
 import { cn } from "~/lib/utils";
+import { LEAD_NEEDS_A_PERSON, LEAD_REPLY } from "~/sites/team/lib/lead-hand-off";
+import { MessageEditSheet } from "~/sites/team/components/chat/message-edit-sheet";
+import {
+  htmlFromArgs,
+  messageFromArgs,
+  overrideArgs,
+  type MessageEdit,
+} from "~/sites/team/lib/approval-edits";
+import { browserEmailHtml } from "~/sites/team/lib/email-html";
 import {
   AlertCircle,
   CheckCircle2,
   XCircle,
   Loader2,
   Edit3,
+  RotateCcw,
   Zap,
 } from "lucide-react";
 
@@ -59,9 +68,8 @@ export function convertAllPendingFromApi(
 }
 
 /** Decision state for a single pending approval */
-interface ApprovalItemDecision {
+interface ApprovalItemDecision extends MessageEdit {
   approved: boolean | null; // null = undecided
-  editedBody?: string;
 }
 
 export interface ApprovalDecisionPayload {
@@ -121,11 +129,36 @@ function getToolSummary(p: PendingApproval): string {
   return p.toolName;
 }
 
-/** Get the message body from tool args */
-function getMessageFromArgs(args: Record<string, any>): { key: string; value: string } {
-  if (args?.message !== undefined) return { key: "message", value: args.message };
-  if (args?.body !== undefined) return { key: "body", value: args.body };
-  return { key: "", value: "" };
+/**
+ * An email's HTML body as its recipient will see it. Until the page has
+ * cleaned the HTML, and wherever it cannot, the plain-text body shows instead.
+ */
+function EmailHtmlPreview({ html, text }: { html: string; text: string }) {
+  const [safeHtml, setSafeHtml] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    setSafeHtml(browserEmailHtml()?.forDisplay(html) ?? null);
+  }, [html]);
+
+  if (safeHtml === null) {
+    return (
+      <p className="p-2 bg-muted/50 rounded border text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {text}
+      </p>
+    );
+  }
+  return (
+    <div
+      className="email-paper overflow-x-auto rounded border p-3 text-sm"
+      // A link opens beside the conversation, never in place of it.
+      onClick={(event) => {
+        const link = (event.target as Element).closest?.("a[href]");
+        if (!link) return;
+        event.preventDefault();
+        window.open((link as HTMLAnchorElement).href, "_blank", "noopener,noreferrer");
+      }}
+      dangerouslySetInnerHTML={{ __html: safeHtml }}
+    />
+  );
 }
 
 /**
@@ -173,10 +206,14 @@ export function ToolApprovalCard({
     }));
   };
 
-  const setItemEditedBody = (toolCallId: string, editedBody: string) => {
+  const setItemEdit = (toolCallId: string, edit: MessageEdit) => {
     setDecisions((prev) => ({
       ...prev,
-      [toolCallId]: { ...prev[toolCallId], editedBody },
+      [toolCallId]: {
+        approved: prev[toolCallId].approved,
+        editedBody: edit.editedBody,
+        editedHtml: edit.editedHtml,
+      },
     }));
   };
 
@@ -184,28 +221,10 @@ export function ToolApprovalCard({
   const allDecided = pendingList.every((p) => decisions[p.toolCallId]?.approved !== null);
   const decidedCount = pendingList.filter((p) => decisions[p.toolCallId]?.approved !== null).length;
 
-  const handleSubmitAll = async () => {
-    if (!allDecided) return;
-
+  const submitDecisions = async (decisionList: ApprovalDecisionPayload[]) => {
     setProcessing(true);
     onProcessingChange?.(true);
     try {
-      const decisionList: ApprovalDecisionPayload[] = pendingList.map((p) => {
-        const d = decisions[p.toolCallId];
-        const { key: msgKey, value: originalValue } = getMessageFromArgs(p.args);
-        const overrideArgs =
-          d.editedBody && d.editedBody !== originalValue
-            ? { [msgKey]: d.editedBody }
-            : undefined;
-
-        return {
-          tool_call_id: p.toolCallId,
-          approved: d.approved === true,
-          override_args: overrideArgs,
-          reason: d.approved ? undefined : "Denied by user",
-        };
-      });
-
       const result = await submitApprovalDecisions({
         apiBase,
         conversationId,
@@ -220,6 +239,21 @@ export function ToolApprovalCard({
       setProcessing(false);
       onProcessingChange?.(false);
     }
+  };
+
+  const handleSubmitAll = async () => {
+    if (!allDecided) return;
+    await submitDecisions(
+      pendingList.map((p) => {
+        const d = decisions[p.toolCallId];
+        return {
+          tool_call_id: p.toolCallId,
+          approved: d.approved === true,
+          override_args: overrideArgs(p.args, d),
+          reason: d.approved ? undefined : "Denied by user",
+        };
+      }),
+    );
   };
 
   // Quick actions for single item or batch
@@ -240,6 +274,26 @@ export function ToolApprovalCard({
   };
 
   const isDisabled = processing || isProcessing;
+
+  // A lead escalation asks for a person. Nothing on it can be approved or
+  // denied, so it gets one button, and that button saves at once.
+  if (pendingList.every((p) => p.toolName === LEAD_NEEDS_A_PERSON)) {
+    return (
+      <LeadNeedsPersonCard
+        items={pendingList}
+        disabled={isDisabled}
+        saving={processing}
+        onHandled={() =>
+          submitDecisions(
+            pendingList.map((p) => ({
+              tool_call_id: p.toolCallId,
+              approved: true,
+            })),
+          )
+        }
+      />
+    );
+  }
 
   return (
     <Card className="border-2 border-amber-500 bg-amber-50 dark:bg-amber-950/20">
@@ -270,7 +324,7 @@ export function ToolApprovalCard({
             isExpanded={expandedId === p.toolCallId}
             onToggleExpand={() => setExpandedId(expandedId === p.toolCallId ? null : p.toolCallId)}
             onSetDecision={(approved) => setItemDecision(p.toolCallId, approved)}
-            onSetEditedBody={(body) => setItemEditedBody(p.toolCallId, body)}
+            onSetEdit={(edit) => setItemEdit(p.toolCallId, edit)}
             disabled={isDisabled}
             showIndex={hasMultiple}
           />
@@ -322,6 +376,83 @@ export function ToolApprovalCard({
   );
 }
 
+/**
+ * A Zillow lead the lead agent could not answer alone: its question, why it
+ * asked, and anything it noted for the team. "Mark handled" closes the task
+ * and sends nothing. Handing the lead to Sernia AI is done from the message
+ * box under the conversation, not from this card.
+ */
+function LeadNeedsPersonCard({
+  items,
+  disabled,
+  saving,
+  onHandled,
+}: {
+  items: PendingApproval[];
+  disabled: boolean;
+  saving: boolean;
+  onHandled: () => void;
+}) {
+  return (
+    <Card className="border-2 border-amber-500 bg-amber-50 dark:bg-amber-950/20">
+      <CardHeader className="pb-2">
+        <div className="flex items-center gap-2">
+          <AlertCircle className="w-5 h-5 text-amber-500" />
+          <CardTitle className="text-sm font-medium">
+            Lead needs a person
+          </CardTitle>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {items.map((item) => {
+          const notes: string[] = Array.isArray(item.args?.team_notes)
+            ? item.args.team_notes
+            : [];
+          return (
+            <div
+              key={item.toolCallId}
+              className="rounded-lg border bg-background px-3 py-2 space-y-2 text-sm"
+            >
+              {item.args?.question && (
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {item.args.question}
+                </p>
+              )}
+              {item.args?.why && (
+                <p className="text-xs text-muted-foreground whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  Why: {item.args.why}
+                </p>
+              )}
+              {notes.length > 0 && (
+                <ul className="list-disc pl-5 text-xs space-y-1 [overflow-wrap:anywhere]">
+                  {notes.map((note, index) => (
+                    <li key={index}>{note}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          );
+        })}
+        <div className="flex pt-2 border-t">
+          <Button
+            size="sm"
+            onClick={onHandled}
+            disabled={disabled}
+            className="gap-1"
+          >
+            {saving ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4" />
+            )}
+            {saving ? "Saving…" : "Mark handled"}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Individual approval item with expand/collapse */
 function ApprovalItem({
   item,
@@ -330,7 +461,7 @@ function ApprovalItem({
   isExpanded,
   onToggleExpand,
   onSetDecision,
-  onSetEditedBody,
+  onSetEdit,
   disabled,
   showIndex,
 }: {
@@ -340,14 +471,22 @@ function ApprovalItem({
   isExpanded: boolean;
   onToggleExpand: () => void;
   onSetDecision: (approved: boolean) => void;
-  onSetEditedBody: (body: string) => void;
+  /** Replace this card's edit; `{}` puts the draft back. */
+  onSetEdit: (edit: MessageEdit) => void;
   disabled: boolean;
   showIndex: boolean;
 }) {
-  const { key: msgKey, value: msgValue } = getMessageFromArgs(item.args);
+  const { value: msgValue } = messageFromArgs(item.args);
   const hasMessageArg = msgValue !== "";
+  // An email with an HTML body is shown and edited as that HTML.
+  const draftHtml = htmlFromArgs(item.args);
+  const isHtml = draftHtml !== "";
+  const subject = typeof item.args?.subject === "string" ? item.args.subject : "";
+  // A Zillow lead's reply is the lead agent's draft, not Sernia AI's.
+  const author = item.toolName === LEAD_REPLY ? "The lead agent" : "Sernia AI";
   const [isEditing, setIsEditing] = useState(false);
   const editedBody = decision.editedBody ?? msgValue;
+  const isEdited = isHtml ? decision.editedHtml !== undefined : editedBody !== msgValue;
 
   // Decision indicator
   const decisionIcon =
@@ -386,63 +525,87 @@ function ApprovalItem({
 
       {/* Expanded content */}
       {isExpanded && (
-        <div className="px-3 pb-3 space-y-2 border-t">
+        <div className="px-3 pb-3 pt-2 space-y-2 border-t">
+          {/* The message, edited in a full-screen editor */}
+          {hasMessageArg && (
+            <div className="text-sm">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center gap-2">
+                  <Label className="text-muted-foreground text-xs">Message</Label>
+                  {isEdited && (
+                    <Badge
+                      variant="outline"
+                      className="text-[10px] px-1.5 py-0 border-amber-500 text-amber-600 dark:text-amber-400"
+                    >
+                      Edited
+                    </Badge>
+                  )}
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1 px-3 text-xs"
+                  onClick={() => setIsEditing(true)}
+                  disabled={disabled}
+                >
+                  <Edit3 className="w-3 h-3" />
+                  Edit
+                </Button>
+              </div>
+              {subject && (
+                <p className="mb-1 text-xs [overflow-wrap:anywhere]">
+                  <span className="text-muted-foreground">Subject:</span> {subject}
+                </p>
+              )}
+              {isHtml ? (
+                <EmailHtmlPreview html={decision.editedHtml ?? draftHtml} text={editedBody} />
+              ) : (
+                <p className="p-2 bg-muted/50 rounded border text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {editedBody}
+                </p>
+              )}
+              {isEdited && (
+                <div className="mt-1 flex items-center justify-between gap-2 text-xs text-amber-600 dark:text-amber-400">
+                  <span>Your version replaces {author === "Sernia AI" ? "Sernia AI" : "the lead agent"}&rsquo;s draft.</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 shrink-0 gap-1 px-2 text-xs"
+                    onClick={() => onSetEdit({})}
+                    disabled={disabled}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Restore draft
+                  </Button>
+                </div>
+              )}
+              <MessageEditSheet
+                open={isEditing}
+                onOpenChange={setIsEditing}
+                recipient={getToolSummary(item)}
+                draft={msgValue}
+                value={editedBody}
+                onSave={(body) => onSetEdit({ editedBody: body })}
+                html={
+                  isHtml
+                    ? {
+                        draft: draftHtml,
+                        value: decision.editedHtml ?? draftHtml,
+                        onSave: (edit) =>
+                          onSetEdit(edit ? { editedHtml: edit.html, editedBody: edit.text } : {}),
+                      }
+                    : undefined
+                }
+                author={author}
+              />
+            </div>
+          )}
+
           {/* Full args */}
           <ToolDetailBox
             label="Input"
             content={JSON.stringify(item.args, null, 2)}
           />
-
-          {/* Editable message */}
-          {hasMessageArg && (
-            <div className="text-sm">
-              <div className="flex items-center justify-between mb-1">
-                <Label className="text-muted-foreground text-xs">Message</Label>
-                {!isEditing && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-xs"
-                    onClick={() => setIsEditing(true)}
-                    disabled={disabled}
-                  >
-                    <Edit3 className="w-3 h-3 mr-1" />
-                    Edit
-                  </Button>
-                )}
-              </div>
-              {isEditing ? (
-                <div className="space-y-2">
-                  <Textarea
-                    value={editedBody}
-                    onChange={(e) => onSetEditedBody(e.target.value)}
-                    className="min-h-[80px] bg-background text-sm"
-                    disabled={disabled}
-                  />
-                  {editedBody !== msgValue && (
-                    <p className="text-xs text-amber-600 dark:text-amber-400">
-                      Modified - will override AI's suggestion
-                    </p>
-                  )}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setIsEditing(false);
-                      onSetEditedBody(msgValue);
-                    }}
-                    disabled={disabled}
-                  >
-                    Cancel edit
-                  </Button>
-                </div>
-              ) : (
-                <p className="p-2 bg-muted/50 rounded border text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {msgValue}
-                </p>
-              )}
-            </div>
-          )}
 
           {/* Approve/Deny buttons for this item */}
           <div className="flex gap-2 pt-1">
@@ -520,6 +683,7 @@ export function ToolResultCard({
   args,
   result,
   denied,
+  failed,
 }: {
   toolName: string;
   args?: Record<string, any>;
@@ -531,6 +695,7 @@ export function ToolResultCard({
    * before the flag existed.
    */
   denied?: boolean;
+  failed?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const isDenied =
@@ -539,6 +704,7 @@ export function ToolResultCard({
       result === "The tool call was denied." ||
       result.startsWith("Denied:"));
 
+  const isError = isDenied || failed;
   const isTruncated = result.length > RESULT_TRUNCATE_LIMIT;
   const displayResult = isTruncated
     ? result.slice(0, RESULT_TRUNCATE_LIMIT) + "…"
@@ -554,7 +720,7 @@ export function ToolResultCard({
     <div
       className={cn(
         "rounded-lg border text-sm overflow-hidden",
-        isDenied
+        isError
           ? "border-red-300 bg-red-50/50 dark:bg-red-950/10"
           : "border-green-300 bg-green-50/50 dark:bg-green-950/10"
       )}
@@ -564,13 +730,13 @@ export function ToolResultCard({
         onClick={() => setIsOpen(!isOpen)}
         className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted/30 transition-colors"
       >
-        {isDenied ? (
+        {isError ? (
           <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
         ) : (
           <CheckCircle2 className="w-3.5 h-3.5 text-green-500 shrink-0" />
         )}
         <span className="text-xs font-medium flex-1 text-left">
-          {isDenied ? "Denied" : "Completed"}
+          {isDenied ? "Denied" : failed ? "Failed" : "Completed"}
         </span>
         <Badge variant="outline" className="text-[10px] px-1.5 py-0">
           {toolName}
@@ -588,7 +754,7 @@ export function ToolResultCard({
             label="Output"
             content={displayResult + (isTruncated ? " (truncated)" : "")}
             color={
-              isDenied
+              isError
                 ? "text-red-600 dark:text-red-400"
                 : "text-green-700 dark:text-green-400"
             }

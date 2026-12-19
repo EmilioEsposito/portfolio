@@ -1,8 +1,9 @@
 import type { Route } from "./+types/listings";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useBlocker } from "react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useBlocker, useSearchParams } from "react-router";
 import { useAuth } from "@clerk/react-router";
 import {
+  ChevronDown,
   ExternalLink,
   Globe,
   History,
@@ -13,6 +14,7 @@ import {
   Save,
   X,
 } from "lucide-react";
+import { ShowTogether } from "~/sites/team/components/show-together";
 import { teamTitle } from "~/sites/team/lib/team-meta";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -42,7 +44,9 @@ import {
   describeHistory,
   isOffMarket,
   localToday,
+  marketDateLabel,
   newListing,
+  offMarketDateForToggle,
   problemsFrom,
   sameRules,
   sameListing,
@@ -56,7 +60,7 @@ const HISTORY_LIMIT = 50;
 
 export function meta({}: Route.MetaArgs) {
   return [
-    { title: teamTitle("Rental listing data") },
+    { title: teamTitle("Rental units") },
     {
       name: "description",
       content: "Edit each unit's listing and the showing rules.",
@@ -130,14 +134,6 @@ function RefusalBox({ refusal, onReload }: { refusal: Refusal; onReload?: () => 
   );
 }
 
-function SavedNote({ show }: { show: boolean }) {
-  return (
-    <p aria-live="polite" className="text-sm text-green-700 dark:text-green-400">
-      {show ? "Saved." : ""}
-    </p>
-  );
-}
-
 function Field({
   id,
   label,
@@ -203,6 +199,16 @@ function ZillowLinkField({
   );
 }
 
+function useSavedNotice() {
+  const [justSaved, setJustSaved] = useState(false);
+  useEffect(() => {
+    if (!justSaved) return;
+    const timeout = window.setTimeout(() => setJustSaved(false), 3000);
+    return () => window.clearTimeout(timeout);
+  }, [justSaved]);
+  return [justSaved, setJustSaved] as const;
+}
+
 /**
  * Kept at the bottom of the screen while there is something to save or say,
  * so Save and the reasons for a refusal are in reach wherever the person is
@@ -231,7 +237,7 @@ function SaveBar({
 }) {
   if (!dirty && !refusal && !justSaved) return null;
   return (
-    <div className="sticky bottom-2 z-10 space-y-2 rounded-lg border bg-background/95 p-3 shadow-md backdrop-blur supports-[backdrop-filter]:bg-background/80">
+    <div className="@container sticky bottom-2 z-10 space-y-2 rounded-lg border bg-background/95 p-3 shadow-md backdrop-blur">
       {refusal && (
         <RefusalBox
           refusal={refusal.refusal}
@@ -239,20 +245,21 @@ function SaveBar({
         />
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <div className="mr-auto">
-          <SavedNote show={justSaved && !dirty} />
-          {dirty && <p className="text-sm text-muted-foreground">Edits not saved yet.</p>}
-        </div>
+        <p role="status" className="mr-auto w-full text-sm @lg:w-auto">
+          {dirty ? "Unsaved changes" : justSaved && <span className="font-medium text-emerald-700">Saved.</span>}
+        </p>
         {dirty && (
-          <Button variant="outline" size="sm" className="gap-1.5" onClick={onReset} disabled={saving}>
-            <RotateCcw className="h-3.5 w-3.5" />
+          <Button variant="outline" size="sm" className="gap-1.5 px-2 @xs:px-3" onClick={onReset} disabled={saving}>
+            <RotateCcw className="hidden size-3.5 @xs:block" />
             {resetLabel}
           </Button>
         )}
-        <Button size="sm" className="gap-1.5" onClick={onSave} disabled={!dirty || saving}>
-          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-          {saveLabel}
-        </Button>
+        {dirty && (
+          <Button size="sm" className="gap-1.5 px-2 @xs:px-3" onClick={onSave} disabled={saving}>
+            {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="hidden size-3.5 @xs:block" />}
+            {saveLabel}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -519,27 +526,50 @@ function HistoryList({
   );
 }
 
-/** Saved changes for one subject, or everything when `subject` is null. Skipped when `enabled` is false. */
-function useHistory(subject: string | null, refreshKey: number, enabled = true) {
+function AuditHistory({ subject, saved }: { subject: string; saved: RentalListing | ShowingRules }) {
   const api = useApi();
-  const [changes, setChanges] = useState<Change[] | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
+  const [result, setResult] = useState<Result<Change[]> | null>(null);
   useEffect(() => {
-    if (!enabled) return;
+    if (!open) return;
     let current = true;
-    setLoading(true);
+    setResult(null);
     const query = new URLSearchParams({ limit: String(HISTORY_LIMIT) });
-    if (subject !== null) query.set("subject", subject);
-    api<Change[]>(`/history?${query}`).then((result) => {
-      if (!current) return;
-      setChanges(result.ok ? result.body : []);
-      setLoading(false);
+    if (!all) query.set("subject", subject);
+    api<Change[]>(`/history?${query}`).then((response) => {
+      if (current) setResult(response);
     });
     return () => {
       current = false;
     };
-  }, [api, subject, refreshKey, enabled]);
-  return { changes, loading };
+  }, [api, subject, saved, open, all]);
+
+  return (
+    <details
+      className="group border-t text-sm"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <History className="size-4" aria-hidden />
+        Audit history
+        <ChevronDown className="ml-auto size-4 group-open:rotate-180" aria-hidden />
+      </summary>
+      {open && (
+        <div className="space-y-4 py-2">
+          <label className="flex min-h-9 items-center gap-2">
+            <input type="checkbox" checked={all} onChange={(event) => setAll(event.target.checked)} className="size-4 accent-foreground" />
+            Include all units and showing rules
+          </label>
+          {result && !result.ok ? (
+            <RefusalBox refusal={result.refusal} />
+          ) : (
+            <HistoryList changes={result?.body ?? null} loading={!result} showSubject={all} />
+          )}
+        </div>
+      )}
+    </details>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -547,18 +577,20 @@ function useHistory(subject: string | null, refreshKey: number, enabled = true) 
 // ---------------------------------------------------------------------------
 
 function UnitEditor({
+  listings,
   original,
   isNew,
-  rulesNoticeHours,
+  rules,
   onSaved,
   onCancel,
   onReload,
   onDirtyChange,
   onSavingChange,
 }: {
+  listings: RentalListing[];
   original: RentalListing;
   isNew: boolean;
-  rulesNoticeHours: number;
+  rules: ShowingRules;
   onSaved: (unit: RentalListing) => void;
   onCancel: () => void;
   onReload: () => void;
@@ -569,10 +601,35 @@ function UnitEditor({
   const [draft, setDraft] = useState<RentalListing>(original);
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<{ refusal: Refusal; stale: boolean } | null>(null);
-  const [justSaved, setJustSaved] = useState(false);
-  const [historyKey, setHistoryKey] = useState(0);
-  const { changes, loading } = useHistory(original.unit, historyKey, !isNew);
+  const [justSaved, setJustSaved] = useSavedNotice();
+  const [archiveLeads, setArchiveLeads] = useState(true);
 
+  const today = localToday(rules.timezone);
+  const active = !isOffMarket(draft, today);
+  const statusChanged = draft.off_market_on !== original.off_market_on;
+  const takingOffMarket = !isNew && !active && !isOffMarket(original, today);
+  const archiveOption = useRef<HTMLLabelElement>(null);
+  useEffect(() => {
+    // Keep the default choice visible above the sticky save bar on short screens.
+    if (takingOffMarket) archiveOption.current?.scrollIntoView({ block: "nearest" });
+  }, [takingOffMarket]);
+  const scheduled = active && draft.off_market_on;
+  let statusHint = "The lead agent can offer this unit.";
+  let saveLabel = "Save";
+  if (isNew) {
+    saveLabel = "Add unit";
+    statusHint = active ? "This unit will be active when added." : "This unit will start off market.";
+  } else if (statusChanged && active && !isOffMarket(original, today)) {
+    statusHint = "Save to keep this listing active and remove the scheduled change.";
+    saveLabel = "Save & keep active";
+  } else if (statusChanged) {
+    saveLabel = active ? "Save & activate" : "Save & take off market";
+    statusHint = active
+      ? "Save to let the lead agent offer this unit."
+      : "Save to stop offers and showings. You’ll confirm any cancellations first.";
+  } else if (!active && draft.off_market_on) {
+    statusHint = `Off market since ${marketDateLabel(draft.off_market_on)}. The lead agent won’t offer this unit.`;
+  }
   const dirty = isNew || !sameListing(draft, original);
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
   // Nothing can be edited while a save is on its way: the saved result
@@ -598,7 +655,7 @@ function UnitEditor({
           })
         : api<RentalListing>(`/listings/${encodeURIComponent(original.unit)}`, {
             method: "PUT",
-            body: JSON.stringify(listingSaveBody(listing, original, agreed)),
+            body: JSON.stringify(listingSaveBody(listing, original, agreed, takingOffMarket && archiveLeads)),
           });
     let result = await send(null);
     // An off-market date that cancels booked showings is saved only with the counts
@@ -617,31 +674,70 @@ function UnitEditor({
     }
     setDraft(result.body);
     setJustSaved(true);
-    setHistoryKey((key) => key + 1);
     onSaved(result.body);
   };
 
   return (
-    <div className="space-y-4">
+    <div className="@container space-y-4">
       <fieldset disabled={saving} aria-busy={saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
       <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <CardTitle className="text-base">{isNew ? `New unit: ${original.unit}` : original.unit}</CardTitle>
-              <CardDescription>
-                {isNew ? "Not saved yet." : "Edits take effect for the lead agent as soon as they are saved."}
-              </CardDescription>
-            </div>
+        <CardHeader className="border-b p-4 @lg:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-x-4">
+            <CardTitle className="min-w-0 text-xl [overflow-wrap:anywhere]">
+              {isNew ? `New unit ${original.unit}` : original.unit}
+            </CardTitle>
+            <Label htmlFor={id("active")} className="flex min-h-11 cursor-pointer items-center gap-2.5">
+              <span className="font-semibold">{active ? "Active" : "Off market"}</span>
+              <Switch
+                id={id("active")}
+                aria-label={`Listing active for ${original.unit}`}
+                aria-describedby={id("status-hint")}
+                className="data-[state=checked]:bg-emerald-700 data-[state=unchecked]:bg-zinc-500"
+                checked={active}
+                onCheckedChange={(checked) => {
+                  setArchiveLeads(true);
+                  set("off_market_on", offMarketDateForToggle(original, checked, localToday(rules.timezone)));
+                }}
+              />
+            </Label>
           </div>
+          <CardDescription id={id("status-hint")} aria-live="polite">
+            {statusHint}
+          </CardDescription>
+          {takingOffMarket && (
+            <label ref={archiveOption} className="mt-2 flex scroll-mb-32 cursor-pointer items-start gap-2.5 rounded-md bg-muted/60 p-3 text-sm">
+              <input
+                type="checkbox"
+                checked={archiveLeads}
+                onChange={(event) => setArchiveLeads(event.target.checked)}
+                className="mt-0.5 size-4 shrink-0 accent-foreground"
+              />
+              <span>
+                <span className="block font-medium">Archive all active leads for <span className="inline-block max-w-full [overflow-wrap:anywhere]">{original.unit}</span></span>
+                <span className="text-muted-foreground">Uncheck for a temporary pause. Pending approvals stay open.</span>
+              </span>
+            </label>
+          )}
+          {scheduled && (
+            <p className="text-sm">
+              Goes off market on {marketDateLabel(scheduled)}.{" "}
+              <button
+                type="button"
+                className="cursor-pointer font-medium underline underline-offset-4"
+                onClick={() => set("off_market_on", null)}
+              >
+                Keep active
+              </button>
+            </p>
+          )}
         </CardHeader>
-        <CardContent className="space-y-6">
+        <CardContent className="space-y-6 p-4 @lg:p-6">
           <section aria-labelledby={id("offer-heading")} className="space-y-4">
             <h3 id={id("offer-heading")} className="text-sm font-semibold">
-              What is on offer
+              Lease details
             </h3>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field id={id("address")} label="Address" className="sm:col-span-2">
+            <div className="grid gap-4 @lg:grid-cols-2">
+              <Field id={id("address")} label="Address" className="@lg:col-span-2">
                 <Input
                   id={id("address")}
                   value={draft.address}
@@ -649,10 +745,9 @@ function UnitEditor({
                   onChange={(event) => set("address", event.target.value)}
                 />
               </Field>
-              <Field id={id("asking_rent")} label="Asking rent per month ($)" hint="The rent on offer for the next lease, not what the current resident pays.">
+              <Field id={id("asking_rent")} label="Monthly asking rent ($)">
                 <Input
                   id={id("asking_rent")}
-                  aria-describedby={id("asking_rent-hint")}
                   type="number"
                   inputMode="numeric"
                   min={1}
@@ -663,56 +758,10 @@ function UnitEditor({
                   }
                 />
               </Field>
-              <div className="flex items-center gap-3 self-start sm:pt-8">
-                <Switch
-                  id={id("virtual")}
-                  checked={draft.virtual_tours_allowed}
-                  onCheckedChange={(checked) => set("virtual_tours_allowed", checked)}
-                />
-                <Label htmlFor={id("virtual")}>Virtual tours allowed</Label>
-              </div>
-              <Field id={id("lease-earliest")} label="Next lease: earliest start">
-                <Input
-                  id={id("lease-earliest")}
-                  type="date"
-                  value={draft.next_lease_start_earliest ?? ""}
-                  max={draft.next_lease_start_latest ?? undefined}
-                  onChange={(event) => set("next_lease_start_earliest", event.target.value || null)}
-                />
-              </Field>
-              <Field id={id("lease-latest")} label="Next lease: latest start">
-                <Input
-                  id={id("lease-latest")}
-                  type="date"
-                  value={draft.next_lease_start_latest ?? ""}
-                  min={draft.next_lease_start_earliest ?? undefined}
-                  onChange={(event) => set("next_lease_start_latest", event.target.value || null)}
-                />
-              </Field>
-              <Field
-                id={id("off-market")}
-                label="Off market from"
-                hint="From this date the unit is no longer on offer, usually because the next lease is signed. Clear it when the unit goes back on offer."
-              >
-                <div className="flex gap-2">
-                  <Input
-                    id={id("off-market")}
-                    type="date"
-                    aria-describedby={id("off-market-hint")}
-                    value={draft.off_market_on ?? ""}
-                    onChange={(event) => set("off_market_on", event.target.value || null)}
-                  />
-                  {draft.off_market_on && (
-                    <Button variant="outline" size="sm" className="h-9" onClick={() => set("off_market_on", null)}>
-                      Clear
-                    </Button>
-                  )}
-                </div>
-              </Field>
               <Field
                 id={id("notice")}
-                label="Notice before a showing (hours)"
-                hint={`Leave empty to use the showing rules' ${rulesNoticeHours} hours. Set it when this unit's resident needs more; a shorter notice has no effect.`}
+                label="Showing notice (hours)"
+                hint={`Leave blank for the ${rules.showing_notice_hours}-hour minimum. Only longer notice applies.`}
               >
                 <Input
                   id={id("notice")}
@@ -722,18 +771,51 @@ function UnitEditor({
                   min={1}
                   max={336}
                   step={1}
-                  placeholder={String(rulesNoticeHours)}
+                  placeholder={String(rules.showing_notice_hours)}
                   value={draft.showing_notice_hours ?? ""}
                   onChange={(event) =>
-                    set(
-                      "showing_notice_hours",
-                      event.target.value === "" ? null : Math.round(Number(event.target.value)),
-                    )
+                    set("showing_notice_hours", event.target.value === "" ? null : Math.round(Number(event.target.value)))
                   }
                 />
               </Field>
+              <Field id={id("lease-earliest")} label="Earliest lease start">
+                <Input
+                  id={id("lease-earliest")}
+                  type="date"
+                  value={draft.next_lease_start_earliest ?? ""}
+                  max={draft.next_lease_start_latest ?? undefined}
+                  onChange={(event) => set("next_lease_start_earliest", event.target.value || null)}
+                />
+              </Field>
+              <Field id={id("lease-latest")} label="Latest lease start">
+                <Input
+                  id={id("lease-latest")}
+                  type="date"
+                  value={draft.next_lease_start_latest ?? ""}
+                  min={draft.next_lease_start_earliest ?? undefined}
+                  onChange={(event) => set("next_lease_start_latest", event.target.value || null)}
+                />
+              </Field>
+              <div className="flex items-center gap-3">
+                <Switch
+                  id={id("virtual")}
+                  checked={draft.virtual_tours_allowed}
+                  onCheckedChange={(checked) => set("virtual_tours_allowed", checked)}
+                />
+                <Label htmlFor={id("virtual")}>Virtual tours allowed</Label>
+              </div>
             </div>
           </section>
+
+          {active && !draft.off_market_on && (
+            <ShowTogether draft={draft} listings={listings} set={set} today={today} />
+          )}
+          {takingOffMarket &&
+            (!!Object.keys(original.show_with ?? {}).length || original.resident_policy?.mode !== "normal") && (
+              <p className="text-sm text-muted-foreground">
+                Taking this unit off market also clears its showing links and resets resident notices.
+              </p>
+            )}
 
           <section aria-labelledby={id("zillow-heading")} className="space-y-4">
             <div className="space-y-1">
@@ -787,7 +869,7 @@ function UnitEditor({
         </span>
       </p>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid min-w-0 gap-4 @2xl:grid-cols-2">
         <section
           aria-labelledby={id("public-heading")}
           className="space-y-4 rounded-xl border-2 border-sky-300 bg-sky-50/60 p-4 dark:border-sky-800 dark:bg-sky-950/20"
@@ -862,23 +944,11 @@ function UnitEditor({
           setDraft(original);
           setRefusal(null);
         }}
-        saveLabel={isNew ? "Add unit" : "Save"}
-        resetLabel={isNew ? "Cancel" : "Undo edits"}
+        saveLabel={saveLabel}
+        resetLabel={isNew ? "Cancel" : "Undo"}
       />
 
-      {!isNew && (
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <History className="h-4 w-4" aria-hidden />
-              Changes to {original.unit}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <HistoryList changes={changes} loading={loading} />
-          </CardContent>
-        </Card>
-      )}
+      {!isNew && <AuditHistory subject={original.unit} saved={original} />}
     </div>
   );
 }
@@ -907,10 +977,8 @@ function RulesEditor({
   const [newBlackout, setNewBlackout] = useState("");
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<{ refusal: Refusal; stale: boolean } | null>(null);
-  const [justSaved, setJustSaved] = useState(false);
-  const [historyKey, setHistoryKey] = useState(0);
-  const { changes, loading } = useHistory(SHOWING_RULES_SUBJECT, historyKey);
-  const today = localToday();
+  const [justSaved, setJustSaved] = useSavedNotice();
+  const today = localToday(draft.timezone);
 
   const dirty = !sameRules(draft, original);
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
@@ -941,7 +1009,6 @@ function RulesEditor({
     }
     setDraft(result.body);
     setJustSaved(true);
-    setHistoryKey((key) => key + 1);
     onSaved(result.body);
   };
 
@@ -1086,35 +1153,8 @@ function RulesEditor({
           setRefusal(null);
         }}
       />
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <History className="h-4 w-4" aria-hidden />
-            Changes to the showing rules
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <HistoryList changes={changes} loading={loading} />
-        </CardContent>
-      </Card>
+      <AuditHistory subject={SHOWING_RULES_SUBJECT} saved={original} />
     </div>
-  );
-}
-
-function AllChanges() {
-  const { changes, loading } = useHistory(null, 0);
-  return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="text-base">All changes</CardTitle>
-        <CardDescription>
-          The latest {HISTORY_LIMIT} saved changes to any unit or the showing rules, newest first.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <HistoryList changes={changes} loading={loading} showSubject />
-      </CardContent>
-    </Card>
   );
 }
 
@@ -1122,10 +1162,18 @@ function AllChanges() {
 // The page
 // ---------------------------------------------------------------------------
 
-function unitStatus(unit: RentalListing, today: string): string {
-  if (isOffMarket(unit, today)) return "Off market";
-  if (unit.off_market_on) return `Off market from ${unit.off_market_on}`;
-  return "On offer";
+function ListingStatus({ active }: { active: boolean }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex w-24 shrink-0 items-center justify-center gap-1.5 rounded-full py-1 text-xs font-semibold",
+        active ? "bg-emerald-100 text-emerald-800" : "bg-zinc-100 text-zinc-600",
+      )}
+    >
+      <span aria-hidden className={cn("size-2 rounded-full border border-current", active && "bg-current")} />
+      {active ? "Active" : "Off market"}
+    </span>
+  );
 }
 
 const LEAVE_WARNING = "You have edits that are not saved. Leave them?";
@@ -1138,12 +1186,16 @@ function RentalUnitsScreen() {
   const [draftNew, setDraftNew] = useState<RentalListing | null>(null);
   const [newName, setNewName] = useState("");
   const [newNameProblem, setNewNameProblem] = useState<string | null>(null);
-  const [tab, setTab] = useState("units");
+  const [search, setSearch] = useSearchParams();
+  const tab = search.get("view") === "rules" ? "rules" : "units";
+  useEffect(() => {
+    if (tab === "rules") setDraftNew(null);
+  }, [tab]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   // Bumped when what is on file is loaded again, so open editors start over from it.
   const [version, setVersion] = useState(0);
-  const today = localToday();
+  const [adding, setAdding] = useState(false);
 
   const load = useCallback(async () => {
     const result = await api<RentalData>("");
@@ -1164,7 +1216,8 @@ function RentalUnitsScreen() {
   // Leaving for another page inside the app (the architecture link, the sidebar, the
   // browser's back button) does not unload the document, so ask here too.
   const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname,
+    ({ currentLocation, nextLocation }) =>
+      dirty && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search),
   );
   useEffect(() => {
     if (blocker.state !== "blocked") return;
@@ -1200,8 +1253,8 @@ function RentalUnitsScreen() {
     if (!leaveEdits()) return;
     setNewNameProblem(null);
     setDraftNew(newListing(name));
-    setSelected(null);
     setNewName("");
+    setAdding(false);
   };
 
   const onUnitSaved = (saved: RentalListing) => {
@@ -1212,6 +1265,10 @@ function RentalUnitsScreen() {
     });
     setDraftNew(null);
     setSelected(saved.unit);
+    // A reciprocal save or takedown can change other listings too.
+    void api<RentalData>("").then(result => {
+      if(result.ok) setData(result.body);
+    });
   };
 
   const current = useMemo(
@@ -1234,98 +1291,140 @@ function RentalUnitsScreen() {
     );
   }
 
+  const today = localToday(data.showing_rules.timezone);
+  const activeCount = data.listings.filter((unit) => !isOffMarket(unit, today)).length;
   return (
     <Tabs
       value={tab}
-      onValueChange={(next) => {
-        if (!saving && leaveEdits()) {
-          setTab(next);
-          setDirty(false);
-        }
-      }}
-      className="mx-auto max-w-6xl space-y-4 p-4"
+      onValueChange={(next) => setSearch(next === "rules" ? { view: "rules" } : {}, { preventScrollReset: true })}
+      className="@container space-y-4"
     >
-      <TabsList>
-        <TabsTrigger value="units" disabled={saving}>Units</TabsTrigger>
+      <TabsList aria-label="Rental units" className="max-w-full [&>button]:px-2 @sm:[&>button]:px-3">
+        <TabsTrigger value="units" disabled={saving}>Unit details</TabsTrigger>
         <TabsTrigger value="rules" disabled={saving}>Showing rules</TabsTrigger>
-        <TabsTrigger value="changes" disabled={saving}>All changes</TabsTrigger>
       </TabsList>
 
       <TabsContent value="units" className="mt-0">
-        <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
-          <nav aria-label="Rental listings">
-            <fieldset disabled={saving} className="m-0 min-w-0 space-y-3 border-0 p-0">
-            <ul className="flex gap-2 overflow-x-auto pb-1 md:flex-col md:overflow-visible">
-              {data.listings.map((unit) => {
-                const active = unit.unit === selected && !draftNew;
-                return (
-                  <li key={unit.unit} className="shrink-0">
-                    <button
-                      type="button"
-                      aria-current={active ? "true" : undefined}
-                      onClick={() => selectUnit(unit.unit)}
-                      className={cn(
-                        "w-full rounded-md border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        active ? "border-primary bg-primary/10" : "hover:bg-accent",
-                      )}
-                    >
-                      <span className="block font-medium">{unit.unit}</span>
-                      <span className="block text-xs text-muted-foreground">
-                        {unitStatus(unit, today)}
-                        {unit.asking_rent ? ` · $${unit.asking_rent.toLocaleString()}` : ""}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            <form
-              className="space-y-1.5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                startNew();
-              }}
-            >
-              <Label htmlFor="new-unit-name">Add a unit</Label>
-              <div className="flex gap-2">
-                <Input
-                  id="new-unit-name"
-                  placeholder="Unit name"
-                  maxLength={120}
-                  value={newName}
-                  aria-invalid={newNameProblem ? true : undefined}
-                  aria-describedby={newNameProblem ? "new-unit-problem" : undefined}
-                  onChange={(event) => {
-                    setNewName(event.target.value);
-                    setNewNameProblem(null);
-                  }}
-                />
-                <Button type="submit" variant="outline" size="icon" className="shrink-0" aria-label="Start new unit" disabled={!newName.trim()}>
-                  <Plus className="h-4 w-4" />
-                </Button>
-              </div>
-              {newNameProblem && (
-                <p id="new-unit-problem" className="text-xs text-red-600 dark:text-red-400">
-                  {newNameProblem}
+        <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-[16rem_minmax(0,1fr)] @3xl:gap-6">
+          <nav aria-label="Rental units">
+            <fieldset disabled={saving} className="min-w-0 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-medium tabular-nums">
+                  {activeCount} of {data.listings.length} active
                 </p>
+                {!draftNew && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="gap-1.5"
+                    aria-expanded={adding}
+                    onClick={() => setAdding(!adding)}
+                  >
+                    {adding ? <X className="size-4" /> : <Plus className="size-4" />}
+                    {adding ? "Close" : "Add unit"}
+                  </Button>
+                )}
+              </div>
+              {adding && (
+                <form
+                  className="space-y-1.5 rounded-md border p-3"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    startNew();
+                  }}
+                >
+                  <Label htmlFor="new-unit-name">Unit name</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="new-unit-name"
+                      autoFocus
+                      placeholder="e.g. 12-A"
+                      maxLength={120}
+                      value={newName}
+                      aria-invalid={newNameProblem ? true : undefined}
+                      aria-describedby={newNameProblem ? "new-unit-problem" : "unit-name-hint"}
+                      onChange={(event) => {
+                        setNewName(event.target.value);
+                        setNewNameProblem(null);
+                      }}
+                    />
+                    <Button type="submit" size="sm" disabled={!newName.trim()}>Next</Button>
+                  </div>
+                  {newNameProblem && (
+                    <p role="alert" id="new-unit-problem" className="text-xs text-red-600 dark:text-red-400">
+                      {newNameProblem}
+                    </p>
+                  )}
+                  <p id="unit-name-hint" className="text-xs text-muted-foreground">You can’t rename a unit after saving.</p>
+                </form>
               )}
-              <p className="text-xs text-muted-foreground">A unit's name cannot be changed once added.</p>
-            </form>
+              <ul className="max-h-[min(12.75rem,24svh)] divide-y overflow-y-auto rounded-lg border empty:hidden @3xl:max-h-[65svh]">
+                {data.listings.map((unit) => {
+                  const current = unit.unit === selected && !draftNew;
+                  const active = !isOffMarket(unit, today);
+                  return (
+                    <li key={unit.unit}>
+                      <button
+                        type="button"
+                        aria-current={current ? "true" : undefined}
+                        onClick={() => selectUnit(unit.unit)}
+                        className={cn(
+                          "flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 border-l-[3px] py-2 pr-3 pl-2.5 text-left text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                          current ? "border-l-primary bg-accent" : "border-l-transparent hover:bg-accent/60",
+                        )}
+                      >
+                        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 @3xl:flex-col">
+                          <span className="font-semibold [overflow-wrap:anywhere]">{unit.unit}</span>
+                          {unit.asking_rent && (
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              ${unit.asking_rent.toLocaleString("en-US")}/mo
+                            </span>
+                          )}
+                          {active && Object.keys(unit.show_with ?? {}).length > 0 && (
+                            <span className="text-xs text-muted-foreground">
+                              Linked · {Object.keys(unit.show_with ?? {}).length}
+                            </span>
+                          )}
+                          {active && unit.resident_policy?.mode === "vacant" && (
+                            <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-950">
+                              Vacant · notices off
+                            </span>
+                          )}
+                          {active &&
+                            unit.resident_policy?.mode === "paused" &&
+                            unit.resident_policy.end &&
+                            unit.resident_policy.end >= today && (
+                              <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-950">
+                                Notice pause through {marketDateLabel(unit.resident_policy.end)}
+                              </span>
+                            )}
+                          {active && unit.off_market_on && (
+                            <span className="text-xs text-muted-foreground">
+                              Ends {marketDateLabel(unit.off_market_on)}
+                            </span>
+                          )}
+                        </span>
+                        <ListingStatus active={active} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             </fieldset>
           </nav>
 
           <div className="min-w-0">
             {draftNew ? (
               <UnitEditor
+                listings={data.listings}
                 key={`new-${draftNew.unit}`}
                 original={draftNew}
                 isNew
-                rulesNoticeHours={data.showing_rules.showing_notice_hours}
+                rules={data.showing_rules}
                 onSaved={onUnitSaved}
                 onCancel={() => {
                   setDraftNew(null);
                   setDirty(false);
-                  setSelected(data.listings[0]?.unit ?? null);
                 }}
                 onReload={load}
                 onDirtyChange={onDirtyChange}
@@ -1333,10 +1432,11 @@ function RentalUnitsScreen() {
               />
             ) : current ? (
               <UnitEditor
+                listings={data.listings}
                 key={`${current.unit}-${version}`}
                 original={current}
                 isNew={false}
-                rulesNoticeHours={data.showing_rules.showing_notice_hours}
+                rules={data.showing_rules}
                 onSaved={onUnitSaved}
                 onCancel={() => {}}
                 onReload={load}
@@ -1345,7 +1445,7 @@ function RentalUnitsScreen() {
               />
             ) : (
               <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-                No units on file. Add one to start.
+                No listings yet. Choose “Add unit” to create one.
               </p>
             )}
           </div>
@@ -1363,9 +1463,6 @@ function RentalUnitsScreen() {
         />
       </TabsContent>
 
-      <TabsContent value="changes" className="mt-0">
-        <AllChanges />
-      </TabsContent>
     </Tabs>
   );
 }
@@ -1374,9 +1471,9 @@ export default function SerniaRentalUnitsPage() {
   return (
     <section>
       <header className="pb-4">
-        <h2 className="text-2xl font-semibold">Rental listing data</h2>
+        <h1 className="text-2xl font-semibold tracking-tight">Rental units</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Listing facts and showing rules used by the lead agent.
+          Set availability for the lead agent and showings. Manage Zillow ads separately.
         </p>
       </header>
       <RentalUnitsScreen />

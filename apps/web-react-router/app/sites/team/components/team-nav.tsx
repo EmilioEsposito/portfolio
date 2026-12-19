@@ -1,5 +1,6 @@
 import { UserButton, useUser } from "@clerk/react-router";
-import { Globe, Menu } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, Globe, Menu } from "lucide-react";
 import { Link, useLocation, useRouteLoaderData } from "react-router";
 
 import { Button } from "~/components/ui/button";
@@ -15,6 +16,9 @@ import {
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   useSidebar,
 } from "~/components/ui/sidebar";
 import { useTeamCounts } from "~/sites/team/components/team-counts";
@@ -23,7 +27,8 @@ import { TeamWordmark } from "~/sites/team/components/team-wordmark";
 import { cn } from "~/lib/utils";
 import { isTeamAdmin } from "~/sites/team/lib/team-access";
 import { approvalsText, tasksText } from "~/sites/team/lib/team-home";
-import { isCurrentSection, TEAM_HOME, visibleSections } from "~/sites/team/lib/team-sections";
+import { LEADS_PATH } from "~/sites/team/lib/lead-inbox";
+import { isCurrentSection, isListingPage, LISTING_PAGES, TEAM_HOME, type TeamSection, visibleSections } from "~/sites/team/lib/team-sections";
 
 // The team's navigation, built from the sidebar primitives in
 // ~/components/ui/sidebar. TeamSidebar is the whole sidebar of most team
@@ -71,6 +76,48 @@ function useNavBadges(): Record<string, NavBadge> {
   return badges;
 }
 
+function ListingsMenu({ section, current }: { section: TeamSection; current: boolean }) {
+  const { state, isMobile } = useSidebar();
+  const { pathname } = useLocation();
+  const close = useCloseOnPhone();
+  const [open, setOpen] = useState(current || isMobile || !pathname.startsWith("/team/chat"));
+  if (state === "collapsed" && !isMobile) {
+    return (
+      <SidebarMenuItem>
+        <SidebarMenuButton asChild tooltip={section.title} isActive={current}>
+          <Link to={section.url}><section.icon /><span>{section.title}</span></Link>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    );
+  }
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton aria-expanded={open} onClick={() => setOpen(!open)} isActive={current && !open}>
+        <section.icon />
+        <span className={current ? "font-semibold" : undefined}>{section.title}</span>
+        <ChevronDown aria-hidden className={cn("ml-auto", !open && "-rotate-90")} />
+      </SidebarMenuButton>
+      {open && (
+        <SidebarMenuSub>
+          {LISTING_PAGES.map((page) => {
+            const active = isListingPage(page.url, pathname);
+            return (
+              <SidebarMenuSubItem key={page.url}>
+                <SidebarMenuSubButton asChild isActive={active} className="h-10 md:h-8 data-[active=true]:font-semibold">
+                  <Link to={page.url} onClick={close} aria-current={active ? "page" : undefined}>
+                    <page.icon aria-hidden />
+                    <span>{page.title}</span>
+                  </Link>
+                </SidebarMenuSubButton>
+              </SidebarMenuSubItem>
+            );
+          })}
+        </SidebarMenuSub>
+      )}
+    </SidebarMenuItem>
+  );
+}
+
 /** The team home and every section the user may open, the current one marked. */
 export function TeamNavItems() {
   const { pathname } = useLocation();
@@ -81,6 +128,7 @@ export function TeamNavItems() {
     <SidebarMenu>
       {[TEAM_HOME, ...visibleSections(admin)].map((section) => {
         const current = isCurrentSection(section, pathname);
+        if (section.url === LEADS_PATH) return <ListingsMenu key={section.url} section={section} current={current} />;
         const badge = badges[section.url];
         return (
           <SidebarMenuItem key={section.url}>

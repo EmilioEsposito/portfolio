@@ -127,7 +127,9 @@ async def conversation_id(monkeypatch):
     cid = f"test-lead-{uuid.uuid4().hex}"
     monkeypatch.setattr(listing_data, "load", AsyncMock(return_value=listing_data.Loaded()))
     monkeypatch.setattr(handle, "notify_pending_approval", AsyncMock())
-    monkeypatch.setattr(handle, "send_reply", AsyncMock(return_value="Email sent."))
+    monkeypatch.setattr(
+        handle, "send_reply", AsyncMock(return_value=handle.Delivery("Email sent."))
+    )
     yield cid
     async with AsyncSessionFactory() as session:
         await session.execute(delete(AgentConversation).where(AgentConversation.id == cid))
@@ -374,7 +376,7 @@ class TestApplyApproval:
 
         async def slow_send(route, body):
             await asyncio.sleep(0.3)  # long enough for the other request to arrive
-            return "Email sent."
+            return handle.Delivery("Email sent.")
 
         handle.send_reply.side_effect = slow_send
 
@@ -419,7 +421,7 @@ class TestApplyApproval:
         assert len(row.metadata_["approval"]) == 1
 
     @pytest.mark.asyncio
-    async def test_acknowledging_an_escalation_sends_nothing(self, conversation_id, monkeypatch):
+    async def test_marking_an_escalation_handled_sends_nothing(self, conversation_id, monkeypatch):
         row, card = await self.pending_reply(conversation_id, monkeypatch, outcome("escalate"))
         assert card["tool_name"] == handle.ASK_TEAM
 
@@ -428,7 +430,7 @@ class TestApplyApproval:
         )
 
         handle.send_reply.assert_not_called()
-        assert result["output"] == "Acknowledged."
+        assert result["output"] == "Marked handled by Pat."
 
 
 def test_only_lead_conversations_are_marked():

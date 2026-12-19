@@ -92,7 +92,7 @@ A service redeploy is required for environment changes to affect running workers
 
 ## OpenRouter dependency
 
-- Uses the existing server-side `PORTFOLIO_OPENROUTER_API_KEY`; create/manage
+- Uses `PORTFOLIO_OPENROUTER_API_KEY`, with a separate value locally and on Railway; create/manage
   operational keys at https://openrouter.ai/settings/keys. Never use the public
   demo key or a TypeSafe key here.
 - Model: `typesafe/jev-1.13`.
@@ -352,10 +352,27 @@ Reviewed labels must be explicitly promoted into a versioned regression dataset.
 
 `escalation_delivery.py` owns the database outbox. The webhook inserts its event
 with `ON CONFLICT DO NOTHING` and queues the assessment in the **same transaction**.
-A process exit after the HTTP response no longer loses the work. The scheduler
-recovers pending assessments and deliveries every 15 seconds under the existing
-background-automation opt-in policy. Immediate request dispatch still works when
-background automation is off; unattended retries require the scheduler.
+A process exit after the HTTP response no longer loses the work.
+
+Retries run on the queue's wake-up job (`escalation-outbox`, see
+[wake-up jobs](../schedulers/README.md#wake-up-jobs)), not a poll:
+
+- The first attempt runs at once: the webhook's `BackgroundTasks`
+  (`process_request`), or the caller of `dispatch`.
+- Before it, once its rows are committed, `set_backstop` makes sure the wake-up
+  runs within 15 seconds, in case the process stops before the attempt takes
+  its lease.
+- After every attempt, the wake-up moves to `next_due_at`: the earliest
+  `next_attempt_at` still waiting, or a live lease's end (a row another worker
+  holds is skipped until then). A call's `next_attempt_at` never passes its
+  request's deadline, so a call still waiting then is woken to be marked
+  `manual`.
+- With nothing waiting there is no job. It also runs 30 seconds after each
+  deploy, and the 15-minute catch-up job sets it again if a wake-up is lost.
+
+Wake-ups follow the background-automation opt-in policy. Immediate request
+dispatch still works when background automation is off; unattended retries
+require the scheduler.
 
 Migration `0032_escalation_outbox` creates three empty tables and does not backfill
 historical webhooks. Source keys use the Quo message ID (event ID fallback) or
@@ -379,13 +396,28 @@ attempt becomes `unknown`, never a fresh send. Per-recipient outcomes are:
 | `failed` | Permanent provider rejection; operator attention required. |
 | `manual` | Deadline/retry budget exhausted; inspect before any manual action. |
 | `duplicate` | Another recipient key in this request already owns this phone. |
+| `suppressed` | This phone was already called (an attempt `sending`, `accepted` or `unknown`) by another delivery in the last 30 minutes. No call is placed. |
 
-Known active executions are checked before a later request. A racing Studio 409
-(`20409`) stores the conflicting SID instead of throwing a failed-send exception.
-Only a matching `flow.data.escalation_delivery_id` can adopt that execution as this
-request's acceptance. A different incident waits; no active flow is ended or
-modified. Once that flow ends, only the blocked recipient retries. This preserves
-new danger reports instead of declaring an unrelated active call a success.
+**One call per phone per 30 minutes (`CALL_COOLDOWN`).** Just before a send, inside
+the claim transaction, a per-number advisory lock is taken and the attempts table
+is checked for any call to that number from another delivery in the window. If
+one exists the delivery is `suppressed`. This is a hard cap across sources: a burst
+of texts, or an agent escalation right after a webhook one, never rings the same
+person twice. Added after 2026-12-07, when two texts 31 seconds apart each placed
+a call round.
+
+The Twilio Studio flow places one call per execution (revision 810). Before that,
+its redial counter read `trigger.parent.parameters.run_num`, which is empty for a
+REST-triggered execution, so the `< 3` cap never tripped and the flow redialed
+until someone pressed 1. Now every no-ack, no-answer, busy or failed path goes
+straight to the "urgent alert" SMS.
+
+A Studio 409 (`20409`, an execution already active for that number) stores the
+conflicting SID instead of throwing a failed-send exception. Only a matching
+`flow.data.escalation_delivery_id` can adopt that execution as this request's
+acceptance. Otherwise the delivery waits as `blocked`; no active flow is ended or
+modified. Once that flow ends, the delivery goes back through the send check, so
+the cooldown above still applies.
 
 Connect/pool failures and 429 rejections retry with bounded backoff and Retry-After.
 Read/write timeouts, 5xx responses, malformed acceptance responses, and crash windows

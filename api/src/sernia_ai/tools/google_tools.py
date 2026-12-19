@@ -10,6 +10,7 @@ import io
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated
+from urllib.parse import quote
 
 import logfire
 import pytz
@@ -46,11 +47,15 @@ from api.src.google.gmail.service import (
     get_gmail_service,
 )
 from api.src.google.gmail.service import (
+    save_draft as _save_draft,
+)
+from api.src.google.gmail.service import (
     send_email as _send_email,
 )
 from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
 from api.src.sernia_ai.config import SUB_AGENT_MODEL
 from api.src.sernia_ai.deps import SerniaDeps
+from api.src.utils.openrouter_models import resolve_model
 
 # Reusable annotated type for tools that accept an email account override
 UserEmailAccount = Annotated[
@@ -64,13 +69,46 @@ UserEmailAccount = Annotated[
     ),
 ]
 
+# How an email's body is written. The rule lives here and nowhere else: every
+# tool that writes an email takes these two types, so the model reads the same
+# wording on each of them.
+EmailBodyText = Annotated[
+    str,
+    Field(
+        description=(
+            "The whole email as plain text. Required even when body_html is given, "
+            "because some mail apps show only this: write the same content, with each "
+            "list item or table row on its own line and each link's URL written out."
+        ),
+    ),
+]
+EmailBodyHtml = Annotated[
+    str,
+    Field(
+        description=(
+            "The same email as HTML. Give it whenever the email has structure: steps "
+            "or items to list, the same details for several items (lay those out as a "
+            "table), more than one section, or a link shown as link text. Leave it "
+            "empty for a note of one or two sentences; the text body is then sent as "
+            "written. Write simple HTML (p, ul, ol, table, a, b, with a bold line to "
+            "head a section), styled only with inline style attributes and only where "
+            "needed, such as table borders and cell padding. No images, no <style> "
+            "block, and colour only where it carries meaning. Write only the body's "
+            "content, the way an email written in Gmail looks: no <html>, <head>, "
+            "<body> or other element around the whole email, and no padding, margin, "
+            "width, background, font or colour for the email as a whole; the reader's "
+            "mail app sets those."
+        ),
+    ),
+]
+
 
 # ---------------------------------------------------------------------------
 # LLM summarization fallback
 # ---------------------------------------------------------------------------
 
 _email_summarizer = Agent(
-    SUB_AGENT_MODEL,
+    resolve_model(SUB_AGENT_MODEL),
     instructions=(
         "You are a concise email summarizer. Given an email body, produce a short "
         "summary that preserves: sender name, key questions or requests, specific "
@@ -253,8 +291,8 @@ async def send_email(
     ctx: RunContext[SerniaDeps],
     to: list[EmailStr],
     subject: str,
-    body: str,
-    body_html: str = "",
+    body: EmailBodyText,
+    body_html: EmailBodyHtml = "",
     reply_to_message_id: str = "",
 ) -> str:
     """Send an email to any recipient.
@@ -268,13 +306,6 @@ async def send_email(
         to: List of recipient email addresses (e.g. ["tenant@gmail.com"]
             or ["emilio@serniacapital.com"]).
         subject: Email subject line.
-        body: Plain-text body. Always required — used as the text/plain
-            alternative for clients that don't render HTML.
-        body_html: Optional HTML body. When provided, the email is sent as
-            multipart/alternative with both parts. Use for rich formatting
-            (tables, hyperlinks, headings, lists). Inline CSS only — many
-            mail clients strip <style> blocks. Always also provide a
-            sensible plain-text ``body``; don't rely on HTML alone.
         reply_to_message_id: Optional Gmail message ID to reply to (threads the email).
     """
     logfire.info("send_email called", to=to, subject=subject[:80], html=bool(body_html))
@@ -333,6 +364,122 @@ async def send_email(
     )
     logfire.info("send_email success", to=to_str, is_internal=routing.is_internal)
     return f"Email sent to {to_str} (message ID: {result.get('id', 'unknown')})."
+
+
+def _gmail_link(mailbox: str, place: str) -> str:
+    """A link into ``mailbox`` in Gmail on the web, e.g. ``place="drafts"``.
+
+    ``authuser`` picks the mailbox out of the accounts the browser is signed in
+    to, so the link opens the right one whatever order they were added in.
+    """
+    return f"https://mail.google.com/mail/?authuser={quote(mailbox)}#{place}"
+
+
+async def _find_message_to_reply_to(message_id: str, mailboxes: list[str]) -> tuple[str, dict]:
+    """The first of ``mailboxes`` that holds the message, with its threading headers.
+
+    ``("", {})`` when none of them does. A reply draft has to be saved in the
+    mailbox that holds the thread: Gmail's thread ID means nothing in another.
+    """
+    for mailbox in mailboxes:
+        headers = await _get_threading_headers(message_id, mailbox, missing_ok=True)
+        if headers.get("in_reply_to") and headers.get("thread_id"):
+            return mailbox, headers
+    return "", {}
+
+
+@google_toolset.tool
+async def save_email_draft(
+    ctx: RunContext[SerniaDeps],
+    to: list[EmailStr],
+    subject: str,
+    body: EmailBodyText,
+    body_html: EmailBodyHtml = "",
+    cc: list[EmailStr] | None = None,
+    reply_to_message_id: str = "",
+    draft_id: str = "",
+    user_email_account: UserEmailAccount = None,
+) -> str:
+    """Save an email as a draft in Gmail for a person to review and send. Nothing is sent.
+
+    Use this when asked for a draft in Gmail, or when the person wants to send
+    the email themselves. It never needs approval, for any recipient. To send
+    the email now, use send_email instead.
+
+    Where the draft is saved:
+    - A new email goes to the current user's own Gmail Drafts, unless
+      user_email_account names another mailbox.
+    - A reply goes into the thread of the message it answers, in the mailbox
+      that holds that message.
+
+    Tell the person which mailbox the draft is in and give them the link from
+    the result.
+
+    Args:
+        to: Recipient email addresses. May be an empty list, to leave the
+            recipient for the person to fill in.
+        subject: Email subject line. For a reply, use the original subject
+            with "Re: " in front, or Gmail will not keep it in the thread.
+        cc: Optional Cc email addresses.
+        reply_to_message_id: Optional Gmail message ID to reply to (from
+            search_emails, read_email or read_email_thread).
+        draft_id: Optional draft ID from an earlier save_email_draft result.
+            Given, that draft is replaced whole, so pass every field again,
+            not only what changed. Use it to revise a draft instead of
+            leaving a second one beside it.
+    """
+    user_email = ctx.deps.user_email
+    mailbox = str(user_email_account or user_email)
+    logfire.info(
+        "save_email_draft called",
+        to=to,
+        subject=subject[:80],
+        html=bool(body_html),
+        reply=bool(reply_to_message_id),
+        replaces=bool(draft_id),
+    )
+
+    thread_kwargs: dict = {}
+    if reply_to_message_id:
+        # The mailbox asked for first, then the two a message is usually read from.
+        candidates = list(dict.fromkeys([mailbox, user_email, SHARED_EXTERNAL_EMAIL]))
+        mailbox, thread_kwargs = await _find_message_to_reply_to(reply_to_message_id, candidates)
+        if not mailbox:
+            return (
+                f"No draft was saved: message {reply_to_message_id} was not found in "
+                f"{' or '.join(candidates)}. Check the message ID, or pass "
+                "user_email_account for the mailbox that holds it."
+            )
+
+    try:
+        draft = await _save_draft(
+            to=", ".join(addr.strip() for addr in to),
+            cc=", ".join(addr.strip() for addr in cc or []) or None,
+            subject=subject,
+            message_text=body,
+            message_html=body_html or None,
+            sender=mailbox,
+            credentials=get_delegated_credentials(user_email=mailbox, scopes=GMAIL_SCOPES),
+            draft_id=draft_id or None,
+            **thread_kwargs,
+        )
+    except HttpError as e:
+        if draft_id and e.resp.status == 404:
+            return (
+                f"No draft was saved: draft {draft_id} was not found in {mailbox}. It may "
+                "have been sent or deleted, or it is in another mailbox. Call again "
+                "without draft_id to save a new draft."
+            )
+        raise
+
+    thread_id = (draft.get("message") or {}).get("threadId")
+    link = _gmail_link(mailbox, f"all/{thread_id}" if thread_kwargs and thread_id else "drafts")
+    logfire.info("save_email_draft success", mailbox=mailbox, draft_id=draft.get("id"))
+    return (
+        f"Draft {'replaced' if draft_id else 'saved'} in {mailbox} "
+        f"(draft ID: {draft.get('id', 'unknown')}). Nothing was sent.\n"
+        f"{'It is at the bottom of the thread' if thread_kwargs else 'It is in Drafts'}: {link}"
+    )
 
 
 @google_toolset.tool

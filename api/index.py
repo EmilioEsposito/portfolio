@@ -55,7 +55,11 @@ with logfire.span("Creating AI Agent Routes"):
     from api.src.sernia_ai.routes import router as sernia_ai_router
 from api.src.agent_conversations.routes import router as agent_conversations_router
 from api.src.apscheduler_service.routes import router as apscheduler_router
-from api.src.apscheduler_service.service import get_scheduler, register_hello_apscheduler_jobs
+from api.src.apscheduler_service.service import (
+    get_scheduler,
+    register_hello_apscheduler_jobs,
+    remove_retired_jobs,
+)
 from api.src.clickup.service import register_clickup_apscheduler_jobs
 from api.src.contact.routes import router as contact_router
 from api.src.cron import router as cron_router
@@ -82,12 +86,14 @@ from api.src.showing_bookings.calendar_callback import (
 from api.src.showing_bookings.calendar_callback import (
     callback_router as showing_bookings_callback_router,
 )
+from api.src.showing_bookings.mcp_routes import mcp_router as showing_bookings_mcp_router
 from api.src.showing_bookings.public_routes import (
     public_router as showing_bookings_public_router,
 )
 from api.src.showing_bookings.routes import router as showing_bookings_router
 from api.src.team_tasks.routes import router as team_tasks_router
 from api.src.user.routes import router as user_router
+from api.src.zillow_leads.inbox import router as zillow_leads_inbox_router
 from api.src.zillow_leads.settings import router as zillow_leads_router
 
 # from api.src.future_features.schema import Query as FutureQuery, Mutation as FutureMutation
@@ -172,11 +178,14 @@ async def _apscheduler_startup_async() -> None:
             from api.src.showing_bookings.holds import register_job as register_showing_notices
 
             register_showing_notices()
-            from api.src.showing_bookings.retention import (
-                register_job as register_showing_details_removal,
+            from api.src.showing_bookings.lead_contacts import (
+                register_job as register_lead_contacts,
             )
 
-            register_showing_details_removal()
+            register_lead_contacts()
+            from api.src.apscheduler_service.wakeups import register_catch_up
+
+            register_catch_up()
 
         # Start the scheduler AFTER the span closes and with a clean OTel context.
         # APScheduler's internal event loop inherits the current trace context —
@@ -190,6 +199,7 @@ async def _apscheduler_startup_async() -> None:
                 apscheduler.start()
         finally:
             otel_context.detach(token)
+        remove_retired_jobs(apscheduler)
 
         logfire.info("APScheduler background startup completed successfully.")
     except Exception as e:
@@ -373,6 +383,7 @@ app.include_router(agent_conversations_router, prefix="/api/agent-conversations"
 # Existing clients retain their conversation URLs; both mounts share auth and handlers.
 app.include_router(agent_conversations_router, prefix="/api/sernia-ai")
 app.include_router(zillow_leads_router, prefix="/api")
+app.include_router(zillow_leads_inbox_router, prefix="/api")
 app.include_router(team_tasks_router, prefix="/api")
 app.include_router(open_phone_router, prefix="/api")
 app.include_router(cron_router, prefix="/api")
@@ -387,6 +398,9 @@ app.include_router(showing_bookings_callback_router, prefix="/api")
 # The public booking API: no sign-in, everything under /api/showing-bookings/public/,
 # and a 404 on every route while public booking is switched off.
 app.include_router(showing_bookings_public_router, prefix="/api")
+# What the Sernia MCP service may do to showings: only its own OAuth token is accepted,
+# everything under /api/showing-bookings/mcp/.
+app.include_router(showing_bookings_mcp_router, prefix="/api")
 app.include_router(apscheduler_router, prefix="/api")
 # DBOS DISABLED: See api/src/schedulers/README.md for re-enabling instructions.
 # app.include_router(dbos_router, prefix="/api")

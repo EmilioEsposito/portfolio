@@ -1,6 +1,9 @@
-"""Gmail search / read / send via Google domain-wide delegation."""
+"""Gmail search / read / draft / send via Google domain-wide delegation."""
 
 from __future__ import annotations
+
+import asyncio
+from urllib.parse import quote
 
 from googleapiclient.errors import HttpError
 
@@ -9,11 +12,13 @@ from sernia_mcp.clients.gmail import (
     extract_body,
     get_gmail_service,
     get_message,
+    get_threading_headers,
+    save_draft_via_service,
     send_email_via_service,
 )
 from sernia_mcp.clients.google_auth import get_delegated_credentials
-from sernia_mcp.core.errors import ExternalServiceError
-from sernia_mcp.core.types import EmailSendResult
+from sernia_mcp.core.errors import ExternalServiceError, NotFoundError
+from sernia_mcp.core.types import EmailDraftResult, EmailSendResult
 
 
 async def search_emails_core(
@@ -197,4 +202,74 @@ async def send_email_core(
         subject=subject,
         from_address=sender_override or user_email,
         message_id=sent.get("id") if isinstance(sent, dict) else None,
+    )
+
+
+async def save_email_draft_core(
+    to: list[str],
+    subject: str,
+    body: str,
+    *,
+    user_email: str,
+    body_html: str | None = None,
+    cc: list[str] | None = None,
+    reply_to_message_id: str | None = None,
+    draft_id: str | None = None,
+) -> EmailDraftResult:
+    """Save an email as a draft in ``user_email``'s Gmail. Nothing is sent.
+
+    A reply draft goes into the thread of ``reply_to_message_id``, which must
+    be a message in the same mailbox. With ``draft_id`` that draft's whole
+    content is replaced. Needs no approval: a draft reaches nobody until a
+    person sends it from Gmail.
+
+    Raises:
+        NotFoundError: the message to reply to, or the draft to replace, is
+            not in this mailbox. Nothing was saved.
+        ExternalServiceError: Gmail refused the request.
+    """
+    creds = get_delegated_credentials(user_email=user_email, scopes=GMAIL_SCOPES)
+    service = get_gmail_service(creds)
+
+    threading: dict[str, str] = {}
+    try:
+        if reply_to_message_id:
+            found = await asyncio.to_thread(get_threading_headers, service, reply_to_message_id)
+            if not found:
+                raise NotFoundError(
+                    f"No draft was saved: message {reply_to_message_id} was not found in "
+                    f"{user_email}. Check the message ID."
+                )
+            threading = found
+        draft = await asyncio.to_thread(
+            save_draft_via_service,
+            service,
+            to=", ".join(addr.strip() for addr in to),
+            cc=", ".join(addr.strip() for addr in cc or []) or None,
+            subject=subject,
+            message_text=body,
+            message_html=body_html or None,
+            sender=user_email,
+            draft_id=draft_id or None,
+            **threading,
+        )
+    except HttpError as exc:
+        if draft_id and exc.resp.status == 404:
+            raise NotFoundError(
+                f"No draft was saved: draft {draft_id} was not found in {user_email}. It may "
+                "have been sent or deleted. Call again without draft_id to save a new draft."
+            ) from exc
+        raise ExternalServiceError(f"Gmail draft save failed: {exc}") from exc
+
+    thread_id = (draft.get("message") or {}).get("threadId")
+    in_thread = bool(threading)
+    place = f"all/{thread_id}" if in_thread and thread_id else "drafts"
+    return EmailDraftResult(
+        mailbox=user_email,
+        draft_id=draft.get("id"),
+        thread_id=thread_id,
+        replaced=bool(draft_id),
+        in_thread=in_thread,
+        # authuser picks this mailbox out of the accounts the browser is signed in to.
+        link=f"https://mail.google.com/mail/?authuser={quote(user_email)}#{place}",
     )

@@ -375,3 +375,34 @@ def test_google_backend_credentials_and_clerk_remain_supported():
     assert web["CLERK_SECRET_KEY"] == values["CLERK_SECRET_KEY"]
     assert web["VITE_CLERK_PUBLISHABLE_KEY"] == values["VITE_CLERK_PUBLISHABLE_KEY"]
     assert not any(name.startswith("GOOGLE_") for name in web)
+
+
+@pytest.mark.parametrize("source", ["local", "railway"])
+def test_development_launcher_isolates_operations_key(source):
+    values = {
+        "PUBLIC_PORTFOLIO_OPENROUTER_API_KEY": "public",
+        "OPENROUTER_API_KEY": "ambient",
+    }
+    # Neither the ambient SDK key nor a key exported in the shell stands in for it.
+    env = config.environment("api", values, {"PORTFOLIO_OPENROUTER_API_KEY": "shell"}, source)
+    assert "PORTFOLIO_OPENROUTER_API_KEY" not in env
+    assert "OPENROUTER_API_KEY" not in env
+    for unsafe_key in ("ambient", "public"):
+        with pytest.raises(config.ConfigError, match="separate development credential"):
+            config.environment(
+                "api", dict(values, PORTFOLIO_OPENROUTER_API_KEY=unsafe_key), {}, source
+            )
+    with pytest.raises(config.ConfigError, match="separate development credential"):
+        config.environment(
+            "api",
+            {"PORTFOLIO_OPENROUTER_API_KEY": "shell-ambient"},
+            {"OPENROUTER_API_KEY": "shell-ambient"},
+            source,
+        )
+
+    values["PORTFOLIO_OPENROUTER_API_KEY"] = "operations"
+    assert (
+        config.environment("api", values, {}, source)["PORTFOLIO_OPENROUTER_API_KEY"]
+        == "operations"
+    )
+    assert "PORTFOLIO_OPENROUTER_API_KEY" not in config.environment("web", values, {}, source)

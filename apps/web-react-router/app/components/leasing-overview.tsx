@@ -9,33 +9,39 @@ import LeasingArchitecture from "~/components/leasing-architecture";
 const told: { when: string; lead: string; host: string; residents: string }[] = [
   {
     when: "A showing is booked",
-    lead: "A confirmation text with a link to cancel, then a calendar invite. Booked by email: the confirming email only, until they add their details.",
-    host: "An event on their calendar, listing who is coming.",
-    residents: "One group text, in the daytime. Nothing more when another lead joins.",
+    lead: "At once, any hour: a confirmation text with a link to cancel, then a calendar invite. Booked by email: the confirming email only, until they add their details.",
+    host: "An event on their calendar, listing who is coming. A text saying who booked, then their upcoming showings: at once from 8 AM to 9 PM, otherwise at 8 AM.",
+    residents: "A text listing every upcoming showing they have been told of, the new one marked: at once from 8 AM to 9 PM, otherwise at 8 AM. Each included apartment receives its own approximate arrival time. Joining a prepared visit sends no repeat announcement.",
   },
   {
-    when: "The evening before",
-    lead: "A reminder text. Booked by email without details: a reminder email in the same thread.",
+    when: "Another apartment is added",
+    lead: "An offer alone reserves nothing. Confirmed guests keep the same meeting place.",
+    host: "The team calendar shows the apartments and who requested each one.",
+    residents: "Only the added apartment needs a new notice. Confirmed vacancies receive none.",
+  },
+  {
+    when: "8 AM on the day",
+    lead: "A reminder text, if they booked before 8 AM, unless the 1-hour text comes within 90 minutes. Booked by email without details: a reminder email in the same thread.",
+    host: "One text with the day’s showings, in order, opening with any change from the night.",
+    residents: "A reminder text with the day’s times, and any news from the night in the same text.",
+  },
+  {
+    when: "1 hour before",
+    lead: "A text with the meeting place and the time, unless they booked less than 75 minutes before.",
     host: "",
-    residents: "A reminder text listing the next day’s showings.",
-  },
-  {
-    when: "The morning of",
-    lead: "",
-    host: "One text with the day’s showings, in order.",
     residents: "",
   },
   {
-    when: "A change within two hours of the start",
+    when: "Someone joins or cancels, or the showing gets another agent",
     lead: "",
-    host: "A text saying who joined or cancelled.",
+    host: "A text saying what changed, then their upcoming showings. The agent who lost it is told too.",
     residents: "",
   },
   {
     when: "A showing is cancelled or moved",
-    lead: "A text confirming the cancellation, and the invite is withdrawn. A move by email is confirmed in the reply.",
-    host: "The event is updated, or removed when no one is left.",
-    residents: "A text saying the showing is off, if they had been told about it.",
+    lead: "At once: a text confirming the cancellation, and the invite is withdrawn. A move by email is confirmed in the reply.",
+    host: "The event is updated, or removed when no one is left, and a text.",
+    residents: "A text saying it is off and what is still scheduled, if they had been told about it.",
   },
   {
     when: "Two hours after the start",
@@ -43,6 +49,13 @@ const told: { when: string; lead: string; host: string; residents: string }[] = 
     host: "",
     residents: "",
   },
+];
+
+// The table's columns, with the line that texts each person.
+const columns = [
+  { label: "The lead", line: "Texted from the team line", width: "w-[33%]" },
+  { label: "The showing agent", line: "Texted from the AI line", width: "w-[24%]" },
+  { label: "Current residents", line: "Texted from the team line", width: "w-[24%]" },
 ];
 
 // What the system does not do, by who does it.
@@ -59,7 +72,7 @@ const left: { who: string; items: string[] }[] = [
     items: [
       "Approve replies while approval is on, and answer what the agent hands over.",
       "Follow up when alerted: a message failed, a mobile number could not be texted, or a unit’s residents could not be looked up.",
-      "Book someone who phones, on the Booking settings tab. The same people are told.",
+      "Book someone who phones from Bookings. The same people are told.",
       "After a showing, mark who came. Someone marked as a no-show is not sent the link to apply.",
     ],
   },
@@ -74,16 +87,19 @@ export function LeasingOverview() {
       <section aria-labelledby="told-title" className="mt-9">
         <h2 id="told-title" className="font-semibold">Who hears what, and when</h2>
         <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">
-          Every text, invite and calendar event below is sent by the system. Texts go only to a lead who agreed to them, and to residents only in the daytime.
+          Every text, invite and calendar event below is sent by the system. Texts to showing agents and residents go at once from 8 AM to 9 PM; later ones wait for 8 AM and go together in one text. Texts go only to a lead who agreed to them.
         </p>
         <div className="mt-4 overflow-x-auto rounded-xl border">
           <table className="w-full min-w-[44rem] border-collapse text-left text-sm">
             <thead className="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th scope="col" className="w-[19%] px-4 py-3 font-semibold">When</th>
-                <th scope="col" className="w-[33%] px-4 py-3 font-semibold">The lead</th>
-                <th scope="col" className="w-[24%] px-4 py-3 font-semibold">The showing agent</th>
-                <th scope="col" className="w-[24%] px-4 py-3 font-semibold">Current residents</th>
+                {columns.map((column) => (
+                  <th key={column.label} scope="col" className={`${column.width} px-4 py-3 font-semibold`}>
+                    {column.label}
+                    <span className="mt-0.5 block font-normal normal-case tracking-normal">{column.line}</span>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="align-top leading-6">

@@ -37,6 +37,10 @@ class RentalListingRecord(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     unit: Mapped[str] = mapped_column(String, unique=True)
     address: Mapped[str] = mapped_column(String, default="")
+    show_with: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    resident_policy: Mapped[dict] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
     asking_rent: Mapped[int | None] = mapped_column(Integer, nullable=True)
     next_lease_start_earliest: Mapped[date | None] = mapped_column(Date, nullable=True)
     next_lease_start_latest: Mapped[date | None] = mapped_column(Date, nullable=True)

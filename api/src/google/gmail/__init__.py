@@ -10,6 +10,7 @@ from api.src.google.gmail.service import (
     get_email_content,
     get_gmail_service,
     process_single_message,
+    save_draft,
     send_email,
     setup_gmail_watch,
     stop_gmail_watch,
@@ -17,6 +18,7 @@ from api.src.google.gmail.service import (
 
 __all__ = [
     "send_email",
+    "save_draft",
     "get_gmail_service",
     "setup_gmail_watch",
     "stop_gmail_watch",

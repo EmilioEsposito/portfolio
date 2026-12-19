@@ -23,3 +23,8 @@ Fill these in whatever the action:
   - When a confirmed tour is rescheduled or cancelled, add a note with the old
     time and the new one, if any.
 - `reason`: one or two sentences on why you chose this action.
+
+For an extra apartment on the same visit, keep the original unit in
+`lead.unit`. Use `tour.offered_units` for suggestions. Record only accepted
+extras in `tour.additional_units` when confirming the time. Never include
+a merely suggested apartment in the confirmed list.

@@ -35,7 +35,7 @@ function pick(data: Settings): Settings {
   };
 }
 
-export const meta = () => [{ title: teamTitle("Lead agent settings") }];
+export const meta = () => [{ title: teamTitle("AI lead agent") }];
 
 async function refusal(response: Response): Promise<string> {
   const body = await response.json().catch(() => null);
@@ -53,7 +53,7 @@ function LeadSettingsForm() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const dirty = Boolean(saved && form && settingKeys.some((key) => saved[key] !== form[key]));
-  const valid = Boolean(form && Number.isInteger(form.debounce_seconds) && form.debounce_seconds >= 60 && form.debounce_seconds <= 3600);
+  const valid = Boolean(form && Number.isInteger(form.debounce_seconds) && form.debounce_seconds >= 0 && form.debounce_seconds <= 3600);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -116,8 +116,8 @@ function LeadSettingsForm() {
 
   return (
     <section className="max-w-2xl">
-      <h2 className="text-2xl font-semibold">Agent settings</h2>
-      <p className="mt-2 text-sm leading-6 text-muted-foreground">These settings apply to the Zillow Leads Agent only.</p>
+      <h1 className="text-2xl font-semibold tracking-tight">AI lead agent</h1>
+      <p className="mt-2 text-sm leading-6 text-muted-foreground">Choose when the AI can reply to Zillow leads and when it needs your approval.</p>
       {loading && <p role="status" className="mt-6 flex items-center gap-2 text-sm"><Loader2 className="size-4 animate-spin" aria-hidden="true" />Loading settings…</p>}
       {error && <div role="alert" className="mt-5 rounded-lg border border-destructive/50 p-4 text-sm">
         <p>{error}</p>
@@ -152,14 +152,14 @@ function LeadSettingsForm() {
                     ? "Human approval is on, so these replies wait for the team too. Turn it off to choose."
                     : "Unticked replies wait for the team. A reply that books or reschedules is sent only if it states the new time."}
                 </p>
-                {booksShowings === false && <p className="mt-2 text-sm leading-6 text-muted-foreground">Replies do not change showings right now: the lead agent’s switch in <Link to="/team/leads/bookings" className="text-foreground underline underline-offset-4">Booking settings</Link> is off.</p>}
+                {booksShowings === false && <p className="mt-2 text-sm leading-6 text-muted-foreground">To let replies change showings, enable the lead agent in <Link to="/team/leads/bookings?view=settings" className="text-foreground underline underline-offset-4">booking settings</Link>.</p>}
               </fieldset>
             </div>
             <div className="space-y-2">
               <Label htmlFor="lead-debounce">Wait before processing a thread (seconds)</Label>
-              <p id="debounce-help" className="text-sm leading-6 text-muted-foreground">Group messages arriving close together into one response. Choose 60–3,600 seconds.</p>
-              <Input id="lead-debounce" type="number" min={60} max={3600} step={1} required className="max-w-40" value={form.debounce_seconds} aria-describedby="debounce-help" aria-invalid={!valid} onChange={(event) => { setForm({ ...form, debounce_seconds: Number(event.target.value) }); setSuccess(false); }} />
-              {!valid && <p className="text-sm text-destructive">Enter a whole number from 60 to 3,600.</p>}
+              <p id="debounce-help" className="text-sm leading-6 text-muted-foreground">Group messages arriving close together into one response. Choose 0–3,600 seconds. Use 0 to skip the wait.</p>
+              <Input id="lead-debounce" type="number" min={0} max={3600} step={1} required className="max-w-40" value={Number.isNaN(form.debounce_seconds) ? "" : form.debounce_seconds} aria-describedby="debounce-help" aria-invalid={!valid} onChange={(event) => { setForm({ ...form, debounce_seconds: event.target.valueAsNumber }); setSuccess(false); }} />
+              {!valid && <p className="text-sm text-destructive">Enter a whole number from 0 to 3,600.</p>}
             </div>
           </fieldset>
           {automationEnabled === false && <p className="rounded-lg bg-muted p-3 text-sm leading-6 text-muted-foreground">Automated runs are currently disabled. Saving these settings does not enable the <Link to="/team/settings" className="text-foreground underline underline-offset-4">shared automation switch</Link>.</p>}

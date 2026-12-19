@@ -7,8 +7,8 @@
  */
 import type { Page } from "@playwright/test";
 
-import { formatDay, formatWhen } from "../../app/sites/sernia-public/lib/showing-booking-page.ts";
-import { expect, readRows, resetDatabase, sentTokens, test } from "./fixtures.ts";
+import { formatDay, formatWhen, formatTime } from "../../app/sites/sernia-public/lib/showing-booking-page.ts";
+import { expect, pairUnits, readRows, resetDatabase, sentTokens, test } from "./fixtures.ts";
 import { TEAM_PHONE, UNIT } from "./setup.ts";
 
 const PAGE = `/showings/${UNIT}`;
@@ -38,6 +38,18 @@ async function fillDetails(page: Page, details: { name: string; mobile: string; 
 
 function ticks(page: Page) {
   return page.getByRole("group", { name: "To book online, tick each box" }).getByRole("checkbox");
+}
+
+/**
+ * Whether the API texts a host now: from 8 AM to 9 PM in the showing rules'
+ * time zone (api/src/showing_bookings/residents.py next_daytime). Later, the
+ * text waits for 8 AM, and the run's clock is the real one.
+ */
+function hostTextsNow(): boolean {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" }).format(new Date()),
+  );
+  return hour >= 8 && hour < 21;
 }
 
 test("book a showing through to the confirmation screen", async ({ page }) => {
@@ -109,12 +121,18 @@ test("book a showing through to the confirmation screen", async ({ page }) => {
     ["pets", PETS],
   ]);
 
+  const daytime = hostTextsNow();
   expect(rows.notices.map((n) => [n.kind, n.status])).toEqual([
     ["prospect_confirmation", "captured"],
     ["host_event", "held"],
     ["prospect_invite", "held"],
     ["resident_new_showing", "held"],
+    // Every booking texts the host at once in the daytime, and at 8 AM after 9 PM.
+    ["host_late_join", daytime ? "captured" : "pending"],
   ]);
+  expect(rows.notices[4].body).toContain("booked your showing of");
+  // The upcoming showings are added when the text goes.
+  if (daytime) expect(rows.notices[4].body).toContain("Your upcoming showings:");
   const text = rows.notices[0];
   expect(text.recipient).toBe("+14125550117");
   expect(text.body).toContain(`Sernia Capital: your in-person showing is booked for ${picked}`);
@@ -123,7 +141,7 @@ test("book a showing through to the confirmation screen", async ({ page }) => {
   const resident = rows.notices[3];
   expect(resident.recipient).toBe("+14125550180");
   expect(resident.also_to).toEqual([]);
-  expect(resident.body).toContain("We've scheduled an in-person showing of your home at 900 Example Ave (unit 900-01)");
+  expect(resident.body).toContain("Automated showing alert: We've scheduled an in-person showing of your unit on");
 });
 
 test("a missed tick is marked and nothing is booked until it is ticked", async ({ page }) => {
@@ -237,15 +255,27 @@ test("cancel from the confirmation screen's link", async ({ page }) => {
     ["Sam Rivera", "cancelled", "prospect"],
   ]);
   // The event, invite and resident text were still held, so they are stopped, and the
-  // resident, never told, gets no cancellation text.
+  // resident, never told, gets no cancellation text. In the daytime the host's text
+  // about the booking went (captured here), so the host is told of the cancellation
+  // too; after 9 PM it was still waiting, so it is stopped and the host hears nothing.
+  const hostTold = hostTextsNow();
   expect(rows.notices.map((n) => [n.kind, n.status])).toEqual([
     ["prospect_confirmation", "captured"],
     ["host_event", "cancelled"],
     ["prospect_invite", "cancelled"],
     ["resident_new_showing", "cancelled"],
-    ["prospect_cancelled", "captured"],
+    ...(hostTold
+      ? [
+          ["host_late_join", "captured"],
+          ["prospect_cancelled", "captured"],
+          ["host_late_cancel", "captured"],
+        ]
+      : [
+          ["host_late_join", "cancelled"],
+          ["prospect_cancelled", "captured"],
+        ]),
   ]);
-  const text = rows.notices[4];
+  const text = rows.notices[5];
   expect(text.recipient).toBe("+14125550121");
   expect(text.body).toBe(
     `Sernia Capital: your showing on ${picked} at 900 Example Ave (unit 900-01) is cancelled. ` +
@@ -260,4 +290,31 @@ test("cancel from the confirmation screen's link", async ({ page }) => {
   const unknown = await page.goto("/showings/cancel/not-a-real-token");
   expect(unknown?.status()).toBe(404);
   await expect(page.getByRole("heading", { level: 1, name: "We couldn't find this booking" })).toBeVisible();
+});
+
+test("a mobile guest joining through another building sees the original front door", async ({ page }) => {
+  const { starts_at } = pairUnits();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/showings/902-03");
+  const time = formatTime(starts_at, "America/New_York");
+  await page
+    .getByRole("group", { name: /^Times on / })
+    .getByRole("button", { name: time + " Suggested", exact: true })
+    .click();
+  await expect(page.getByText(/Meet outside the front entrance/)).toContainText("900 Example Ave");
+  const extra = page.getByRole("checkbox", { name: /900 Example Ave/ });
+  await expect(extra).not.toBeChecked();
+  await extra.check();
+  await fillDetails(page, { name: "Sam Lee", mobile: "412-555-0181", email: "sam@example.com" });
+  for (const box of await ticks(page).all()) await box.check();
+  await page.getByRole("button", { name: "Book in-person showing" }).click();
+  await expect(page.getByRole("heading", { name: "Your showing is booked" })).toBeVisible();
+  await expect(page.getByText("Front entrance of 900 Example Ave")).toBeVisible();
+  await expect(page.getByText("Viewing 902-03, 900-01")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const rows = readRows();
+  expect(rows.showings).toHaveLength(1);
+  expect(rows.attendees).toHaveLength(2);
+  expect(rows.notices.filter((n) => n.kind === "resident_new_showing")).toHaveLength(2);
+  expect(rows.notices.some((n) => n.status === "sent")).toBe(false);
 });

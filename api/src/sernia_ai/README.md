@@ -13,19 +13,27 @@ listing data and consult the same leasing policy, but it does not receive those
 queued threads. Lead approvals are handled by `../zillow_leads/handle.py`, without
 resuming the general agent.
 
+A person can hand a lead to the general agent. A message typed in a lead
+conversation opens a new chat whose first message is their words followed by
+the lead context (`lead_hand_off.py`); the lead conversation is not continued.
+Nothing starts until the person sends that message, and the new chat is an
+ordinary one: every gated tool waits for approval. See
+[Handing a lead to the general agent](../zillow_leads/README.md#handing-a-lead-to-the-general-agent).
+
 ## Where to work
 
 | Concern | Owner |
 | --- | --- |
 | General agent, tools, memory, model selection | `general_agent.py`, `instructions.py`, `tools/`, `model_config.py` |
 | Lead case, reply decision, fixed recipient, approval | [`../zillow_leads/`](../zillow_leads/README.md) |
+| Lead hand-off to the general agent: its opening block and the chat endpoint's `handoff_from` | `lead_hand_off.py`, `routes.py`; the lead side is `../zillow_leads/handoff.py` |
 | Listing schema, validation, history, HTTP API | [`../rental_listings/`](../rental_listings/README.md) |
 | Listing editor | `/team/leads/listings`; standalone page with Sernia authentication |
 | Lead batching and email approval | `/team/leads/settings`; dedicated agent settings; separate from general automation |
 | Zillow email queue | [`../zillow_leads/queue.py`](../zillow_leads/QUEUE.md) |
 | General-agent SMS and scheduled triggers | [`triggers/`](triggers/README.md) |
 | Offline lead evaluations and private review data | [`../zillow_leads/evals/`](../zillow_leads/evals/README.md) |
-| Showing bookings, shared calendars, resident notice | [Issue #368](https://github.com/EmilioEsposito/portfolio/issues/368), planned; `../zillow_leads/tours.py` is the integration boundary |
+| Showing bookings, shared calendars, resident notice | [`../showing_bookings/`](../showing_bookings/README.md); the general agent reads, books and cancels through `tools/showing_tools.py` |
 
 The retired `api/src/zillow_email/` implementation has been removed. Active queue
 names such as `zillow_email_jobs` are retained; they are not legacy runtime code.
@@ -57,11 +65,11 @@ unless explicitly stated otherwise.
 
 | Model | Gateway | Key | Model string |
 |-------|---------|-----|--------------|
-| GPT-6 Luna (default) / GPT-5.6 Luna | **OpenRouter** | `PORTFOLIO_OPENROUTER_API_KEY` → bridged to `OPENROUTER_API_KEY` in `api/__init__.py` | `openrouter:openai/gpt-6-luna` / `openrouter:openai/gpt-5.6-luna` |
+| GPT-6 Luna (default) / GPT-5.6 Luna | **OpenRouter** | `PORTFOLIO_OPENROUTER_API_KEY` (its own value in each environment) | `openrouter:openai/gpt-6-luna` / `openrouter:openai/gpt-5.6-luna` |
 | Claude Sonnet 4.6 / Opus 4.7 | **OpenRouter** | same | `openrouter:anthropic/claude-sonnet-4.6` / `openrouter:anthropic/claude-opus-4.7` |
 | Sub-agents (summarize / compact) | **OpenRouter** | same | `openrouter:anthropic/claude-haiku-4.5` |
-| Default escalation assessor (Luna, low) | **OpenRouter** | `PORTFOLIO_OPENROUTER_API_KEY` | `openai/gpt-5.6-luna` |
-| Optional Jev escalation classifier | **OpenRouter Decisions** | `PORTFOLIO_OPENROUTER_API_KEY` | `typesafe/jev-1.13` |
+| Default escalation assessor (Luna, low) | **OpenRouter** | Same operations key as above | `openai/gpt-5.6-luna` |
+| Optional Jev escalation classifier | **OpenRouter Decisions** | Same operations key as above | `typesafe/jev-1.13` |
 
 All runtime inference uses OpenRouter, including demo, email classification,
 and escalation calls. Claude selections keep their model identities; direct
@@ -274,6 +282,7 @@ The agent operates in three modalities, each with distinct behavior:
 - **Internal/external SMS separation** — Routing keeps internal phone numbers out of external threads; mixed internal+external **group texts** are hard-blocked deterministically — a group is always all-internal or all-external (see [`tools/README.md`](tools/README.md))
 - **Unit isolation** — Cross-unit tenant group texts blocked; roommates within a unit share one group thread (see [`tools/README.md`](tools/README.md))
 - **HITL approval** — External SMS, emails, task deletion, contact updates/deletes, and calendar writes (create or delete) for events with external attendees require human approval. Internal-only calendar writes are not gated. The dedicated Zillow Leads Agent has its own approval setting, enabled by default. Its explicit automatic mode never grants tool permissions to the general agent. Its delivery path is described in the [lead-agent guide](../zillow_leads/README.md#runtime-boundaries).
+- **Showings** — `showing_book` and `showing_cancel` always wait for a person's approval. Their first call changes nothing and answers with what the booking or cancellation would do and who would be told; the agent calls again with that text as `effect`, so the card states it, and nothing happens if it changed by the time it is approved. `texts_accepted` is set only on the word of the person in the chat. Bookings go through the Booking settings tab's own code (`team_actions.book_for_caller`, `cancelling`), so the booking service's checks, holds and send mode apply. See [`tools/README.md`](tools/README.md).
 - **Universal kill switch** — DB-backed toggle disables all automated triggers
 - **Rate limiting** — Per-source cooldowns prevent runaway trigger loops
 - **Repeat-call loop breaker** — A tool call that fails identically twice in one run gets a "STOP, change approach" instruction appended to the error, so the agent can't spend its whole request budget re-sending arguments that already failed. See [`tools/README.md`](tools/README.md#repeat-call-loop-breaker-_loggingpy)
@@ -309,8 +318,8 @@ The same principle applies to all knowledge-repo content: `MEMORY.md` reads are 
 
 The agent can call `list_message_templates` / `send_templated_message` to send exact,
 code-owned reminders without HITL. SMS, email and dual delivery are supported.
-The USPS forwarding template validates fresh lease dates in Quo; general send tools
-retain approval gates. See [fixed-message policy](messaging/README.md).
+Scheduled Checks uses Quo dates for a 50-day team review and a 21-day individual
+USPS text. The template validates fresh contacts. General send tools retain approval gates. See [fixed-message policy](messaging/README.md).
 
 SMS reply delivery and current Quo group-history support are documented in
 [tools/README.md](tools/README.md#automatic-sms-replies) and

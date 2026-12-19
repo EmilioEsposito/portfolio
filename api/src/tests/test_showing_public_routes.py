@@ -181,7 +181,7 @@ async def test_the_unit_page_shows_what_the_form_needs_and_nothing_more(world):
     assert "Reply STOP to opt out" in page["consent_small_print"]
     assert page["turnstile_site_key"] == turnstile.TEST_SITE_KEY
     first = page["offers"][0]
-    assert set(first) == {"start", "join", "preferred", "places_left"}
+    assert set(first) == {"start", "join", "preferred", "places_left", "meeting", "also_show"}
     assert first["places_left"] == 4
     raw = answer.text
     assert page["address"] == ADDRESS
@@ -574,7 +574,12 @@ async def test_a_corrected_mobile_gets_the_confirmation_and_the_held_notices(wor
     await world.send_pending(NOW + timedelta(minutes=1))
     _, (alex,), notices = await rows()
     assert alex.attention_reason == "confirmation_undelivered"
-    assert [n.status for n in notices[1:]] == ["cancelled", "cancelled"]
+    # The event and the invite are stopped; the host's text that Alex booked went at once.
+    assert [(n.kind, n.status) for n in notices[1:]] == [
+        ("host_event", "cancelled"),
+        ("prospect_invite", "cancelled"),
+        ("host_late_join", "captured"),
+    ]
 
     fixed = await post(
         world, f"{PUBLIC}/bookings/mobile", {"cancel_token": token, "mobile": "(412) 555-0118"}

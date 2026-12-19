@@ -103,6 +103,47 @@ async def read_showing_rules(session: AsyncSession, *, lock: bool = False) -> Sh
     return rules
 
 
+async def _sync_pairs(
+    session: AsyncSession,
+    listing: RentalListing,
+    old: RentalListingRecord | None,
+    changed_by: str,
+    source: str | None,
+) -> None:
+    """Apply both directions in one transaction, including unlinking on takedown."""
+    before = old.show_with if old else {}
+    names = set(before) | set(listing.show_with)
+    if listing.off_market_on:
+        names.update(
+            await session.scalars(
+                select(RentalListingRecord.unit).where(
+                    RentalListingRecord.show_with.has_key(listing.unit)
+                )
+            )
+        )
+    for name in sorted(names):
+        other = await _record(session, name, lock=True)
+        link = listing.show_with.get(name)
+        if other is None or other.unit != name or (link and other.off_market_on):
+            raise RentalDataInvalid([f"Choose an active rental unit instead of {name}."])
+        links = dict(other.show_with)
+        if link and link.reciprocal:
+            links[listing.unit] = link.model_dump()
+        elif listing.off_market_on or before.get(name, {}).get("reciprocal"):
+            links.pop(listing.unit, None)
+        if links != other.show_with:
+            other.show_with = links
+            session.add(
+                RentalListingChange(
+                    listing_id=other.id,
+                    subject=name,
+                    snapshot=_as_listing(other).model_dump(mode="json"),
+                    changed_by=changed_by,
+                    source=source,
+                )
+            )
+
+
 async def save_listing(
     session: AsyncSession, listing: RentalListing, *, changed_by: str, source: str | None = None
 ) -> None:
@@ -116,15 +157,20 @@ async def save_listing(
     """
     if problems := listing_problems(listing):
         raise RentalDataInvalid(problems)
-    values = listing.model_dump(mode="python")
-    values["preferred_showing_times"] = listing.model_dump(mode="json")["preferred_showing_times"]
-    if listing.off_market_on is not None:
-        # Imported here: showing bookings read listings through this module.
-        from api.src.showing_bookings import cancelling
+    from api.src.showing_bookings import cancelling
 
-        # The shared booking lock before the listing's own, as every off-market save takes them.
-        await cancelling.lock_bookings(session)
+    await cancelling.lock_bookings(session)
+    if listing.off_market_on:
+        # A new leasing season starts with a fresh review.
+        from api.src.rental_listings.schema import ResidentPolicy
+
+        listing = listing.model_copy(update={"show_with": {}, "resident_policy": ResidentPolicy()})
+    values = listing.model_dump(mode="python")
+    for key in ("show_with", "resident_policy"):
+        values[key] = listing.model_dump(mode="json")[key]
+    values["preferred_showing_times"] = listing.model_dump(mode="json")["preferred_showing_times"]
     record = await _record(session, listing.unit, lock=True)
+    await _sync_pairs(session, listing, record, changed_by, source)
     if record is None:
         record = RentalListingRecord(**values)
         session.add(record)

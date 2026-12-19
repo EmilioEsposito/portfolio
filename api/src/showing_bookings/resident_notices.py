@@ -8,16 +8,18 @@
   the host's event, and stopped with it. A unit with no resident on a current
   lease gets nothing. A lookup that went wrong queues nothing and marks the
   showing for the team (``showings.resident_attention``); the booking stands.
-- ``queue_cancellation``: when a showing is cancelled, if the residents' text
-  went out (sent or captured), may have (unknown), or is being sent now. One
-  that never went out was stopped with the showing's other notices, and the
-  residents hear nothing.
+- ``queue_cancellation``: when a showing is cancelled, if a residents' text that
+  told them of it (its announcement, or one that listed it) went out (sent or
+  captured), may have (unknown), or is being sent now. One that never went out
+  was stopped with the showing's other notices, and the residents hear nothing.
 - ``hand_over``: the residents' text held behind a confirmation that will not
   be delivered waits instead for another booked person's confirmation, so a
   showing that still goes ahead is still announced.
 
 Both texts carry the showing rules' time zone, and the outbox sends them only
-from 8 AM to 9 PM there.
+from 8 AM to 9 PM there. Each is written when it goes, together with every other
+residents' text due for the unit then (``digests.py``): the unit's upcoming
+showings they have been told of, with the new ones and the cancelled ones.
 """
 
 from datetime import datetime
@@ -28,7 +30,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.rental_listings.schema import ShowingRules
-from api.src.showing_bookings import host_event, outbox, residents, wording
+from api.src.showing_bookings import host_event, outbox, resident_texts, residents
 from api.src.showing_bookings.models import Showing, ShowingAttendee, ShowingNotice
 from api.src.showing_bookings.schema import TextPayload
 
@@ -40,14 +42,16 @@ async def find_for(unit: str, start: datetime, rules: ShowingRules) -> residents
     return await residents.find(unit, day)
 
 
-def _visit(showing: Showing, timezone: str) -> wording.Visit:
-    return wording.Visit(
-        unit=showing.unit,
-        address=showing.address,
-        starts_at=showing.starts_at,
-        ends_at=showing.ends_at,
-        timezone=timezone,
-    )
+def mark_problem(showing: Showing, unit: str, problem: str) -> None:
+    stops = showing.itinerary
+    if unit in stops:
+        showing.stops = {**stops, unit: {**stops[unit], "attention": problem, "resolved_at": None}}
+    if unit == showing.unit:
+        showing.resident_attention = problem
+
+
+def recipient_key(showing: Showing, unit: str, base: str = residents.RECIPIENT_KEY) -> str:
+    return base if unit == showing.unit else f"{base}:{unit}"
 
 
 async def queue_new_showing(
@@ -58,6 +62,8 @@ async def queue_new_showing(
     rules: ShowingRules,
     now: datetime,
     waits_for_notice_id: int | None,
+    unit: str | None = None,
+    owner: int | None = None,
 ) -> ShowingNotice | None:
     """The residents' text for a new showing, in the caller's transaction.
 
@@ -65,8 +71,9 @@ async def queue_new_showing(
     text); with None it is due at once, in the daytime. Returns the notice, or
     None for a vacant unit or a lookup that went wrong (the showing is marked).
     """
+    unit = unit or showing.unit
     if found.problem is not None:
-        showing.resident_attention = found.problem
+        mark_problem(showing, unit, found.problem)
         logfire.warn(
             "showing residents not texted: lookup problem",
             showing_id=showing.id,
@@ -79,12 +86,14 @@ async def queue_new_showing(
     return await outbox.enqueue(
         session,
         kind=residents.NEW_SHOWING_KIND,
+        booking_owner=owner,
         channel="sms",
         showing_id=showing.id,
         recipient=first,
-        recipient_key=residents.RECIPIENT_KEY,
+        recipient_key=recipient_key(showing, unit),
+        resident_unit=unit,
         payload=TextPayload(
-            body=wording.resident_new_showing_text(_visit(showing, rules.timezone)),
+            body=residents.text_for(residents.NEW_SHOWING_KIND, showing, rules.timezone),
             also_to=others,
             daytime_timezone=rules.timezone,
         ),
@@ -93,30 +102,17 @@ async def queue_new_showing(
     )
 
 
-def _went_out():
-    """A notice that went out, may have, or is being sent now."""
-    return ShowingNotice.status.in_(["sent", "captured", "unknown"]) | (
-        (ShowingNotice.status == "pending") & ShowingNotice.sending_started_at.is_not(None)
-    )
-
-
 async def queue_cancellation(
-    session: AsyncSession, showing: Showing, *, now: datetime
+    session: AsyncSession, showing: Showing, *, now: datetime, unit: str | None = None
 ) -> ShowingNotice | None:
     """The residents' cancellation text, when they were told of the showing.
 
     Called after the showing's unsent notices were stopped. Goes to the same
     numbers as the first text, due now and sent in the daytime.
     """
-    told = await session.scalar(
-        select(ShowingNotice)
-        .where(
-            ShowingNotice.showing_id == showing.id,
-            ShowingNotice.kind == residents.NEW_SHOWING_KIND,
-            _went_out(),
-        )
-        .limit(1)
-    )
+    # The text that told them: its announcement, or one that listed it.
+    unit = unit or showing.unit
+    told = await resident_texts.telling_notice(session, showing.id, unit=unit)
     if told is None:
         return None
     first = TextPayload.model_validate(told.payload)
@@ -127,9 +123,10 @@ async def queue_cancellation(
         channel="sms",
         showing_id=showing.id,
         recipient=told.recipient,
-        recipient_key=residents.RECIPIENT_KEY,
+        recipient_key=recipient_key(showing, unit),
+        resident_unit=unit,
         payload=TextPayload(
-            body=wording.resident_cancelled_text(_visit(showing, timezone)),
+            body=residents.text_for(residents.CANCELLED_KIND, showing, timezone),
             also_to=first.also_to,
             daytime_timezone=first.daytime_timezone,
         ),

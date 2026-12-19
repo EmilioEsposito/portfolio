@@ -262,11 +262,15 @@ async def test_a_cancellation_while_the_notices_are_still_held(world):
     await cancel(world, alex["cancel_token"])
 
     _, _, notices = await rows()
+    # The host was texted that Alex booked (captured: not on the test list), so they
+    # are told Alex cancelled too.
     assert statuses(notices) == [
         ("prospect_confirmation", "sent"),
         ("host_event", "cancelled"),
         ("prospect_invite", "cancelled"),
+        ("host_late_join", "captured"),
         ("prospect_cancelled", "sent"),
+        ("host_late_cancel", "captured"),
     ]
     assert notices[1].last_error == cancelling.STOPPED_NOTE
     # Nothing was created, so nothing is cancelled on a calendar.
@@ -333,6 +337,8 @@ async def test_a_place_freed_is_offered_again_and_a_cancelled_showing_frees_the_
         "join": True,
         "preferred": False,
         "places_left": 3,
+        "meeting": "320 Example St",
+        "also_show": [],
     }
 
     await cancel(world, robin["cancel_token"])
@@ -373,6 +379,8 @@ async def test_no_cancel_answer_shows_another_attendee(world):
         "corrections_left",
         "started",
         "cancelled_by_team",
+        "meeting",
+        "requested_units",
     }
 
 
@@ -698,12 +706,12 @@ class FailingOnceTexts(RecordingTextSender):
         super().__init__()
         self.number, self.hook = number, hook
 
-    async def send_text(self, to, body):
+    async def send_text(self, to, body, *, line="team"):
         if self.hook is not None and to == self.number:
             hook, self.hook = self.hook, None
             await hook()
             raise NotSent("quo_unavailable", "Quo could not be reached.", retryable=True)
-        return await super().send_text(to, body)
+        return await super().send_text(to, body, line=line)
 
 
 @pytest.mark.asyncio

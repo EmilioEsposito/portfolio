@@ -51,6 +51,7 @@ Signed-in Sernia users only, on every route.
 """
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import logfire
 from clerk_backend_api import User
@@ -75,6 +76,8 @@ from api.src.showing_bookings import (
     connections,
     google_oauth,
     holds,
+    itinerary,
+    lines,
     open_times,
     team_actions,
     wording,
@@ -248,7 +251,12 @@ async def update_settings(
 async def list_notices(session: DBSession, limit: int = Query(100, ge=1, le=500)):
     holder = aliased(ShowingNotice)
     rows = await session.execute(
-        select(ShowingNotice, Showing.unit, Showing.starts_at, holder.delivered_at)
+        select(
+            ShowingNotice,
+            func.coalesce(ShowingNotice.resident_unit, Showing.unit).label("unit"),
+            Showing.starts_at,
+            holder.delivered_at,
+        )
         .join(Showing, Showing.id == ShowingNotice.showing_id)
         .outerjoin(holder, holder.id == ShowingNotice.waits_for_notice_id)
         .order_by(ShowingNotice.id.desc())
@@ -261,6 +269,7 @@ async def list_notices(session: DBSession, limit: int = Query(100, ge=1, le=500)
             kind=notice.kind,
             kind_label=wording.notice_label(notice.kind),
             channel=notice.channel,
+            from_line=lines.line_for(notice.kind) if notice.channel == "sms" else None,
             showing_id=notice.showing_id,
             attendee_id=notice.attendee_id,
             unit=unit,
@@ -683,6 +692,7 @@ async def load_sample_agents(session: DBSession, user: User = Depends(verify_ser
 
 
 class BookedPersonView(BaseModel):
+    requested_units: list[str] = []
     """One person booked into a showing, as the team sees them."""
 
     id: int
@@ -705,6 +715,9 @@ class BookedPersonView(BaseModel):
 
 
 class BookedShowingView(BaseModel):
+    meeting: str = ""
+    units: dict[str, str] = {}
+    resident_issues: dict[str, str] = {}
     id: int
     unit: str
     starts_at: datetime
@@ -768,6 +781,7 @@ async def list_showings(session: DBSession, now: datetime = Depends(clock)):
                 BookedPersonView(
                     id=person.id,
                     name=person.name,
+                    requested_units=person.requested_units,
                     mobile=display_phone(person.mobile),
                     email=person.email,
                     source=person.source,
@@ -779,12 +793,20 @@ async def list_showings(session: DBSession, now: datetime = Depends(clock)):
                     lead_conversation_id=person.lead_conversation_id,
                 )
             )
+    states = await itinerary.statuses(session, [row[0] for row in showings])
     return ShowingsView(
         open_times=found,
         booked=[
             BookedShowingView(
                 id=showing.id,
                 unit=showing.unit,
+                meeting=showing.meeting,
+                units=states[showing.id],
+                resident_issues={
+                    key: data["attention"]
+                    for key, data in showing.itinerary.items()
+                    if data.get("attention")
+                },
                 starts_at=showing.starts_at,
                 host_id=showing.agent_id,
                 host_name=name,
@@ -797,6 +819,35 @@ async def list_showings(session: DBSession, now: datetime = Depends(clock)):
             for showing, name, count in showings
         ],
     )
+
+
+class ChangeUnit(BaseModel):
+    unit: str
+    action: Literal["add", "remove", "resolve", "request"] = "add"
+    attendee_id: int | None = None
+
+
+@router.post("/showings/{showing_id}/units")
+async def change_unit(
+    showing_id: int,
+    body: ChangeUnit,
+    user: User = Depends(verify_serniacapital_user),
+    now: datetime = Depends(clock),
+):
+    try:
+        message = await itinerary.change_unit(
+            showing_id, body.unit, action=body.action, attendee_id=body.attendee_id, now=now
+        )
+    except bookings.Refused as exc:
+        raise HTTPException(exc.status, exc.detail()) from exc
+    logfire.info(
+        "showing units changed",
+        showing_id=showing_id,
+        unit=body.unit,
+        action=body.action,
+        user_id=user.id,
+    )
+    return {"message": message}
 
 
 async def _team_cancel(action, user: User, **fields) -> cancelling.TeamCancel:

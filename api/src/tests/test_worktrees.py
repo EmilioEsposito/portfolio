@@ -79,6 +79,15 @@ class WorktreeTests(unittest.TestCase):
             state = wt.allocate(new)
         self.assertEqual(state["api_port"], 8030)
 
+    def test_allocation_survives_a_partially_removed_temp_worktree(self) -> None:
+        stale = self.checkout("stale")
+        new = self.checkout()
+        (stale.root / ".git").unlink()
+        self.assertIn(stale.root, wt.registered_worktrees(self.main))
+        with patch.object(wt, "port_available", return_value=True):
+            self.assertEqual(wt.allocate(new)["api_port"], 8010)
+        self.assertTrue(stale.git_dir.exists())
+
     def test_environment_copy_preserves_secrets_and_removes_duplicate_managed_keys(self) -> None:
         source, destination = self.root / "source", self.root / "destination"
         source.write_text("# keep this\nSECRET='private value'\nPORT=8000\nexport PORT=8001\n")
@@ -95,6 +104,31 @@ class WorktreeTests(unittest.TestCase):
         with self.assertRaises(wt.WorktreeError):
             wt.update_env(source, destination, {"PORT": "8050"})
         self.assertIn("PORT=8000", source.read_text())
+
+    def test_new_worktree_copies_both_portfolio_keys_and_omits_the_ambient_one(self) -> None:
+        source, destination = self.root / "source", self.root / "destination"
+        ambient = ("OPENROUTER_API_KEY",)
+        source.write_text(
+            "PORTFOLIO_OPENROUTER_API_KEY=operations\n"
+            "PUBLIC_PORTFOLIO_OPENROUTER_API_KEY=public\n"
+            " export OPENROUTER_API_KEY=generic\n"
+        )
+        wt.update_env(source, destination, {"PORT": "8050"}, omit_on_copy=ambient)
+        self.assertEqual(
+            wt.env_settings(destination),
+            {
+                "PORT": "8050",
+                "PORTFOLIO_OPENROUTER_API_KEY": "operations",
+                "PUBLIC_PORTFOLIO_OPENROUTER_API_KEY": "public",
+            },
+        )
+        destination.unlink()
+        source.write_text(
+            "  export 'OPENROUTER_API_KEY'='generic' # ambient\nPORTFOLIO_OPENROUTER_API_KEY=generic\n"
+        )
+        with self.assertRaisesRegex(wt.WorktreeError, "separate development credential"):
+            wt.update_env(source, destination, {"PORT": "8050"}, omit_on_copy=ambient)
+        self.assertFalse(destination.exists())
 
     def test_once_skips_main_non_git_and_completed_worktrees(self) -> None:
         wt.provision(self.root, once=True)

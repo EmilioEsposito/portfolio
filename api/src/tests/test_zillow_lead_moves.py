@@ -237,9 +237,10 @@ async def test_the_host_sees_the_kept_details(lead):
     _, new = await places()
     (event,) = (await notices_of(new.id))["host_event"]
     assert (
-        f"- Jordan Lee, 412-555-0117, {ALEX_EMAIL} (booked by email with the lead agent)"
-        in event.payload["description"]
-    )
+        f"- Jordan Lee, 412-555-0117, {ALEX_EMAIL}\n"
+        "  Booked by email from their Zillow inquiry\n"
+        f"  Inquiry: http://localhost:5173/team/leads/threads/{THREAD}\n"
+    ) in event.payload["description"]
     assert "  Confirmed: No pet dogs will live in the apartment." in event.payload["description"]
 
 
@@ -280,9 +281,9 @@ def test_the_moved_wording():
         ends_at=at(17, 30),
         timezone="America/New_York",
     )
-    assert wording.MOVED_VERSION == "v1"
+    assert wording.MOVED_VERSION == "v2"
     assert wording.moved_confirmation_text(visit, [at(16)], "https://c.example.com") == (
-        "Sernia Capital: your in-person showing has moved to Wed, Apr 14 at 5:00 PM at "
+        "Sernia Capital: your in-person showing has moved to Wed, Apr 14 at 5:00 PM for "
         "320 Example St (unit 320-03). It replaces your showing on Wed, Apr 14 at 4:00 PM.\n"
         "To cancel: https://c.example.com\n"
         "Reply STOP to opt out."
@@ -311,7 +312,7 @@ async def test_the_moved_text_and_invite_wait_for_the_send_then_go(lead, monkeyp
         new = (await places())[-1]
         kinds = await notices_of(new.id)
         seen.extend((kind, n.status) for kind, found in kinds.items() for n in found)
-        return "Email sent."
+        return handle.Delivery("Email sent.")
 
     monkeypatch.setattr(handle, "send_reply", AsyncMock(side_effect=slow_send))
 
@@ -329,8 +330,8 @@ async def test_the_moved_text_and_invite_wait_for_the_send_then_go(lead, monkeyp
     assert [n.status for n in kinds["prospect_invite"]] == ["held"]  # behind the delivery
     (text,) = texts_to_the_lead(lead)[1:]
     assert text == (
-        "Sernia Capital: your in-person showing has moved to Wed, Apr 14 at 5:00 PM at "
-        "320 Example St (unit 320-03). It replaces your showing on Wed, Apr 14 at 4:00 PM.\n"
+        "Sernia Capital: your in-person showing has moved to Wed, Apr 14 at 5:00 PM for "
+        "320 Example St (unit 320-03). Meet outside the front entrance of 320 Example St. It replaces your showing on Wed, Apr 14 at 4:00 PM.\n"
         f"To cancel: https://serniacapital.com/showings/cancel/{new.cancel_token}\n"
         "Reply STOP to opt out."
     )
@@ -368,12 +369,12 @@ async def test_the_reminder_of_a_moved_showing_goes_by_text_not_by_email(lead):
     await move(lead)
     await lead.world.send_pending(lead.world.now + MINUTE)
 
-    report = await lead.world.send_pending(datetime.combine(TUESDAY, time(18), LOCAL))
+    report = await lead.world.send_pending(datetime.combine(WEDNESDAY, time(8), LOCAL))
 
     _, new = await places()
     assert (report.prospect_reminders, report.lead_email_reminders) == (1, 0)
     (reminder,) = (await notices_of(new.id))["prospect_reminder"]
-    assert "Wed, Apr 14 at 5:00 PM" in reminder.payload["body"]
+    assert "today at 5:00 PM" in reminder.payload["body"]
     assert lead.world.emails.sent == []
 
 
@@ -452,7 +453,7 @@ async def test_a_refused_number_marks_the_moved_place_and_it_stands(lead, monkey
     assert [n.status for n in told] == ["captured"]
     assert showings[1].status == "scheduled"
     # It reads on the Showings section, and the reminder goes by email instead.
-    report = await lead.world.send_pending(datetime.combine(TUESDAY, time(18), LOCAL))
+    report = await lead.world.send_pending(datetime.combine(WEDNESDAY, time(8), LOCAL))
     assert (report.prospect_reminders, report.lead_email_reminders) == (0, 1)
 
 
@@ -514,13 +515,13 @@ async def test_a_stopped_process_never_texts_the_lead(lead, monkeypatch):
             emails=lead.world.emails,
             alerter=alerter,
         )
-    report = await lead.world.send_pending(datetime.combine(TUESDAY, time(18), LOCAL))
+    report = await lead.world.send_pending(datetime.combine(WEDNESDAY, time(8), LOCAL))
 
     old, new = await places()
     assert old.status == new.status == "booked"
     # The old showing's reminder is the only new text; the new place has none.
     (reminder,) = texts_to_the_lead(lead)[len(first) :]
-    assert "a reminder of your in-person showing on Wed, Apr 14 at 4:00 PM" in reminder
+    assert "a reminder of your in-person showing today at 4:00 PM" in reminder
     assert report.prospect_reminders == 1 and report.lead_email_reminders == 0
     kinds = await notices_of(new.id)
     assert [n.status for n in kinds["prospect_confirmation"]] == ["pending"]
@@ -815,7 +816,7 @@ async def test_a_move_from_a_provisional_place_is_as_before(lead):
     assert old.status == "cancelled"
     assert_provisional(new)
     kinds = await notices_of(new.id)
-    assert set(kinds) == {"host_event"}  # no text and no invite
+    assert set(kinds) == {"host_event", "host_late_join"}  # no text to the lead, no invite
     assert all(n.status == "pending" for n in kinds["host_event"])
     row, _ = await stored(conversation_id)
     assert row.metadata_["showing_booking"]["details_kept"] is False
@@ -823,7 +824,7 @@ async def test_a_move_from_a_provisional_place_is_as_before(lead):
         await lead.world.send_pending(lead.world.now + minutes * MINUTE)
     assert lead.world.texts.sent == []
     # The reminder by email applies, as for any provisional place.
-    report = await lead.world.send_pending(datetime.combine(TUESDAY, time(18), LOCAL))
+    report = await lead.world.send_pending(datetime.combine(WEDNESDAY, time(8), LOCAL))
     assert (report.prospect_reminders, report.lead_email_reminders) == (0, 1)
 
 
@@ -838,7 +839,7 @@ async def test_a_place_with_a_wrong_number_moves_as_a_provisional_one(lead, reas
     old, new = await places()
     assert old.status == "cancelled"
     assert_provisional(new)
-    assert set(await notices_of(new.id)) == {"host_event"}
+    assert set(await notices_of(new.id)) == {"host_event", "host_late_join"}
     _, _, notices = await rows()
     assert "prospect_cancelled" not in by_kind(notices)
 
@@ -956,6 +957,8 @@ async def test_the_link_says_they_are_booked_once_the_details_are_in(lead):
     assert answer.json() == {
         "unit": UNIT,
         "address": "320 Example St",
+        "meeting": "320 Example St",
+        "requested_units": [UNIT],
         "starts_at": "2027-04-14T20:00:00Z",
         "ends_at": "2027-04-14T20:30:00Z",
         "timezone": "America/New_York",

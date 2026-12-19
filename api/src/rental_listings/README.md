@@ -46,6 +46,8 @@ is its latest row in `rental_listing_changes` on or before that day.
 | `next_lease_start_earliest`, `next_lease_start_latest` | When the next lease can start |
 | `virtual_tours_allowed` | Whether a virtual tour may be offered |
 | `off_market_on` | From this date the unit is no longer on offer, usually because the next lease is signed. Cleared when it goes back on offer. Saving it cancels the scheduled showings from that day ([showing bookings](../showing_bookings/README.md#cancelling)); when there are any, the listings screen asks first and the general agent waits for approval |
+| `show_with` | Direct links to eligible apartments. Each can be automatic or offered to leads, and reciprocal or one-way. Reciprocal changes update both histories in the same transaction. |
+| `resident_policy` | Team-only notice setting for new visits. Normal, verified vacant, or paused for an inclusive range of local showing dates. Resets with showing links on takedown. |
 | `showing_notice_hours` | Hours of notice before a showing, when this unit's resident needs more than the showing rules give. Empty uses the rules'; a shorter value has no effect. From 1 to 336. Used by the booking system's open times; the lead agent keeps its own 24-hour floor |
 | `zillow_listing_url_public_view`, `zillow_listing_url_internal_editor_view` | The unit's Zillow ad: the page a lead sees, and the Zillow Rental Manager page where the team edits it. Given by a person; an ad keeps its link from season to season. For the team and the ad check below. The lead agent is not given them |
 | `preferred_showing_times` | Weekly windows we would like it shown in: a nudge, never a limit |
@@ -93,7 +95,7 @@ in any of the three kinds of text.
 
 ## Edit screen and endpoints
 
-The Rental Listings page (`/team/leads/listings`, linked from the Zillow
+The Rental units page (`/team/leads/listings`, linked from the Zillow
 Leads Agent architecture page and the Sernia conversation sidebar) edits each listing's fields and the showing rules, and shows the
 history. It calls these endpoints, and so does the Sernia MCP service. They
 are open to signed-in Sernia users, the same as the admin settings, by two
@@ -114,6 +116,13 @@ routes (`rental_listing_caller` in `routes.py`):
 | `GET /api/rental-listings/history?subject=&limit=` | Changes, newest first: one unit, `showing_rules`, or everything |
 | `GET /api/rental-listings/zillow-ad/{unit}` | The unit's live Zillow ad as text, read now from its public link. Saves nothing. 424 with the reason when the page cannot be read |
 
+- When an active unit goes off market, the editor checks **Archive all active
+  leads** by default. Uncheck it for a temporary pause. The listing PUT accepts
+  `archive_leads: true` only as an explicit request. It archives matching inbox
+  threads in the listing transaction when the unit moves from active to off
+  market today in the showing time zone. An omitted flag, dry run, refused
+  save, future date or subsequent edit to an inactive unit leaves leads alone.
+  The usual confirmation for cancelling showings applies either way.
 - A write records the signed-in person as `changed_by`, and
   `rental listings screen` or `Sernia MCP` as `source`.
 - A write with `?dry_run=true` runs every check, including `based_on`, and

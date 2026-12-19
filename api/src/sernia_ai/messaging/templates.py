@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
+REMINDER_DAYS = 21
 TemplateId = Literal["lease_end_mail_forwarding"]
 Delivery = Literal["sms", "email", "both"]
 
@@ -21,7 +22,9 @@ GUIDANCE = (
     "send_templated_message with the exact template_id, Quo contact_id and delivery "
     "(sms, email, or both). No human approval is needed for this tool. "
     "The lease_end_mail_forwarding template requires an active lease ending in "
-    "0-14 calendar days, checked against fresh Quo contact dates in America/New_York. "
+    f"0-{REMINDER_DAYS} calendar days, checked against fresh Quo contact dates in America/New_York. "
+    "Scheduled checks automatically text each eligible tenant once. Do not duplicate "
+    "that SMS, personalize it, or use the physical move-out date to time it. "
     "Use the contact's preferred channel; choose both only when dual delivery is wanted. "
     "Check communication history first and send this reminder once per lease. "
     "Do not edit contact data to force eligibility. Never retry an accepted or unknown "
@@ -46,7 +49,7 @@ _TEMPLATES = (
         subject="Automated reminder: USPS mail forwarding",
         body=(
             "Automated reminder: Your lease end date has been detected to be within "
-            "2 weeks. Please setup mail-forwarding with USPS at "
+            "3 weeks. Please set up mail forwarding with USPS at "
             "https://moversguide.usps.com/. Thank you!"
         ),
         usage=GUIDANCE,
@@ -80,8 +83,8 @@ def list_templates() -> tuple[MessageTemplate, ...]:
     return _TEMPLATES
 
 
-def _lease_date(contact: dict, name: str) -> date:
-    values = [f.get("value") for f in contact.get("customFields", []) if f.get("name") == name]
+def lease_date(contact: dict, name: str) -> date:
+    values = [f.get("value") for f in (contact.get("customFields") or []) if f.get("name") == name]
     if len(values) != 1 or not isinstance(values[0], str):
         raise ValueError(f"Contact must have exactly one valid {name} in Quo.")
     try:
@@ -106,10 +109,10 @@ def prepare_destinations(request: TemplateRequest, contact: dict) -> list[tuple[
     if contact.get("id") != request.contact_id:
         raise ValueError("Quo contact ID did not match the requested contact.")
     today = datetime.now(ZoneInfo("America/New_York")).date()
-    start = _lease_date(contact, "Lease Start Date")
-    end = _lease_date(contact, "Lease End Date")
-    if not start <= today <= end or not 0 <= (end - today).days <= 14:
-        raise ValueError("Reminder requires an active lease ending within 0-14 days.")
+    start = lease_date(contact, "Lease Start Date")
+    end = lease_date(contact, "Lease End Date")
+    if not start <= today <= end or not 0 <= (end - today).days <= REMINDER_DAYS:
+        raise ValueError(f"Reminder requires an active lease ending within 0-{REMINDER_DAYS} days.")
     destinations = []
     if request.delivery in ("sms", "both"):
         destinations.append(("sms", _destination(contact, "phoneNumbers", r"\+[1-9][0-9]{7,14}")))

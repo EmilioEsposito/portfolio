@@ -4,7 +4,7 @@ HTTP [Model Context Protocol](https://modelcontextprotocol.io/) server exposing 
 
 Self-contained Python service, deployable as its own Railway service with separate production and development endpoints. Uses [FastMCP](https://gofastmcp.com/) with Clerk OAuth for auth and the [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) extension for human-in-the-loop approvals on destructive sends.
 
-> **Design intent:** read-mostly with a small, gated surface for writes. What a write needs depends on what a mistake costs. A change that stays inside the team and can be put back (a rental listing, a task) is saved at once; whether the person is asked first is the client's setting, not this service's. An action that reaches people outside the team or cannot be undone (an SMS, an email, a deletion) waits for a click on an Approve / Reject card. See [Approval cards](#approval-cards) for what a card does and does not guarantee.
+> **Design intent:** read-mostly with a small, gated surface for writes. What a write needs depends on what a mistake costs. A change that stays inside the team and can be put back (a rental listing, a task, an email draft) is saved at once; whether the person is asked first is the client's setting, not this service's. An action that reaches people outside the team or cannot be undone (an SMS, an email, a deletion) waits for a click on an Approve / Reject card. See [Approval cards](#approval-cards) for what a card does and does not guarantee.
 
 ## Tools
 
@@ -40,6 +40,7 @@ The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that 
 | `google_search_emails` | read | Gmail search syntax (`from:`, `subject:`, etc.) |
 | `google_read_email` | read | Full body + headers by message ID |
 | `google_send_email` | **card** | Returns Approve/Reject card. No send without click. |
+| `google_save_email_draft` | write | Saves an email in Gmail Drafts for a person to send; nothing is sent, so no card. A reply (`reply_to_message_id`) is saved in the thread it answers. `draft_id` replaces an earlier draft. Takes `cc` and `body_html`, which the send tool does not. |
 
 ### Rental listings
 
@@ -104,17 +105,47 @@ SERNIA_MCP_DISABLE_AUTH=true uv run uvicorn sernia_mcp.app:app --host 127.0.0.1 
 Quo access uses `QUO_API_KEY_PORTFOLIO` in this service's own `.env` or process
 environment. See the [credential migration and recovery steps](../../api/src/open_phone/README.md#quo-credential-configuration); the backend uses the same variable name.
 
+### Showings
+
+The same three tools and parameter names as the Sernia agent's, minus its
+`effect` argument. Tour times and booked showings live in the API's booking
+service: the tools call `/api/showing-bookings/mcp` with the signed-in user's
+Clerk OAuth token, and a booking is recorded as taken by that person "(via
+Sernia MCP)".
+
+| Tool | Kind | Notes |
+|------|------|-------|
+| `showings_read` | read | Each unit's booking link or why it has none, its open times, the showings booked in the next 14 days with who is in them, and how each agent's calendar was read. With `zillow_thread_id`, the thread's own links and showings (the first read saves the thread's link token). The same document as the agent's read |
+| `showing_book` | **card** | Books a person into one of a unit's open times, as the Booking settings tab's Add a booking does |
+| `showing_cancel` | **card** | Cancels a whole showing, or removes one person with `attendee_id` |
+
+- **A card for both writes.** A booking or cancellation texts and invites
+  people outside the team and changes the host's calendar, so it waits for
+  Approve. The card shows one paragraph, what the click does and who is told,
+  written by the API (`api/src/showing_bookings/effects.py`), the same text
+  the agent's approval card shows.
+- On Approve the paragraph goes back with the request. If it no longer holds
+  (someone took the time, a person left), the API does nothing and the card
+  shows the reason with what it would do now; ask for a new card.
+- No tool for another host or for who came, in either harness: a person does
+  those on the Booking settings tab. To move someone, book the new time, then
+  remove them from the old showing.
+- Configuration is the rental listing tools': `SERNIA_MCP_API_BASE_URL` here,
+  `SERNIA_MCP_CLERK_OAUTH_CLIENT_ID` on the API.
+
 ### Browser-based approval testing
 
 ```bash
 SERNIA_MCP_DISABLE_AUTH=true uv run fastmcp dev apps src/sernia_mcp/dev_server.py
 ```
 
-Spawns an MCP server on :8000 and the FastMCP browser inspector on :8080. Choose `quo_delete_task` and enter `TKdemo` to preview the deletion card, or choose `quo_send_sms` or `google_send_email` to preview a send. The harness mocks task lookups, deletions, and sends.
+Spawns an MCP server on :8000 and the FastMCP browser inspector on :8080. Choose `quo_delete_task` and enter `TKdemo` to preview the deletion card, choose `quo_send_sms` or `google_send_email` to preview a send, or choose `showing_book` or `showing_cancel` to preview a showing card. The harness mocks task lookups, deletions, sends and the showing API.
 
 ### Approval cards
 
-`tools/approvals.py` holds the three cards (SMS, email, Quo task deletion):
+`tools/approvals.py` holds the SMS, email and Quo task deletion cards, and
+`tools/showing_bookings.py` the booking and cancellation cards, on the same
+approval app:
 
 1. The model calls an entry tool (`quo_send_sms`). The request is kept in
    memory under a random single-use id, and the answer is a card.
@@ -194,7 +225,7 @@ Claude Desktop / Claude.ai custom connectors require OAuth 2.1 with Dynamic Clie
 FASTMCP_SERVER_AUTH_CLERK_DOMAIN=your-instance.clerk.accounts.dev
 FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID=<from Clerk OAuth app>
 FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET=<from Clerk OAuth app>
-SERNIA_MCP_BASE_URL=https://sernia-fastmcp-production.up.railway.app
+SERNIA_MCP_BASE_URL=https://mcp.serniacapital.com
 ```
 
 Authentication is required by default. Missing authentication or partial Clerk
@@ -229,11 +260,13 @@ Source of confusion: the OAuth flow has two redirect URIs in play. Only the firs
 **1. The MCP server's own redirect URI** — register this in Clerk OAuth Application → Authorized redirect URIs:
 
 ```
-https://sernia-fastmcp-production.up.railway.app/auth/callback           # production
+https://mcp.serniacapital.com/auth/callback   # production
+https://sernia-fastmcp-production.up.railway.app/auth/callback  # existing production clients
 https://dev.mcp.sernia.ai/auth/callback       # dev environment
 http://localhost:8080/auth/callback           # local, only if testing the full OAuth flow
 ```
 
+Keep production and development callbacks in their respective Clerk applications.
 These are FastMCP's `ClerkProvider` callback — Clerk redirects here after the user signs in, and the provider then hands the auth code back to the MCP client. The path `/auth/callback` is hardcoded by `ClerkProvider`; change it by changing `SERNIA_MCP_BASE_URL`, not the path.
 
 **2. The MCP client's redirect URI** — *don't register this manually*.
@@ -276,14 +309,14 @@ Sources checked October 22, 2026: [Claude authentication](https://claude.com/doc
 ### Connecting Claude Desktop / Claude.ai
 
 1. Settings → Connectors → **Add custom connector**.
-2. URL: `https://sernia-fastmcp-production.up.railway.app/mcp` (or `https://dev.mcp.sernia.ai/mcp` for dev). **No trailing slash** — Claude posts to the no-slash form, and the server mounts there directly to avoid a 307 redirect that drops the bearer header.
+2. URL: `https://mcp.serniacapital.com/mcp` (or `https://dev.mcp.sernia.ai/mcp` for dev). **No trailing slash** — Claude posts to the no-slash form, and the server mounts there directly to avoid a 307 redirect that drops the bearer header.
 3. Leave the optional OAuth Client ID / Secret fields blank — the server advertises CIMD and retains DCR for older clients.
 4. Click Add. Claude opens Clerk's hosted sign-in; sign in with your @serniacapital.com Google account; Clerk redirects back; Claude now has a token.
 
 ### Verifying OAuth metadata is live
 
 ```bash
-curl https://sernia-fastmcp-production.up.railway.app/.well-known/oauth-protected-resource/mcp | jq .
+curl https://mcp.serniacapital.com/.well-known/oauth-protected-resource/mcp | jq .
 # Should return JSON with: resource, authorization_servers, scopes_supported, ...
 ```
 
@@ -295,21 +328,36 @@ Production follows `main`; development follows `dev`. Health checks use `/health
 
 | Environment | Canonical MCP endpoint | Idle behavior |
 | --- | --- | --- |
-| Production | `https://sernia-fastmcp-production.up.railway.app/mcp` | Always on |
+| Production | `https://mcp.serniacapital.com/mcp` | Always on |
 | Development | `https://dev.mcp.sernia.ai/mcp` | Railway sleep enabled |
 
-Production uses Railway-managed TLS because certificate issuance for the candidate
-`mcp.sernia.ai` hostname hit a provider rate limit during cutover. The candidate
-hostname is not the production OAuth issuer or client endpoint. Changing the
-canonical hostname later requires coordinated `SERNIA_MCP_BASE_URL`, Clerk callback,
-discovery and client reauthorization updates; do not silently switch it.
+### Production hostname migration
+
+Railway terminates TLS for `mcp.serniacapital.com` and forwards requests to port 8080.
+Cloudflare holds the DNS-only routing CNAME and Railway ownership TXT record. Set
+`SERNIA_MCP_BASE_URL=https://mcp.serniacapital.com` only after both Clerk
+callbacks are registered and the dual-host release is deployed. In production
+this activates two OAuth providers on one stateless server. The original
+Railway URL retains its issuer, audience, signing key and encrypted store.
+The existing `mcp.sernia.ai` alias still advertises Railway. The new issuer
+uses a distinct, stable FastMCP key derivation salt so registrations, codes
+and refresh tokens stay separate. Preserve this salt when retiring legacy routing.
+
+For each issuer, verify that `POST /mcp` returns a direct 401 without a token,
+that the advertised resource URL ends in `/mcp` on the same host, and that
+the authorization server's issuer includes the trailing slash. Reauthorize
+ChatGPT and Claude against the new URL. Where a client locks the URL, connect
+a replacement before retiring its original entry. Check a read-only tool and
+any saved references to the old connector ID before removing it. Keep both
+callbacks and the existing volume until all dependent clients have migrated.
+Rolling the base URL back to Railway restores the previous single issuer and
+interrupts new connections, so keep the dual-host build for normal rollbacks.
 
 Production is OAuth-only, with a separate confidential Clerk OAuth application in
 the production Clerk instance. Its callback is the canonical base URL plus
 `/auth/callback`; `serniacapital.com` is the exact allowed email domain. Do not deliver
 the backend Clerk admin key or the development internal bearer token to production.
-The repository's `sernia` MCP connection uses this production URL and client-managed
-OAuth, without an Authorization-header override. Development remains available for
+Use client-managed OAuth for the production URL. Leave Authorization headers unset. Development remains available for
 explicit testing; do not configure background clients to poll it unnecessarily.
 
 A dedicated production volume is mounted at `/data`. Set `FASTMCP_HOME=/data/fastmcp`
@@ -400,7 +448,9 @@ apps/sernia_mcp/
 `list_message_templates` lists deployed approved messages and usage guidance.
 `send_templated_message(template_id, contact_id, delivery)` supports `sms`, `email`,
 or `both`, with a fresh Quo contact lookup and server-side lease-date validation.
-The initial `lease_end_mail_forwarding` template sends the fixed USPS reminder.
+The API's Scheduled Checks job already sends `lease_end_mail_forwarding` by SMS
+for active leases ending within 21 days. Check Quo history first and avoid
+duplicating it. This standalone service does not schedule reminders.
 Email uses `all@serniacapital.com`; SMS uses `QUO_SHARED_EXTERNAL_PHONE_ID`.
 No model-controlled wording, sender, attachments, or headers. The regular auth
 middleware applies; ordinary free-form sends retain their approval cards.

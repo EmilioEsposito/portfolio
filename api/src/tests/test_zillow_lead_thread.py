@@ -8,6 +8,7 @@ import pytest
 from googleapiclient.errors import HttpError
 
 from api.src.google.common.config import GOOGLE_DELEGATION_EMAIL, SHARED_EXTERNAL_EMAIL
+from api.src.google.gmail.content import plain_text_as_html
 from api.src.zillow_leads import thread as lead_thread
 
 LEAD = "Jane Doe <abc123@convo.zillow.com>"
@@ -248,6 +249,32 @@ class TestLoadLeadThread:
         assert thread is not None
         body = thread.messages[0].body
         assert "cats" in body and "<p>" not in body
+
+    @pytest.mark.asyncio
+    async def test_our_reply_with_its_plain_html_part_reads_as_its_text(self, mailboxes):
+        # Replies go out with an HTML part made from the text (the Gmail
+        # service adds it). The thread is read from the text part, so the
+        # agent sees the approved words as written, indent and link included.
+        reply = (
+            "Hi Jane,\n\nWe have these times open:\n\n- Monday, March 9\n  - 10:00 AM\n\n"
+            "Book here: https://example.com/showings/101-02?t=abc\n\nExample Team"
+        )
+        mailboxes[SHARED_EXTERNAL_EMAIL] = FakeGmail(
+            [
+                _message(
+                    "s2",
+                    rfc_id="<r2@sernia>",
+                    sender=SERNIA,
+                    text=reply,
+                    html=plain_text_as_html(reply),
+                )
+            ]
+        )
+
+        thread = await lead_thread.load_lead_thread("shared-thread")
+
+        assert thread is not None
+        assert thread.messages[0].body == reply
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("mailboxes")

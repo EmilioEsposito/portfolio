@@ -605,3 +605,74 @@ async def test_long_retry_after_wakes_at_deadline_without_resending(
     saved = await read(rows[0].id)
     assert saved.state == "manual" and saved.last_error == "delivery_deadline_exceeded"
     assert len(posts) == 1
+
+
+def accept_all(posts):
+    def handler(req):
+        assert req.method == "POST", "a suppressed call must not touch Twilio"
+        posts.append(parse_qs(req.content.decode())["To"][0])
+        return httpx.Response(201, json={"sid": SID})
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_a_second_message_does_not_call_the_same_number_again(requests_db):
+    _, first, first_rows = await requests_db()
+    _, second, second_rows = await requests_db()
+    posts = []
+    client = studio(accept_all(posts))
+    await asyncio.gather(*(d.process_delivery(r.id, client) for r in first_rows))
+    await asyncio.gather(*(d.process_delivery(r.id, client) for r in second_rows))
+    assert sorted(posts) == sorted(NUMBERS)
+    assert set((await d.report(first)).recipients.values()) == {"accepted"}
+    assert set((await d.report(second)).recipients.values()) == {"suppressed"}
+    # Terminal: the wake-up never picks it up again.
+    for row in second_rows:
+        await due(row.id)
+        await d.process_delivery(row.id, client)
+    assert len(posts) == 2
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_messages_call_each_number_once(requests_db):
+    batches = [await requests_db(numbers=NUMBERS[:1]) for _ in range(4)]
+    posts = []
+    client = studio(accept_all(posts))
+    await asyncio.gather(*(d.process_delivery(rows[0].id, client) for _, _, rows in batches))
+    assert posts == NUMBERS[:1]
+    states = sorted([(await read(rows[0].id)).state for _, _, rows in batches])
+    assert states == ["accepted", "suppressed", "suppressed", "suppressed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "minutes_ago", "calls_again"),
+    [
+        ("accepted", 29, False),
+        ("unknown", 5, False),
+        ("sending", 5, False),
+        ("accepted", 31, True),
+        ("failed", 5, True),
+        ("retry", 5, True),
+        ("blocked", 5, True),
+    ],
+)
+async def test_cooldown_counts_only_calls_that_may_have_rung(
+    requests_db, outcome, minutes_ago, calls_again
+):
+    _, _, earlier = await requests_db(numbers=NUMBERS[:1])
+    async with AsyncSessionFactory() as s, s.begin():
+        s.add(
+            EscalationAttempt(
+                id=str(uuid4()),
+                delivery_id=earlier[0].id,
+                started_at=d.utcnow() - timedelta(minutes=minutes_ago),
+                outcome=outcome,
+            )
+        )
+    _, _, rows = await requests_db(numbers=NUMBERS[:1])
+    posts = []
+    await d.process_delivery(rows[0].id, studio(accept_all(posts)))
+    assert (await read(rows[0].id)).state == ("accepted" if calls_again else "suppressed")
+    assert len(posts) == (1 if calls_again else 0)

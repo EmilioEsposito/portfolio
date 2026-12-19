@@ -41,8 +41,10 @@ flowchart TD
     MODE -->|Yes| APPROVE[Person approves, edits, or rejects]
     MODE -->|No| AUTO[Validate and reserve automatic send]
     AUTO --> SEND
-    HELP --> APPROVE
+    HELP --> TASK[Person marks it handled]
     APPROVE --> SEND[Code sends approved reply to fixed Zillow relay]
+    APPROVE -.->|types a message instead| HANDOFF[New chat: general agent takes the lead on, behind its own approvals]
+    TASK -.->|types a message instead| HANDOFF
     subgraph PLANNED[Planned booking system: issue 368]
         CAL[Shared calendars + showing rules] --> TIMES[Open times / existing showings]
         TIMES --> BOOK[Prospect books or joins a showing]
@@ -116,6 +118,17 @@ Each outcome also saves the structured case in the conversation's metadata
 can become an eval scenario. It leaves out what the rendered case does not
 show: weekly-pattern staff names and the lead's email addresses. This is saved
 whatever the switch says.
+
+### Shared visits
+
+The booking service supplies the meeting address and eligible extra apartments
+for each open time. A proposed extra is written to `tour.offered_units` and
+reserves nothing. Confirmed extras go in `tour.additional_units`. The approved
+confirmation books a single place with every requested unit. Shared offers
+and confirmations require human review even when automatic sending is on.
+A changed meeting place or unavailable requested apartment holds the reply.
+For a change to an existing reservation, staff can add the unit and mark it
+requested by the guest before approving. Keep resident policies out of the case.
 
 ### Showings agreed by email
 
@@ -302,6 +315,7 @@ sent gets none, and nothing is queued with the switch off. See
 | Decision | `agent.py`, `prompts/` | `respond(case)` returns one of the three typed outcomes |
 | Review and delivery | `handle.py`, `auto_reply.py`, `relay.py` | Persist the outcome; use manual approval or an idempotent automatic send; book what an approved reply confirms (switch on); the one relay rule for where email may go |
 | Lead settings | `settings.py` | Authenticated settings API, explicit approval opt-in/out, validated batching window |
+| Lead inbox | `inbox.py`, `reply_links.py` | Read API for the team's leads list and each lead's page (stored runs, Gmail only for what they missed); the thread's token on an approved reply's booking links |
 | Offline evaluation | `evals/` | Replay scenarios, exact checks, human labels, LLM judge; never imported by runtime code |
 
 The general agent lives in [`sernia_ai/general_agent.py`](../sernia_ai/general_agent.py). It
@@ -317,7 +331,10 @@ lead never imports or resumes the general agent.
 `zillow_leads/` is a sibling of `sernia_ai/` and imports no general-agent code.
 The queue, case preparation, policy, delivery, settings, and evals live here.
 The general agent's policy adapter lives with its consumer in
-[`sernia_ai/lead_policy.py`](../sernia_ai/lead_policy.py).
+[`sernia_ai/lead_policy.py`](../sernia_ai/lead_policy.py), and so does its side
+of a hand-off ([`sernia_ai/lead_hand_off.py`](../sernia_ai/lead_hand_off.py)).
+[`handoff.py`](handoff.py) is this package's side: what a lead conversation
+tells the next one, and closing its cards.
 
 Shared services have independent owners:
 
@@ -343,11 +360,19 @@ Shared services have independent owners:
   service's reminder by email goes only to that stored route, checked again by
   the same rule.
 - **Approval is configurable for this agent only.** With approval on, replies
-  wait in `/team/chat`. With it off, new replies may be sent automatically;
+  wait on the lead's page (`/team/leads/threads/<thread id>`) and in `/team/chat`. With it off, new replies may be sent automatically;
   pending drafts are not swept up. Escalations and team follow-ups remain tasks
   for a person. NoReply sends nothing. A reply that would book, move or cancel a
   showing still waits unless its own box is ticked (see "Showings agreed by
   email").
+- **Email reaches a lead only from production.** Preview and local databases
+  are copies of production's and hold the same delegated Gmail credential, so
+  outside production `send_reply` never calls Gmail: an approved reply is
+  captured, reported as "Captured, not sent (preview)", recorded with
+  `captured: true` on its approval, and settles its booking as capture mode
+  settles a captured notice. The rule is the booking guard's
+  (`guard.may_reach`: production, or every address on the test list), and
+  `send_thread_email` refuses outside production as a backstop.
 - **Automatic sends are reserved before Gmail is called.** `auto_approved_sends`
   allows one automatic attempt per original RFC Message-ID. The send card is
   replaced with an inspect-only task before the external call. A timeout or
@@ -357,7 +382,12 @@ Shared services have independent owners:
   a still-current thread, a valid Zillow route, resolved Gmail threading, and
   the shared automation gate must all pass. Otherwise the draft stays for review.
 - **Separate histories.** A lead conversation cannot be continued as a general
-  agent chat. The chat endpoint refuses it.
+  agent chat. The chat endpoint refuses it. A person can hand the lead on in a
+  new chat; see "Handing a lead to the general agent".
+- **Two cards, two meanings.** A drafted reply (`send_lead_reply`) is approved,
+  edited or rejected. An escalation or a team follow-up (`lead_needs_a_person`)
+  is a task: its one button is "Mark handled", which sends nothing, and its push
+  is titled "Lead needs a person" and carries the question.
 - **Recorded decisions.** Approvals record sent-unchanged, edited, or rejected
   and the outgoing text. Automatically converting those records into eval
   scenarios/labels is still planned.
@@ -367,7 +397,7 @@ Shared services have independent owners:
 
 Queue lifecycle, gates, and recovery queries are in the
 [queue guide](QUEUE.md).
-`zillow_lead_config` owns `debounce_seconds` (60–3,600) and
+`zillow_lead_config` owns `debounce_seconds` (0–3,600) and
 `require_approval`. The authenticated GET/PATCH endpoint is
 `/api/zillow-leads/settings`; the former `/api/sernia-ai/zillow-leads/settings`
 URL remains an authenticated alias. PATCH includes `settings` and `based_on`
@@ -376,11 +406,139 @@ Before the new key exists, the legacy batching window is preserved, but its
 old ignored approval value is never inherited. The general settings API rejects
 legacy Zillow writes and points callers to the dedicated endpoint.
 
-The UI tabs are Architecture (`/team/leads`), Rental listing data
-(`/team/leads/listings`), Agent settings (`/team/leads/settings`), and Booking
-settings (`/team/leads/bookings`), on the team site. Management tabs require a
-verified Sernia account. The public write-up stays at
+The team sidebar groups Lead inbox (`/team/leads`), Rental units
+(`/team/leads/listings`), AI lead agent (`/team/leads/settings`), Bookings
+(`/team/leads/bookings`) and How it works (`/team/leads/overview`) under Listings.
+Every page requires a verified Sernia account. The public write-up stays at
 `https://eesposito.com/systems/leasing-leads`.
+
+## The lead inbox
+
+The inbox lists one row per Gmail thread in the shared mailbox that the
+agent has handled (`lead_thread_id`), laid out like Gmail's list of the Zillow
+label so a row is easy to match: the first name from Zillow's subject, the
+number of emails, the subject, the latest email and its time. Each row has a
+status (draft waiting for approval, needs the team, handed to Sernia AI,
+replied, draft rejected, no reply needed, handled) and the thread's showing
+(booked, held, cancelled). Rows are ordered by latest activity: an email, a
+run or a decision, a booking made or cancelled. Threads waiting on the team
+stand out and are named at the top.
+
+**Archiving.** Swipe left or use Archive on the row or lead page. Archived
+threads stay accessible under Archived (`?view=archived`) and by direct link.
+Anyone on the team can restore one. Filing a thread leaves Gmail, pending
+decisions, reply automation and bookings alone. A new agent run for the
+thread returns it to the active inbox.
+
+`PUT /api/zillow-leads/threads/{thread_id}/archive` takes `archived` and the
+row's `latest_conversation_id`. A stale id gets 409. A row in
+`zillow_lead_archives` marks that run only, so a concurrent new inquiry
+cannot be hidden by an old swipe. The list filters by the latest run before
+pagination and Gmail reads. The rental unit editor can archive all active
+threads for a unit in the same transaction that takes it off market. It uses
+the unit shown in the inbox, based on the saved case or a linked showing.
+An inquiry with no unit match stays in the inbox.
+
+A lead's page has the lead (name, unit and address, the facts Zillow's form
+gave), Open in Gmail (the thread in the shared mailbox, chosen with
+`authuser`), Copy booking link (the thread's own `?t=` link for each unit the
+latest case offered, or why there is none), Hand to Sernia AI (the hand-off
+below, started from the page), what waits for the team, the thread's
+showings, the emails in order and each run of the agent with a link to its raw
+conversation.
+
+What waits is decided on the page with the chat's own card: approve, edit in
+the full-screen editor, or reject a draft; mark a question handled. Both go
+through the same approval endpoint as the chat. When one of the thread's
+showings was booked or cancelled after a waiting draft's case was built, the
+card says so first ("Jordan booked 320-03 for Wed, Apr 14 at 4:00 PM after this
+draft was written."), and the list marks the row: a draft asking a lead to book
+may be written before they booked. A draft's push, the team home's approvals
+and a lead conversation in the chat ("Open lead") lead to the page.
+
+**The thread's token on an approved reply.** Before an approved reply is sent,
+edited or not, every link in it to a unit's booking page
+(`<SHOWING_PUBLIC_BASE_URL>/showings/<unit>`, with or without the scheme or
+`www.`) is given this thread's token (`reply_links.py`): added where it is
+missing, put in place of another thread's. The cancel page and other links are
+left alone. Whether the reply counts as edited is decided on what the person
+wrote, and the approval record keeps what was sent and `booking_links_fixed`.
+The automatic send is unchanged: its check still refuses any link the case did
+not supply.
+
+`inbox.py` serves it at `GET /api/zillow-leads/threads` and
+`GET /api/zillow-leads/threads/{thread_id}`, behind the Sernia sign-in. It reads
+only what is stored, so threads from before it need nothing new:
+
+- **Emails**: the newest run's saved case (`metadata.case.thread.messages`),
+  plus any reply a card or the automatic send sent after that case was built
+  (`approval[].sent_body`, `auto_delivery.body`); one captured outside
+  production shows marked "captured, not sent". A reply written in Gmail (the
+  usual answer to an escalation) or in a Sernia AI chat is not stored until the
+  lead's next email, so the list reads its 30 newest rows' email counts and
+  latest emails from Gmail in one batch of metadata reads
+  (`thread.thread_summaries`, kept a minute), and a lead's page loads the thread
+  from Gmail when Gmail has more emails than the newest run saw. If Gmail does
+  not answer, the stored history is shown and the page says how old it is.
+- **Status**: what waits, by the team's pending rule
+  (`agent_conversations.models.pending_approvals`) across all of the thread's
+  conversations, else how the newest run ended.
+- **Showings**: `showing_attendees` tied to the thread, less a place booked
+  for a reply that was never sent (`reply_not_sent`).
+- **Booking links**: `lead_tours.lead_booking_for`, which makes the thread's
+  token the first time the page is read, as `showings_read` does.
+
+## Handing a lead to the general agent
+
+A card sometimes needs more than a click: the reply should say something else,
+or the lead asked about something the listing does not hold. A person types
+what they want in the message box under the lead conversation. The chat page
+then opens a new chat with the general agent, and the lead conversation stays
+as the record of what the lead agent did.
+
+```mermaid
+flowchart TD
+    CARD[Lead conversation: a draft or a question waits] --> WHO{What does the person do?}
+    WHO -->|Approves or edits the draft| SEND[Code sends it to the Zillow relay]
+    WHO -->|Marks the question handled| DONE[Card closes, nothing is sent]
+    WHO -->|Types a message| NEW[New chat with the general agent: their words, then the lead context]
+    NEW --> CLOSE[Lead card closes: the draft is not sent, a link points to the new chat]
+    NEW --> GENERAL[General agent works with its own tools]
+    GENERAL -->|Email to the lead: waits for approval| SEND2[Sent to the Zillow relay, in the same Gmail thread]
+    GENERAL -->|Listing fact: waits for approval| DATA[(Rental listings)]
+    SEND2 --> NEXT[The lead's next email is a new case for the lead agent]
+    DATA --> NEXT
+```
+
+- **Only a person starts it.** An escalation alone creates a card and a push.
+  No general-agent run starts until someone sends a message from the lead
+  conversation.
+- **A new conversation, not a continued one.** `GET
+  /api/sernia-ai/conversation/{id}/hand-off` returns the lead context as text
+  (`handoff.lead_context`): the Gmail thread, the Zillow relay address and
+  message to reply to, what the lead agent did, and the case it was given. The
+  page sends the person's words followed by that block as the first message of
+  a new chat, with `handoff_from` naming the lead conversation.
+- **The lead card closes when the new chat is accepted** (`handoff.close`). A
+  waiting draft is rejected, so it cannot also be approved later; a place
+  booked for it is cancelled as for any rejection. The lead conversation's
+  metadata gets `hand_off` (where it went, who, when), and the new chat's gets
+  `hand_off_from`.
+- **The general agent's gates apply unchanged.** Its email to the lead waits
+  for approval and shows its recipient. Listing facts wait for approval.
+  Automatic sending never applies to these chats. A reply sent this way does
+  not book, move or cancel a showing: the lead's booking link and the Booking
+  settings tab still do.
+- **The agents share the Gmail thread and the listings, nothing else.** Each
+  lead conversation is one decision on one batch of emails, and every case is
+  built again from the thread. So a reply sent or a fact saved from the new
+  chat is seen by the lead agent on the lead's next email, without either agent
+  reading the other's conversation.
+
+This puts a stranger's email in front of an agent with tools, which the split
+exists to avoid for unattended runs. It is acceptable here because a person is
+present and asked for it, and because the general agent could already read
+these emails through its Gmail tools.
 
 ## Rental listing data
 

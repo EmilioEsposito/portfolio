@@ -7,6 +7,7 @@ import {
   type Notice,
   ATTENTION_BADGES,
   CHANNEL_LABELS,
+  LINE_LABELS,
   MODE_LABELS,
   STATUS_LABELS,
   describeDrain,
@@ -57,6 +58,7 @@ function NoticeItem({ notice }: { notice: Notice }) {
           </p>
           <p className="mt-0.5 break-words text-sm text-muted-foreground">
             Unit {notice.unit} · showing {formatWhen(notice.showing_starts_at)} · to {noticeRecipients(notice)}
+            {notice.from_line && ` · from ${LINE_LABELS[notice.from_line]}`}
             {conversation && (
               <>
                 {" · in the lead's Zillow thread ("}
@@ -189,7 +191,7 @@ export function MessagesSection({
               ) : (
                 <Play className="size-4" aria-hidden="true" />
               )}
-              Run the every-minute job once
+              Run the sending job once
             </Button>
           )}
         </div>
@@ -197,7 +199,7 @@ export function MessagesSection({
       {isProduction === false && (
         <p id="run-job-help" className="mt-3 text-xs leading-5 text-muted-foreground">
           In production this job runs every minute. Here it is off: run it to release or stop the messages held for a
-          confirmation text, queue the reminders due and deliver what is due, by the settings above.
+          confirmation text, queue the reminders due and deliver what is due, using the saved booking settings.
         </p>
       )}
       <p role="status" aria-live="polite" className="mt-2 text-sm">

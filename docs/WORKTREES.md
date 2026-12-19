@@ -66,8 +66,9 @@ include a readable slug and a Git metadata fingerprint, so separate Codex worktr
 | Test database | Existing pytest behavior | `portfolio_test_wt_<identity>` via the test wrapper |
 | Dependencies | Existing environments | Worktree-local `.venv` and `node_modules` |
 
-Port allocation takes a shared lock, scans **all Git-registered worktrees**, includes legacy `.env`
-port settings, and skips listening ports. Assigned ports remain stable on repeat setup. Run the
+Port allocation takes a shared lock, scans registered checkouts, includes legacy `.env`
+port settings, and skips listening ports. It ignores leftover directories that have lost their
+`.git` file without pruning any registrations. Assigned ports remain stable on repeat setup. Run the
 provisioner before starting a newly created checkout; do not manually choose another worktree's ports.
 
 Setup copies the **local** `portfolio` database through a consistent `pg_dump` snapshot (it never
@@ -179,6 +180,12 @@ be deleted separately after review.
 
 ## Troubleshooting
 
+- If **OpenRouter appears unconfigured**, run `pnpm config:check api` in the affected checkout.
+  Operations and evals use `PORTFOLIO_OPENROUTER_API_KEY` locally and on Railway, with
+  [a different value in each environment](../api/src/utils/README.md). Public demos use
+  `PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`. A check asking for a local-only variable indicates
+  an older revision. If the names are current, verify that provisioning finished. Existing
+  worktree `.env` files do not inherit later edits to the original.
 - **Node version error:** run `nvm install` if Node 22 is missing. Lifecycle wrappers and Codex actions
   activate installed Node automatically; for other pnpm commands, use `nvm use` or prefix them with
   `./scripts/worktree-run.sh`.

@@ -51,6 +51,10 @@ side-by-side.
 | HITL approval | Conditional — internal-only skips, external requires | Unconditional — card every time, even all-internal |
 | Sender display | Always sets display From to `user_email` even when authenticated as shared mailbox (so replies come back to the human) | Just uses `user_email` or `sender_override` |
 
+`google_save_email_draft` (December 2026) has HTML, `cc` and reply threading, so its
+client helpers (`save_draft_via_service`, `get_threading_headers`) are what closing the
+first two rows for the send tool would reuse.
+
 These are real functional regressions, not stylistic differences. If we
 sent a Zillow draft via the MCP `google_send_email` today, it would (a)
 lose HTML formatting, (b) not thread the reply (recipient sees a fresh
@@ -101,20 +105,21 @@ and `apps/sernia_mcp/src/sernia_mcp/core/*` both have their own copies of
 each tool's logic, often vendored from each other. This is intentional
 short-term scaffolding while we validate the MCP server in production.
 
-**The end state is**: `sernia_ai` calls `sernia_mcp` over HTTP (using the
-internal-bearer auth path) for every tool that this server exposes, and
+**The end state is**: `sernia_ai` calls `sernia_mcp` over HTTP
+for every tool that this server exposes, and
 the bolted-on Python implementations in `api/src/sernia_ai/tools/` are
 deleted. Sernia_ai keeps only the orchestration layer (PydanticAI agent,
 modality routing, triggers, instructions, conversation history) — its
-"tools" become a single MCP-client toolset pointing at `mcp.sernia.ai`.
+"tools" become a single MCP-client toolset pointing at `mcp.serniacapital.com`.
 
 Migration sequence (rough — adjust as we learn):
 
 1. **Stand up sernia_mcp parity** (this doc tracks the gap). Each tool
    ships on MCP first, with tests, before we touch sernia_ai.
 2. **Wire sernia_ai to use the MCP server as a toolset.** PydanticAI has
-   `MCPServerHTTP` toolset support — point it at `https://mcp.sernia.ai/mcp`
-   with `Authorization: Bearer ${SERNIA_MCP_INTERNAL_BEARER_TOKEN}`.
+   `MCPServerHTTP` toolset support. The internal bearer is development-only.
+   The production endpoint `https://mcp.serniacapital.com/mcp` requires Clerk OAuth.
+   Decide how to authorize the agent before any production cutover.
 3. **Per-tool cutover under a feature flag** so we can A/B compare. For
    each tool, sernia_ai exposes both versions; the flag picks one. Once
    the MCP version has run for ~1 week without regressions, delete the
@@ -143,7 +148,7 @@ migrate to MCP per the closing-thoughts decision above):
 
 Everything else (Quo, Google, ClickUp, workspace memory, send tools)
 collapses onto `sernia_mcp` over time. The end-state agent has TWO
-toolsets: an `MCPServerHTTP` toolset pointing at `mcp.sernia.ai` for the
+toolsets: an `MCPServerHTTP` toolset pointing at `mcp.serniacapital.com` for the
 portable surface, plus a native PydanticAI toolset for the DB/sandbox/
 scheduler tools that stay sernia_ai-only.
 
@@ -155,7 +160,7 @@ Visible tools currently registered on `sernia_mcp`:
 
 - Memory/skills: `sernia_context`, `read_resource`, `edit_resource`, `write_resource`
 - Quo: `quo_search_contacts`, `quo_get_thread_messages`, `quo_list_active_sms_threads`, `quo_create_contact`, `quo_send_sms` (HITL)
-- Google (Gmail): `google_search_emails`, `google_read_email`, `google_read_email_thread`, `google_send_email` (HITL)
+- Google (Gmail): `google_search_emails`, `google_read_email`, `google_read_email_thread`, `google_save_email_draft`, `google_send_email` (HITL)
 - Google (Drive/Docs/Sheets): `google_search_drive`, `google_read_sheet`, `google_read_doc`, `google_read_pdf`
 - Google (Calendar): `google_list_calendar_events`
 - ClickUp: `clickup_search_tasks`, `clickup_get_tasks`, `clickup_list_lists`, `clickup_get_maintenance_field_options`, `clickup_create_task`, `clickup_update_task`, `clickup_set_task_custom_field`

@@ -16,6 +16,7 @@ export interface ToolSegment {
   result: any;
   /** True when the source tool part was a denied tool return (state "output-denied"). */
   denied?: boolean;
+  failed?: boolean;
 }
 
 export interface FileSegment {
@@ -44,6 +45,7 @@ function isCompletedTool(part: any): boolean {
     part.result !== undefined ||
     part.output !== undefined ||
     part.state === "output-available" ||
+    part.state === "output-error" ||
     part.state === "output-denied"
   );
 }
@@ -79,6 +81,8 @@ function parseToolPart(part: any): ToolSegment {
 
   let result: any = part.result;
   if (result === undefined) result = part.output;
+  const failed = part.state === "output-error";
+  if (result === undefined && failed) result = part.errorText || "Tool call failed.";
   if (result === undefined && denied) {
     result = part.approval?.reason || "The tool call was denied.";
   }
@@ -91,6 +95,7 @@ function parseToolPart(part: any): ToolSegment {
     args,
     result,
     denied,
+    failed,
   };
 }
 
