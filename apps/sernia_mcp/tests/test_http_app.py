@@ -81,3 +81,65 @@ async def test_health_endpoint_returns_200(monkeypatch, clerk, bearer, label):
     assert body["service"] == "sernia-mcp"
     assert "version" in body
     assert body["auth"] == label
+
+
+async def test_production_cutover_preserves_legacy_oauth_and_isolates_new_issuer(
+    monkeypatch, tmp_path
+):
+    """Run both real OAuth stacks on the same temporary encrypted volume."""
+    from fastmcp import settings
+    from joserfc.errors import JoseError
+
+    from sernia_mcp import app, server
+    from sernia_mcp.config import LEGACY_BASE_URL, PRODUCTION_BASE_URL
+
+    monkeypatch.setattr(settings, "home", tmp_path)
+    for name, value in {
+        "RAILWAY_ENVIRONMENT_NAME": "production",
+        "FASTMCP_SERVER_AUTH_CLERK_DOMAIN": "test.clerk.accounts.dev",
+        "FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID": "test-client",
+        "FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET": "test-upstream-secret",
+        "SERNIA_MCP_BASE_URL": LEGACY_BASE_URL,
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    before = server._build_auth_provider()
+    before.get_routes("/mcp")
+    token = before.jwt_issuer.issue_access_token("fixture", ["openid"], "test-id")
+
+    monkeypatch.setenv("SERNIA_MCP_BASE_URL", PRODUCTION_BASE_URL)
+    monkeypatch.setattr(app, "SERNIA_MCP_BASE_URL", PRODUCTION_BASE_URL)
+    monkeypatch.setattr(server.mcp, "auth", server._build_auth_provider())
+    application = app._http_app()
+    transport = httpx.ASGITransport(app=application)
+    async with application.lifespan(application), httpx.AsyncClient(transport=transport) as client:
+        for base in [LEGACY_BASE_URL, PRODUCTION_BASE_URL]:
+            metadata = (await client.get(base + "/.well-known/oauth-authorization-server")).json()
+            resource_url = base + "/.well-known/oauth-protected-resource/mcp"
+            resource = (await client.get(resource_url)).json()
+            assert metadata["issuer"] == base + "/"
+            assert metadata["token_endpoint"] == base + "/token"
+            assert resource["authorization_servers"] == [metadata["issuer"]]
+            assert resource["resource"] == base + "/mcp"
+            challenge = await client.post(base + "/mcp", json={})
+            assert challenge.status_code == 401
+            assert resource_url in challenge.headers["www-authenticate"]
+
+        registration = await client.post(
+            LEGACY_BASE_URL + "/register",
+            json={
+                "client_name": "Legacy",
+                "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        assert registration.status_code == 201
+        client_id = registration.json()["client_id"]
+        assert await before.get_client(client_id) is not None
+        assert await server.mcp.auth.get_client(client_id) is None
+        with pytest.raises(JoseError):
+            server.mcp.auth.jwt_issuer.verify_token(token)
+        assert (await client.get("http://healthcheck.railway.app/health")).status_code == 200
+        assert (await client.post("https://unknown.example/mcp", json={})).status_code == 404
+        alias = await client.get("https://mcp.sernia.ai/.well-known/oauth-authorization-server")
+        assert alias.json()["issuer"] == LEGACY_BASE_URL + "/"

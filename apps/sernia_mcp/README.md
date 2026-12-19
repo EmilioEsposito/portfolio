@@ -225,7 +225,7 @@ Claude Desktop / Claude.ai custom connectors require OAuth 2.1 with Dynamic Clie
 FASTMCP_SERVER_AUTH_CLERK_DOMAIN=your-instance.clerk.accounts.dev
 FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID=<from Clerk OAuth app>
 FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET=<from Clerk OAuth app>
-SERNIA_MCP_BASE_URL=https://sernia-fastmcp-production.up.railway.app
+SERNIA_MCP_BASE_URL=https://mcp.serniacapital.com
 ```
 
 Authentication is required by default. Missing authentication or partial Clerk
@@ -260,11 +260,13 @@ Source of confusion: the OAuth flow has two redirect URIs in play. Only the firs
 **1. The MCP server's own redirect URI** — register this in Clerk OAuth Application → Authorized redirect URIs:
 
 ```
-https://sernia-fastmcp-production.up.railway.app/auth/callback           # production
+https://mcp.serniacapital.com/auth/callback   # production
+https://sernia-fastmcp-production.up.railway.app/auth/callback  # existing production clients
 https://dev.mcp.sernia.ai/auth/callback       # dev environment
 http://localhost:8080/auth/callback           # local, only if testing the full OAuth flow
 ```
 
+Keep production and development callbacks in their respective Clerk applications.
 These are FastMCP's `ClerkProvider` callback — Clerk redirects here after the user signs in, and the provider then hands the auth code back to the MCP client. The path `/auth/callback` is hardcoded by `ClerkProvider`; change it by changing `SERNIA_MCP_BASE_URL`, not the path.
 
 **2. The MCP client's redirect URI** — *don't register this manually*.
@@ -307,14 +309,14 @@ Sources checked October 22, 2026: [Claude authentication](https://claude.com/doc
 ### Connecting Claude Desktop / Claude.ai
 
 1. Settings → Connectors → **Add custom connector**.
-2. URL: `https://sernia-fastmcp-production.up.railway.app/mcp` (or `https://dev.mcp.sernia.ai/mcp` for dev). **No trailing slash** — Claude posts to the no-slash form, and the server mounts there directly to avoid a 307 redirect that drops the bearer header.
+2. URL: `https://mcp.serniacapital.com/mcp` (or `https://dev.mcp.sernia.ai/mcp` for dev). **No trailing slash** — Claude posts to the no-slash form, and the server mounts there directly to avoid a 307 redirect that drops the bearer header.
 3. Leave the optional OAuth Client ID / Secret fields blank — the server advertises CIMD and retains DCR for older clients.
 4. Click Add. Claude opens Clerk's hosted sign-in; sign in with your @serniacapital.com Google account; Clerk redirects back; Claude now has a token.
 
 ### Verifying OAuth metadata is live
 
 ```bash
-curl https://sernia-fastmcp-production.up.railway.app/.well-known/oauth-protected-resource/mcp | jq .
+curl https://mcp.serniacapital.com/.well-known/oauth-protected-resource/mcp | jq .
 # Should return JSON with: resource, authorization_servers, scopes_supported, ...
 ```
 
@@ -326,21 +328,36 @@ Production follows `main`; development follows `dev`. Health checks use `/health
 
 | Environment | Canonical MCP endpoint | Idle behavior |
 | --- | --- | --- |
-| Production | `https://sernia-fastmcp-production.up.railway.app/mcp` | Always on |
+| Production | `https://mcp.serniacapital.com/mcp` | Always on |
 | Development | `https://dev.mcp.sernia.ai/mcp` | Railway sleep enabled |
 
-Production uses Railway-managed TLS because certificate issuance for the candidate
-`mcp.sernia.ai` hostname hit a provider rate limit during cutover. The candidate
-hostname is not the production OAuth issuer or client endpoint. Changing the
-canonical hostname later requires coordinated `SERNIA_MCP_BASE_URL`, Clerk callback,
-discovery and client reauthorization updates; do not silently switch it.
+### Production hostname migration
+
+Railway terminates TLS for `mcp.serniacapital.com` and forwards requests to port 8080.
+Cloudflare holds the DNS-only routing CNAME and Railway ownership TXT record. Set
+`SERNIA_MCP_BASE_URL=https://mcp.serniacapital.com` only after both Clerk
+callbacks are registered and the dual-host release is deployed. In production
+this activates two OAuth providers on one stateless server. The original
+Railway URL retains its issuer, audience, signing key and encrypted store.
+The existing `mcp.sernia.ai` alias still advertises Railway. The new issuer
+uses a distinct, stable FastMCP key derivation salt so registrations, codes
+and refresh tokens stay separate. Preserve this salt when retiring legacy routing.
+
+For each issuer, verify that `POST /mcp` returns a direct 401 without a token,
+that the advertised resource URL ends in `/mcp` on the same host, and that
+the authorization server's issuer includes the trailing slash. Reauthorize
+ChatGPT and Claude against the new URL. Where a client locks the URL, connect
+a replacement before retiring its original entry. Check a read-only tool and
+any saved references to the old connector ID before removing it. Keep both
+callbacks and the existing volume until all dependent clients have migrated.
+Rolling the base URL back to Railway restores the previous single issuer and
+interrupts new connections, so keep the dual-host build for normal rollbacks.
 
 Production is OAuth-only, with a separate confidential Clerk OAuth application in
 the production Clerk instance. Its callback is the canonical base URL plus
 `/auth/callback`; `serniacapital.com` is the exact allowed email domain. Do not deliver
 the backend Clerk admin key or the development internal bearer token to production.
-The repository's `sernia` MCP connection uses this production URL and client-managed
-OAuth, without an Authorization-header override. Development remains available for
+Use client-managed OAuth for the production URL. Leave Authorization headers unset. Development remains available for
 explicit testing; do not configure background clients to poll it unnecessarily.
 
 A dedicated production volume is mounted at `/data`. Set `FASTMCP_HOME=/data/fastmcp`

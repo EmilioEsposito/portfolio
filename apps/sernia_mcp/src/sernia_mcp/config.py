@@ -22,6 +22,8 @@ load_dotenv(dotenv_path=".env", override=False)
 
 # ---- Public service URL ----------------------------------------------------
 # What Claude/ChatGPT connect to. Used to construct OAuth redirect URIs.
+PRODUCTION_BASE_URL = "https://mcp.serniacapital.com"
+LEGACY_BASE_URL = "https://sernia-fastmcp-production.up.railway.app"
 SERNIA_MCP_BASE_URL: str = os.environ.get("SERNIA_MCP_BASE_URL", "http://localhost:8080")
 
 # ---- Clerk OAuth -----------------------------------------------------------
@@ -63,6 +65,10 @@ RAILWAY_HOSTED_VARS = (
     "RAILWAY_PUBLIC_DOMAIN",
     "RAILWAY_PRIVATE_DOMAIN",
 )
+
+
+def is_production() -> bool:
+    return os.environ.get("RAILWAY_ENVIRONMENT_NAME", "").strip().lower() == "production"
 
 
 def is_hosted() -> bool:
