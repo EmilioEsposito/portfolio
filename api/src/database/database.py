@@ -14,11 +14,13 @@ from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.pool import QueuePool
 from starlette.exceptions import HTTPException
 
+from api.src.database.preview_binding import check_preview_database
 from api.src.utils.logfire_config import ensure_logfire_configured
 
 # Load .env file if present (for local dev, alembic migrations, worktrees)
 # This is idempotent - won't override existing environment variables
 load_dotenv(find_dotenv(), override=False)
+check_preview_database(os.environ)
 
 ensure_logfire_configured(mode="prod", service_name="fastapi")
 

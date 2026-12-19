@@ -1,35 +1,44 @@
-# PR Environment Database Branching
+# PR preview databases
 
-Each pull request automatically gets an isolated Neon database branch and Railway environment.
+[The preview workflow](workflows/neon_workflow.yml) manages one Neon branch per
+same-repository PR. It skips `dev` → `main` and forks. Railway creates and removes
+the ephemeral service environment.
 
-## How It Works
+## Open, reopen and synchronize
 
-**Workflow**: `.github/workflows/neon_workflow.yml`
+1. Check the PR is still open at the event's head commit. Find a single Railway
+   environment named `portfolio-pr-<number>` or `pr-<number>`, with an optional
+   suffix. Retry lookup up to six times, ten seconds apart.
+2. Verify the project, ephemeral flag and FastAPI service. Clear the preview's
+   database settings without triggering a deploy.
+3. Resolve exactly `development` in the configured Neon project. Create
+   `preview-pr-<number>` by parent ID with a snapshot of the parent's schema
+   and data. Branching does not sanitize data. On reuse, verify the parent
+   before extending expiration. Every setup checks the resulting branch,
+   its 14-day expiration and its read-write endpoint before binding.
+4. Update the FastAPI service's pooled and direct URLs, branch name, endpoint
+   and PR head commit together. The normal path uses `skipDeploys=true`.
+   Keep Railway's **Wait for CI** enabled. The API checks the preview binding
+   before connecting or running migrations from [start.sh](../api/start.sh).
+5. Apply the background automation policy and enable sleep for non-cron PR
+   services. Services already deployed are redeployed if their sleep setting
+   changes. In-process schedules do not run while asleep.
 
-### On PR Open/Synchronize
+## Refresh and cleanup
 
-1. Creates a Neon database branch: `pr-{number}-{branch-name}`
-2. Finds the Railway PR environment (pattern: `portfolio-pr-{number}` or `pr-{number}`)
-3. Updates Railway environment variables:
-   - `DATABASE_URL` (pooled)
-   - `DATABASE_URL_UNPOOLED` (direct)
-   - `INFORMATIONAL_NEON_BRANCH_NAME`
-4. Railway redeploys based on `skipDeploys` setting:
-   - If `skipDeploys=true`: Waits for CI to complete (if "Wait for CI" is enabled)
-   - If `skipDeploys=false`: Triggers immediate redeploy
-   - After redeploy, runs migrations via predeploy hook
+To refresh an existing preview, run **Create/Delete Branch for Pull Request**
+in GitHub Actions with its PR number from the updated workflow. This rechecks
+the open head, provisions the same branch as a synchronize event, and requests
+a deployment for an already deployed API. Older branch names are left alone.
+A replacement starts from development and does not transfer preview edits.
 
-### On PR Close
+If setup fails, fix the reported problem and retry the current head. Check
+the branch's parent and expiration in Neon and the new deployment's status
+in Railway. A failed setup does not stop a container that was already running.
+Do not rerun a workflow from an older revision.
 
-PR services permit Railway serverless sleep. The workflow applies this after database
-configuration, skips cron services, and rejects non-ephemeral or unrelated environments.
-Services that already deployed are redeployed when the setting changes so their containers
-adopt it. Evergreen development services also have sleep enabled in Railway; production is
-unchanged. Background automation, telemetry, and database traffic may prevent sleeping;
-in-process schedules do not run while asleep. Existing integration behavior is preserved.
-
-- Deletes the Neon database branch
-- Railway auto-cleans up the PR environment
+Close removes only the verified `preview-pr-<number>` child by ID. Missing
+branches are harmless. Expiration bounds retention if cleanup cannot run.
 
 ## Web app in a PR environment
 
@@ -49,43 +58,3 @@ team's pages are at `https://serniacapital.com/team` only. See
 | Variable | `NEON_PROJECT_ID` | Neon project ID |
 | Variable | `RAILWAY_PROJECT_ID` | Railway project ID |
 | Variable | `RAILWAY_FASTAPI_SERVICE_ID` | Railway FastAPI service ID |
-
-## Neon Branch Details
-
-- **Pattern**: `pr-{PR_NUMBER}-{branch-name}`
-- **Expiration**: 14 days after creation
-- **Type**: Full data copy (not schema-only)
-
-## Railway Environment Matching
-
-The workflow searches for environments matching:
-- `portfolio-pr-{number}`
-- `portfolio-pr-{number}-{hash}`
-- `pr-{number}`
-- `pr-{number}-{hash}`
-
-Retries up to 6 times (10s apart) if not found immediately.
-
-## Database Migrations
-
-Migrations run automatically via Railway's predeploy phase:
-- Config: `api/railway_fastapi.json`
-- Command: `source .venv/bin/activate && alembic upgrade head`
-- Uses `DATABASE_URL_UNPOOLED` for direct connection
-
-## Debugging
-
-```bash
-# Check Neon branches
-# Neon Console → Project → Branches
-
-# Check Railway environments
-# Railway Dashboard → Project → Environments
-
-# View workflow logs
-# GitHub → Actions → "Create/Delete Branch for Pull Request"
-```
-
-## Skipped PRs
-
-PRs from `dev` → `main` are skipped (no separate database branch needed).
