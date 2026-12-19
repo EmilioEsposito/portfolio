@@ -19,16 +19,16 @@ The web app and API have separate local configuration files:
 | `.env` | API database URLs, session secret, inference credentials, and integration credentials. Use [`.env.example`](../.env.example) as a starting reference. |
 | `apps/web-react-router/.env` | `CLERK_SECRET_KEY` and `VITE_CLERK_PUBLISHABLE_KEY` from your development Clerk instance. Optional `VITE_PORT` and `BACKEND_PORT` default to 5173 and 8000. |
 
-For a fresh clone, create the ignored files and replace placeholders with your own development configuration. The root example is not a complete working configuration: the launcher also checks Google OAuth settings, `QUO_WEBHOOK_SECRET`, and Twilio credentials, among others. Run the checker to see required names without printing secret values:
+Create the ignored files for the services you need. The example is partial.
+Run `pnpm config:check` to see missing names without printing values. For web-only
+work, use `pnpm config:check web` and `pnpm dev`. The default backend tests use
+dummy credentials. See [how the launcher selects settings](../scripts/README.md#how-settings-reach-each-service)
+for local overrides, cloud sessions and troubleshooting.
 
-```bash
-pnpm config:check api
-pnpm config:check web
-```
-
-The full API currently requires its integration configuration even if you are only working on one feature. For web-only work, configure the web service and use `pnpm dev`; backend-backed features still need the API. The default backend test suite uses dummy provider credentials and does not require live third-party accounts.
-
-Keep inference keys server-side. `PORTFOLIO_OPENROUTER_API_KEY` serves operational inference and evals, with a separate development value locally; `PUBLIC_PORTFOLIO_OPENROUTER_API_KEY` is a separate capped key for public demos. Setup details are in the [inference guide](../api/src/utils/README.md), [Google integration guide](../api/src/google/README.md), and [development configuration guide](../scripts/README.md). The latter documents service allowlists, cloud credential resolution, and configuration precedence.
+Keep inference keys server-side. Local operations and evals need a development
+value for `PORTFOLIO_OPENROUTER_API_KEY`. Public demos use a separate capped
+`PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`. See the [inference guide](../api/src/utils/README.md)
+and [Google integration guide](../api/src/google/README.md).
 
 ### Prepare the database and run
 
