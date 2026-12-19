@@ -457,3 +457,27 @@ async def test_delivery_retries_only_this_batch_when_commit_is_late(api, monkeyp
         }
     assert not (await api.read())["pending"]
     assert not await worker.enqueue(api, state["installation"], wake)
+
+
+@pytest.mark.asyncio
+async def test_only_owner_refresh_checks_the_live_grant_without_reading_messages(api, monkeypatch):
+    owner = SimpleNamespace(id=api.config.owner)
+    data = await link(api)
+    async with api.edit() as state:
+        state.update(receipt="AM-DEMO", expires=time.time() + 600, name="Initial")
+    remote = AsyncMock(
+        side_effect=[
+            {"agent_id": data["agent_id"], "agent_name": "Team", "status": "ready"},
+            Unavailable(),
+        ]
+    )
+    monkeypatch.setattr(Client, "tool", remote)
+    assert (await routes.status(owner))["active"]
+    assert await routes.status(SimpleNamespace(id="someone_else"), refresh=True) == {
+        "available": False
+    }
+    remote.assert_not_awaited()
+    assert (await routes.status(owner, refresh=True))["name"] == "Team"
+    remote.assert_awaited_once_with("list_connections", installation=data["installation"])
+    expired = await routes.status(owner, refresh=True)
+    assert not expired["active"] and expired["last_issue"]

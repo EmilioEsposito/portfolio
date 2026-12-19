@@ -23,6 +23,10 @@ for (const width of [375, 1280]) {
     });
     await page.goto("http://localhost/team/settings");
     await expect(page.getByText("Last delivery check", { exact: false })).toBeVisible();
+    await Promise.all([
+      page.waitForRequest("**/agent-messaging?refresh=true"),
+      page.getByRole("button", { name: "Refresh status" }).click(),
+    ]);
     await page.getByRole("button", { name: "Unlink" }).click();
     await page.getByRole("button", { name: "Cancel" }).click();
     expect(requests.some(r => r.startsWith("POST"))).toBe(false);
@@ -57,7 +61,8 @@ test("edit only the reply and see its destination before approval", async ({ pag
   const approve = page.getByRole("button", { name: "Approve", exact: true });
   await approve.first().click();
   expect(approved).toEqual([]);
-  await approve.last().click();
+  await expect(page.locator("details pre")).not.toBeVisible();
+  await page.getByRole("button", { name: "Confirm reply", exact: true }).click();
   await expect.poll(() => approved.length).toBe(1);
   expect(approved[0]).toEqual({
     decisions: [{ tool_call_id: "am_example", approved: true, override_args: { text: "Please confirm first." } }],

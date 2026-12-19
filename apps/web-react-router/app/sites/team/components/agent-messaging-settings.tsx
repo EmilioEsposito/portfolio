@@ -26,9 +26,9 @@ export function AgentMessagingSettings() {
   const [returned] = useState(() =>
     typeof window === "undefined" ? null : new URLSearchParams(location.search).get("agent_messaging"),
   );
-  const request = useCallback(async (action?: "connect" | "renew" | "unlink") => {
+  const request = useCallback(async (action?: "connect" | "renew" | "unlink", verify = false) => {
     const token = await getToken();
-    const response = await fetch(path + (action ? "/" + action : ""), {
+    const response = await fetch(path + (action ? "/" + action : verify ? "?refresh=true" : ""), {
       method: action ? "POST" : "GET",
       headers: { Authorization: "Bearer " + token },
     });
@@ -50,7 +50,7 @@ export function AgentMessagingSettings() {
           return;
         }
       }
-      setStatus(await request());
+      setStatus(await request(undefined, !action));
       setConfirm(false);
     } catch {
       setError("Could not complete setup. Check the agent connection and try again.");

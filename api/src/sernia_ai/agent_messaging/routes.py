@@ -41,14 +41,28 @@ def cookie(api: Client) -> str:
 
 
 @team.get("")
-async def status(user: SerniaUser = Depends(_get_sernia_user)) -> dict:
+async def status(user: SerniaUser = Depends(_get_sernia_user), refresh: bool = False) -> dict:
     config = configured()
     if config is None or user.id != config.owner:
         return {"available": False}
+    api = Client(config)
     try:
-        state = await Client(config).read()
+        state = await api.read()
     except Unavailable:
         raise HTTPException(503, "Could not open the team authorization.") from None
+    active = bool(state.get("receipt") and state.get("expires", 0) > time.time())
+    # A browser visit reads our last receipt. An explicit refresh also checks for a
+    # revoked grant or a renamed agent without reading messages or moving the listener.
+    if refresh and state.get("agent_id"):
+        try:
+            profile = await api.tool("list_connections", installation=state["installation"])
+            if profile.get("agent_id") != state["agent_id"]:
+                raise Unavailable()
+            state["name"] = profile["agent_name"]
+            active = active and profile["status"] == "ready"
+        except (Unavailable, KeyError):
+            active = False
+            state["issue"] = "Could not verify this agent. Check access in Agent Messaging."
     return {
         "available": True,
         "automatic": bool(state.get("agent_id")) and await is_sernia_ai_enabled(),
@@ -56,7 +70,7 @@ async def status(user: SerniaUser = Depends(_get_sernia_user)) -> dict:
         "name": state.get("name"),
         "url": config.server,
         "receipt": state.get("receipt"),
-        "active": bool(state.get("receipt") and state.get("expires", 0) > time.time()),
+        "active": active,
         "needs_setup": bool(state.get("agent_id") and not state.get("subscription")),
         "last_issue": state.get("issue"),
     }

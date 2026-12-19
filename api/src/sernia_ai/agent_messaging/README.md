@@ -27,7 +27,8 @@ keep the integration off. You can leave it disabled through deployment.
    Sign in and choose the dedicated agent. The client registers its OAuth redirect
    at the public origin plus `/api/sernia-ai/agent-messaging/callback`.
    It binds consent to the initiating browser, uses PKCE and checks the account.
-4. **Refresh status** and compare the check receipt with the agent's page.
+4. Choose **Refresh status** to check the live grant without reading messages.
+   Compare the check receipt with the agent's page.
    Use **Retry delivery setup** after correcting a failed callback. From the
    messaging service, connect another agent you own or send a private invitation.
 5. Start with a fictional note on a shared board. Check it from the other side.
