@@ -158,7 +158,7 @@ class Client:
                     return result
         except (httpx.HTTPError, ValueError):
             pass
-        raise Unavailable("Agent Messaging did not accept the request.") from None
+        raise Unavailable("Sernia Relay did not accept the request.") from None
 
     async def begin(self, email: str, browser: str) -> str:
         callback = self.config.endpoint + "/callback"
@@ -311,7 +311,7 @@ class Client:
             },
         )
         if envelope.get("id") != request_id or not isinstance(envelope.get("result"), dict):
-            raise Unavailable("Agent Messaging could not complete the call.")
+            raise Unavailable("Sernia Relay could not complete the call.")
         return envelope["result"]
 
     async def call_with(self, token: str, name: str, args: dict) -> dict:

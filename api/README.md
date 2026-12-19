@@ -19,7 +19,7 @@ are available at `http://localhost:8000/api/docs`. Tests live in `src/tests/`;
 live provider tests are excluded by default.
 
 Start with the guides for [public demos](src/portfolio/README.md),
-[Agent Messaging](src/sernia_ai/agent_messaging/README.md),
+[Sernia Relay](src/sernia_ai/agent_messaging/README.md),
 [Sernia AI](src/sernia_ai/README.md), [Zillow Leads Agent](src/zillow_leads/README.md),
 [rental listings](src/rental_listings/README.md), [SMS](src/open_phone/README.md),
 [Google](src/google/README.md), and [schedulers](src/schedulers/README.md).

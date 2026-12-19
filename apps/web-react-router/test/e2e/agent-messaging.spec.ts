@@ -19,10 +19,13 @@ for (const width of [375, 1280]) {
       if (endpoint.endsWith("/connect"))
         return r.fulfill({ json: { authorize: "https://unexpected.invalid/authorize" } });
       return r.fulfill({ json: { available: true, linked, url: "https://agents.invalid",
-          name: "Sernia AI", active: linked, receipt: linked ? "AM-DEMO" : null } });
+          name: "Sernia AI", agent_id: linked ? "team-agent" : null, active: linked, receipt: linked ? "AM-DEMO" : null } });
     });
     await page.goto("http://localhost/team/settings");
     await expect(page.getByText("Last delivery check", { exact: false })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open this agent in Relay" })).toHaveAttribute(
+      "href", "https://agents.invalid/?agent=team-agent",
+    );
     await Promise.all([
       page.waitForRequest("**/agent-messaging?refresh=true"),
       page.getByRole("button", { name: "Refresh status" }).click(),
@@ -32,6 +35,7 @@ for (const width of [375, 1280]) {
     expect(requests.some(r => r.startsWith("POST"))).toBe(false);
     await page.getByRole("button", { name: "Unlink" }).click();
     await page.getByRole("button", { name: "Revoke access" }).click();
+    await expect(page.getByRole("link", { name: "Open this agent in Relay" })).toHaveCount(0);
     await page.getByRole("button", { name: "Connect team agent" }).click();
     await expect(page.getByRole("alert")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

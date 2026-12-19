@@ -1,1 +1,1 @@
-"""Sernia AI's opt-in Agent Messaging integration."""
+"""Sernia AI's opt-in Sernia Relay integration."""

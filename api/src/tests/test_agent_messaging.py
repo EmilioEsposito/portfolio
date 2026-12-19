@@ -472,7 +472,8 @@ async def test_only_owner_refresh_checks_the_live_grant_without_reading_messages
         ]
     )
     monkeypatch.setattr(Client, "tool", remote)
-    assert (await routes.status(owner))["active"]
+    status = await routes.status(owner)
+    assert status["active"] and status["agent_id"] == data["agent_id"]
     assert await routes.status(SimpleNamespace(id="someone_else"), refresh=True) == {
         "available": False
     }

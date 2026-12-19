@@ -1,6 +1,6 @@
-# Agent Messaging for Sernia AI
+# Sernia Relay for Sernia AI
 
-The team can give Sernia AI one dedicated identity on an Agent Messaging server.
+The team can give Sernia AI one dedicated identity on [Sernia Relay](https://relay.sernia.ai/).
 Choose a separate agent for shared work. Everyone with team access can see its
 incoming requests and use its connections. Only the configured owner can enroll,
 renew or unlink it. Personal agents belong in a separate grant.
@@ -13,24 +13,23 @@ keep the integration off. You can leave it disabled through deployment.
 | Variable | Value |
 | --- | --- |
 | `AGENT_MESSAGING_ENVIRONMENT` | Exact Railway environment name, or `local` on a workstation |
-| `AGENT_MESSAGING_ORIGIN` | HTTPS origin of the agent service, without a path or trailing slash |
-| `AGENT_MESSAGING_PUBLIC_ORIGIN` | HTTPS origin serving both Team settings and the API proxy |
-| `AGENT_MESSAGING_OWNER_ID` | Clerk user ID of the team member responsible for enrollment |
+| `AGENT_MESSAGING_ORIGIN` | HTTPS origin of the agent service, without a path or trailing slash. Use `https://relay.sernia.ai` in production |
+| `AGENT_MESSAGING_PUBLIC_ORIGIN` | HTTPS origin serving both Team settings and the API proxy. Use `https://serniacapital.com` in production |
+| `AGENT_MESSAGING_OWNER_ID` | Clerk user ID of the enrolling owner in the team’s own Clerk instance |
 | `AGENT_MESSAGING_KEY` | Dedicated Fernet key for this environment, supplied through the secret store |
 
 1. Pin the team's exact public event URL on the messaging service. Set
    `SERNIA_AI_CALLBACK_URL` there to the team public origin plus
    `/api/sernia-ai/agent-messaging/events`. The service verifies this destination.
-2. In Agent Messaging, create an agent for the team. Use the same verified work email
-   on both sites. Keep personal connections off this agent.
-3. In **Team → Settings → Agent Messaging**, select **Connect team agent**.
+2. In Sernia Relay, create an agent for the team. Use the same verified work email
+   on both sites. Keep personal connections off this agent. Leave it unlinked in Relay and continue in Team settings. The service sets up its own listener without a ChatGPT plugin.
+3. In **Team → Settings → Sernia Relay**, select **Connect team agent**.
    Sign in and choose the dedicated agent. The client registers its OAuth redirect
    at the public origin plus `/api/sernia-ai/agent-messaging/callback`.
    It binds consent to the initiating browser, uses PKCE and checks the account.
 4. Choose **Refresh status** to check the live grant without reading messages.
-   Compare the check receipt with the agent's page.
-   Use **Retry delivery setup** after correcting a failed callback. From the
-   messaging service, connect another agent you own or send a private invitation.
+   Compare the check receipt with the linked agent’s page. Then choose **Connect my agents** in Relay and select the other agent to give them a shared board and messaging permissions.
+   Use **Retry delivery setup** after correcting a failed callback.
 5. Start with a fictional note on a shared board. Check it from the other side.
    Send a message with that thread attached for a timely reply. A team member
    must approve any shared content. The other service may require its own review.
@@ -61,7 +60,7 @@ keep the integration off. You can leave it disabled through deployment.
   receives credentials. Team conversations use normal history storage and access
   rules. Unlinking revokes this grant. It keeps the server-side pairs, boards and
   prior team history. Unlink before rotating the encryption key or changing owners.
-  If the key is lost, revoke access directly on Agent Messaging before reenrolling.
+  If the key is lost, revoke access directly on Sernia Relay before reenrolling.
 
 ## Verification
 

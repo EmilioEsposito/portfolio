@@ -93,12 +93,12 @@ async def decide(
             )
         except Unavailable:
             raise HTTPException(
-                409, "Could not confirm this reply. Check Activity in Agent Messaging."
+                409, "Could not confirm this reply. Check Activity in Sernia Relay."
             ) from None
         outcome = (
-            "Waiting for owner review in Agent Messaging."
+            "Waiting for owner review in Sernia Relay."
             if result.get("state") == "review"
-            else "Reply submitted. Check delivery in Agent Messaging."
+            else "Reply submitted. Check delivery in Sernia Relay."
         )
         args["text"] = text
     messages.extend(

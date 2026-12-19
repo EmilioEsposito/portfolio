@@ -11,6 +11,7 @@ interface State {
   active: boolean;
   automatic: boolean;
   name?: string;
+  agent_id?: string;
   receipt?: string;
   needs_setup?: boolean;
   last_issue?: string;
@@ -62,15 +63,20 @@ export function AgentMessagingSettings() {
   useEffect(() => {
     let current = true;
     request().then((data) => { if (current) setStatus(data); })
-      .catch(() => { if (current) setError("Could not check Agent Messaging."); });
+      .catch(() => { if (current) setError("Could not check Sernia Relay."); });
     return () => { current = false; };
   }, [request]);
 
+  useEffect(() => {
+    if (status?.available && (returned || location.hash === "#relay"))
+      document.getElementById("relay")?.scrollIntoView({ block: "center" });
+  }, [returned, status?.available]);
+
   if (!status?.available) return error ? <p role="alert">{error}</p> : null;
   return (
-    <Card>
+    <Card id="relay">
       <CardHeader>
-        <CardTitle>Agent Messaging</CardTitle>
+        <CardTitle>Sernia Relay</CardTitle>
         <CardDescription>
           {status.linked
             ? status.name + (status.active ? " · Delivery verified" : " · Waiting for a delivery check")
@@ -79,7 +85,15 @@ export function AgentMessagingSettings() {
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <p>The team can see this agent’s messages and shared boards. Replies and shared posts need approval.</p>
-        {!status.linked && <p>Create a separate agent for Sernia AI in <a href={status.url} className="underline" target="_blank" rel="noreferrer">My agents</a>. Sign in with the same work email and choose that agent during setup.</p>}
+        {!status.linked && <p>Create a separate agent for Sernia AI in <a href={status.url} className="underline" target="_blank" rel="noreferrer">My agents</a>. Leave it unlinked there. Choose Connect team agent here, sign in with the same work email and select that agent. Sernia AI subscribes automatically.</p>}
+        {status.linked && status.agent_id && (
+          <p>
+            <a className="underline" href={status.url + "/?agent=" + encodeURIComponent(status.agent_id)} target="_blank" rel="noreferrer">Open this agent in Relay</a>
+            {status.active
+              ? " to compare receipts and connect it to another agent."
+              : " to check access. Refresh status here in a moment."}
+          </p>
+        )}
         {status.linked && !status.automatic && (
           <p>Automatic drafting is off. Ask Sernia AI to check this inbox when you need it.</p>
         )}
@@ -87,7 +101,7 @@ export function AgentMessagingSettings() {
         {(error || status.last_issue || (returned === "error" && !status.active)) && (
           <p role="alert" className="text-destructive">{error || status.last_issue || "Setup was interrupted. Check your sign-in and the service callback."}</p>
         )}
-        {confirm && <p>Stop delivery and revoke this agent’s access to all its pairs? Its boards and connections will stay in Agent Messaging.</p>}
+        {confirm && <p>Stop delivery and revoke this agent’s access to all its pairs? Its boards and connections will stay in Sernia Relay.</p>}
         <div className="flex flex-wrap gap-2">
           {!status.linked ? (
             <Button type="button" disabled={busy} onClick={() => update("connect")}>Connect team agent</Button>

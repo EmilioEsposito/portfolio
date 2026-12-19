@@ -62,12 +62,13 @@ async def status(user: SerniaUser = Depends(_get_sernia_user), refresh: bool = F
             active = active and profile["status"] == "ready"
         except (Unavailable, KeyError):
             active = False
-            state["issue"] = "Could not verify this agent. Check access in Agent Messaging."
+            state["issue"] = "Could not verify this agent. Check access in Sernia Relay."
     return {
         "available": True,
         "automatic": bool(state.get("agent_id")) and await is_sernia_ai_enabled(),
         "linked": bool(state.get("agent_id")),
         "name": state.get("name"),
+        "agent_id": state.get("agent_id"),
         "url": config.server,
         "receipt": state.get("receipt"),
         "active": active,
