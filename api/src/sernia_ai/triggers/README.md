@@ -2,6 +2,14 @@
 
 Event-driven background processing for the Sernia AI general agent. Triggers run the agent outside of an HTTP request context — no Clerk user, no streaming — and create web chat conversations when human attention is needed.
 
+## Signed agent messages
+
+The optional [Agent Messaging client](../agent_messaging/README.md) accepts signed
+notifications. With automated runs enabled it stores a team conversation and
+can draft a reply using only the request and a linked board thread. Approval
+submits that reply to the stored destination. Setup checks are allowed even with
+automatic drafting disabled.
+
 ## SMS Handling
 
 The OpenPhone webhook routes inbound SMS based on which phone number received the message:

@@ -51,13 +51,16 @@ async def approve_conversation(
     Approve or deny pending tool calls for a Sernia agent conversation.
     Resumes the agent with decisions and returns the result.
     """
-    # Log each decision verbatim (using repr on override_args values so any
-    # hidden \r\n / control chars in edited bodies are visible in logfire).
+    # Keep agent message text out of decision logs. Preserve the existing
+    # diagnostics for other edits (including control characters in email).
     decisions_log = [
         {
             "tool_call_id": d.tool_call_id,
             "approved": d.approved,
-            "override_args_repr": {k: repr(v) for k, v in (d.override_args or {}).items()} or None,
+            "override_args_repr": {
+                k: repr(v) for k, v in (d.override_args or {}).items() if k != "text"
+            }
+            or None,
         }
         for d in body.decisions
     ]
@@ -95,6 +98,19 @@ async def approve_conversation(
                 metadata=conv.metadata_ or {},
                 decisions=decisions,
                 approver=user_name,
+            )
+        if (
+            conv
+            and (conv.metadata_ or {}).get("trigger_source") == "agent_messaging"
+            and (
+                (conv.metadata_ or {}).get("agent_reply_pending")
+                or any(d.tool_call_id.startswith("am_") for d in decisions)
+            )
+        ):
+            from api.src.sernia_ai.agent_messaging.approval import decide
+
+            return await decide(
+                session, conversation_id, decisions, clerk_user_id, body.user_message
             )
         from api.src.sernia_ai.conversation_handler import approve_general_conversation
 

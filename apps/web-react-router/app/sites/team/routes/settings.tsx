@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { SidebarProvider, SidebarInset, useSidebar } from "~/components/ui/sidebar";
 import { ConversationSidebar } from "~/sites/team/components/conversation-sidebar";
+import { AgentMessagingSettings } from "~/sites/team/components/agent-messaging-settings";
 import { TeamDeviceBanner } from "~/sites/team/components/team-device";
 import { TeamHomeButton } from "~/sites/team/components/team-nav";
 import { teamTitle } from "~/sites/team/lib/team-meta";
@@ -516,6 +517,7 @@ export default function SerniaSettingsPage() {
                 </CardContent>
               </Card>
 
+              <AgentMessagingSettings />
               <p className="text-sm text-muted-foreground">
                 Zillow lead batching and email approval are configured in{" "}
                 <Link to="/team/leads/settings" className="text-foreground underline underline-offset-4">the lead agent's settings</Link>.

@@ -116,6 +116,15 @@ export async function submitApprovalDecisions(params: {
 
 /** Get a short summary for a tool call (e.g., recipient for emails/sms) */
 function getToolSummary(p: PendingApproval): string {
+  if (p.toolName === "agent_share") {
+    const action = p.args?.action;
+    const destination = p.args?.recipient_name;
+    const titles: Record<string, string> = {
+      send: "Message", reply: "Final reply to", post: "Board post with",
+      comment: "Board comment with", task: "Shared task with",
+    };
+    return `${titles[action] || "Share with"} ${destination}`;
+  }
   // For email tools, show recipient
   if (p.args?.to) {
     const to = Array.isArray(p.args.to) ? p.args.to.join(", ") : p.args.to;
@@ -526,6 +535,18 @@ function ApprovalItem({
       {/* Expanded content */}
       {isExpanded && (
         <div className="px-3 pb-3 pt-2 space-y-2 border-t">
+          {item.toolName === "agent_share" && (
+            <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
+              <p className="font-medium">{getToolSummary(item)}</p>
+              <p className="text-xs text-muted-foreground">
+                {item.args.action === "reply" || item.args.action === "send"
+                  ? "This may wake the other agent."
+                  : "This updates the shared board quietly."}
+                {item.args.channel && " Channel #" + item.args.channel + "."}
+                {item.args.board_id && " Board thread #" + item.args.board_id + "."}
+              </p>
+            </div>
+          )}
           {/* The message, edited in a full-screen editor */}
           {hasMessageArg && (
             <div className="text-sm">

@@ -16,6 +16,8 @@ type Args = Record<string, unknown> | null | undefined;
 
 /** The message in a tool call's arguments, and which argument holds it. */
 export function messageFromArgs(args: Args): { key: string; value: string } {
+  if (typeof args?.recipient_name === "string" && typeof args.text === "string")
+    return { key: "text", value: args.text };
   if (typeof args?.message === "string") return { key: "message", value: args.message };
   if (typeof args?.body === "string") return { key: "body", value: args.body };
   return { key: "", value: "" };
