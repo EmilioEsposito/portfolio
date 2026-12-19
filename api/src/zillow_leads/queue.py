@@ -88,7 +88,12 @@ from api.src.zillow_leads.thread import SharedCopy, find_shared_copy
 # relay address under it, so this one constant decides both which inbound
 # email wakes the agent and where an auto-approved reply may go.
 ZILLOW_EMAIL_DOMAIN = "zillow.com"
-_ZILLOW_MARKET_UPDATES_SENDER = "market-updates@mail.zillow.com"
+# Zillow mail that is not a rental inquiry: the market newsletter and the
+# owner's home report (Zestimate updates). Neither has a copy in the shared
+# mailbox, so a queued one only fails its retries and parks as ``failed``.
+_ZILLOW_NON_INQUIRY_SENDERS = frozenset(
+    {"market-updates@mail.zillow.com", "my-home@mail.zillow.com"}
+)
 
 TRIGGER_SOURCE = "zillow_email_event"
 JOB_ID = "zillow-email-queue"
@@ -164,14 +169,14 @@ async def enqueue_zillow_email(
 
     Nothing is queued when automated runs are switched off (the kill switch;
     always off outside production), or when the email is already older than
-    ``JOB_MAX_AGE``. Zillow's market newsletter is not a rental inquiry and
-    is not queued. Raises if the insert fails, so the webhook reports the
+    ``JOB_MAX_AGE``. Zillow's market newsletter and home report are not
+    rental inquiries and are not queued. Raises if the insert fails, so the webhook reports the
     message as failed and Pub/Sub delivers it again.
     """
     if not message_id or not thread_id:
         logfire.warn("zillow_email_queue: email without ids not queued", subject=subject)
         return False
-    if parseaddr(from_address or "")[1].lower() == _ZILLOW_MARKET_UPDATES_SENDER:
+    if parseaddr(from_address or "")[1].lower() in _ZILLOW_NON_INQUIRY_SENDERS:
         return False
     if not await is_sernia_ai_enabled():
         logfire.info("zillow_email_queue: sernia_ai disabled — not queued", message_id=message_id)
