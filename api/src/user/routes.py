@@ -34,8 +34,11 @@ async def handle_clerk_webhook(
         # Raise 500 because this is a server configuration issue
         raise HTTPException(status_code=500, detail="Webhook secret not configured")
 
+    # Unsigned callers (scanners, rogue clients) are rejected before any processing.
+    # Log at warning level, as signature failures below and the OpenPhone webhook do:
+    # these requests are not actionable and must not trip the error-level alert.
     if not svix_id or not svix_timestamp or not svix_signature:
-        logfire.error("Missing Svix headers")
+        logfire.warn("Missing Svix headers")
         raise HTTPException(status_code=400, detail="Missing Svix headers")
 
     headers = {
