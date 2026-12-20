@@ -73,6 +73,7 @@ async def test_expected_tools_exposed():
     assert not missing, f"Missing tools from /tools/list: {missing}"
 
     # Hidden backend tools must NOT appear in tools/list.
+    assert "_confirm_create_quo_contact" not in names
     assert "_confirm_delete_quo_task" not in names
     assert "_confirm_send_sms" not in names
     assert "_confirm_send_email" not in names

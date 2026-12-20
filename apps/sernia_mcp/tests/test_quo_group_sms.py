@@ -299,3 +299,14 @@ class TestGroupApprovalFlow:
         rec = next(iter(approvals._PENDING.values()))
         assert "group" not in rec
         assert rec["to_phone"] == INTERNAL_A
+
+
+def test_group_unit_field_formats():
+    from sernia_mcp.core.quo.recipients import get_contact_unit
+
+    assert get_contact_unit({"customFields": None}) is None
+    fields = [{"name": "Property", "value": 200}, {"name": "Unit #", "value": " 02 "}]
+    assert get_contact_unit({"customFields": fields}) == ("200", "02")
+    for value in (["02", "03"], "03"):
+        with pytest.raises(ValidationError):
+            get_contact_unit({"customFields": [*fields, {"name": "Unit #", "value": value}]})

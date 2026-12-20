@@ -124,44 +124,76 @@ async def test_direct_sms_pause_and_resume(monkeypatch, text):
 
 
 @pytest.mark.asyncio
-async def test_web_and_sms_cannot_both_claim():
+@pytest.mark.parametrize("sms", [False, True])
+async def test_concurrent_decisions_cannot_both_claim(sms):
     cid = f"test-sms-{uuid4()}"
-    state = approvals.new_sms_approval([CALL])
+    from api.src.agent_conversations.run_state import WEB_APPROVAL_KEY
+
+    key = approvals.STATE_KEY if sms else WEB_APPROVAL_KEY
+    state = approvals.new_sms_approval([CALL]) if sms else {}
     async with AsyncSessionFactory() as session:
         await save_agent_conversation(
             session,
             cid,
             "sernia",
             [ModelResponse(parts=[ToolCallPart(**CALL)])],
-            modality="sms",
-            metadata={approvals.STATE_KEY: state},
+            modality="sms" if sms else "web_chat",
+            metadata={key: state},
         )
 
     async def claim(ref):
         async with AsyncSessionFactory() as session:
-            await approvals.claim_sms_conversation_decision(session, cid, ["c1"], expected_ref=ref)
+            return await approvals.claim_conversation_decision(
+                session, cid, ["c1"], sms=sms, expected_ref=ref
+            )
 
     try:
         with pytest.raises(HTTPException, match="409"):
             await claim("obsolete")
-        results = await asyncio.gather(claim(state["ref"]), claim(None), return_exceptions=True)
-        assert results.count(None) == 1
+        async with AsyncSessionFactory() as session:
+            for ids in ([], ["stale-id"], ["c1", "c1"]):
+                with pytest.raises(HTTPException, match="409"):
+                    await approvals.claim_conversation_decision(session, cid, ids, sms=sms)
+        results = await asyncio.gather(claim(state.get("ref")), claim(None), return_exceptions=True)
+        (winner,) = [result for result in results if not isinstance(result, Exception)]
+        assert winner.messages[-1].parts[0].tool_call_id == "c1"
         assert [e.status_code for e in results if isinstance(e, HTTPException)] == [409]
         async with AsyncSessionFactory() as session:
             with pytest.raises(HTTPException, match="409"):
-                await approvals.claim_sms_conversation_decision(session, cid, ["c1"], deny_all=True)
+                await approvals.claim_conversation_decision(
+                    session, cid, ["c1"], sms=sms, deny_all=True
+                )
+            assert not session.in_transaction()
+            with pytest.raises(ValueError, match="superseded"):
+                await save_agent_conversation(session, cid, "sernia", winner.messages)
+            await session.rollback()
             row = await session.get(AgentConversation, cid)
             expired = datetime.now(UTC) - timedelta(seconds=1)
             row.metadata_ = {
-                approvals.STATE_KEY: {
-                    **row.metadata_[approvals.STATE_KEY],
+                key: {
+                    **row.metadata_[key],
                     "expires_at": expired.isoformat(),
                 }
             }
             await session.commit()
             with pytest.raises(HTTPException, match="409"):
-                await approvals.claim_sms_conversation_decision(session, cid, ["c1"])
-            await approvals.claim_sms_conversation_decision(session, cid, ["c1"], deny_all=True)
+                await approvals.claim_conversation_decision(session, cid, ["c1"], sms=sms)
+            closure = await approvals.claim_conversation_decision(
+                session, cid, ["c1"], sms=sms, deny_all=True
+            )
+            with pytest.raises(ValueError, match="superseded"):
+                await save_agent_conversation(
+                    session, cid, "sernia", winner.messages, expected_decision_id=winner.id
+                )
+            await session.rollback()
+            await save_agent_conversation(
+                session,
+                cid,
+                "sernia",
+                closure.messages,
+                expected_decision_id=closure.id,
+                metadata={key: None},
+            )
     finally:
         async with AsyncSessionFactory() as session:
             await session.execute(delete(AgentConversation).where(AgentConversation.id == cid))
@@ -209,3 +241,21 @@ async def test_quo_rejection_is_reported_without_sending_more_parts(monkeypatch)
     await runs.send_sms_reply(PHONE, "word " * 150)
     send.assert_awaited_once()
     error.assert_called_once_with("sernia run: SMS reply rejected", status_code=403)
+
+
+@pytest.mark.parametrize(
+    "args, edits, valid",
+    [
+        ({"body": "a"}, {"body": "b"}, True),
+        ({"body": "a"}, {"body": "b", "to": ["other@example.invalid"]}, False),
+        ({"body": "a", "body_html": "<p>a</p>"}, {"body": "b"}, False),
+        ({"body": "a", "body_html": "<p>a</p>"}, {"body": "b", "body_html": "<p>b</p>"}, True),
+        ({"message": "a"}, {"message": "b"}, True),
+        ({"message": "a"}, {"message": "b", "to_phone_number": PHONE}, False),
+        ({"message": "a"}, {"message": ["b"]}, False),
+    ],
+)
+def test_only_message_edits_offered_by_the_review_card_are_accepted(args, edits, valid):
+    from api.src.sernia_ai.approval_claims import _valid_message_edit
+
+    assert _valid_message_edit({"tool_name": "send", "args": args}, edits) is valid

@@ -13,7 +13,15 @@ from api.src.tests.test_message_templates import contact
 
 
 @pytest.mark.asyncio
-async def test_agent_tool_simulcast(monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_agent_tool_simulcast(monkeypatch, tmp_path, enabled, timeout):
+    from types import SimpleNamespace
+
+    from api.src.tests.test_rental_listing_tools import _deps
+
+    monkeypatch.setattr(mod.local_mcp, "ENABLED", {"send_templated_message"} if enabled else set())
+    ctx = SimpleNamespace(deps=_deps(tmp_path))
     calls = []
 
     def handler(req):
@@ -32,10 +40,13 @@ async def test_agent_tool_simulcast(monkeypatch):
     )
     creds = Mock(return_value="credentials")
     monkeypatch.setattr(mod, "get_delegated_credentials", creds)
-    email = AsyncMock(return_value={"id": "email-id"})
+    email = AsyncMock(
+        return_value={"id": "email-id"}, side_effect=TimeoutError("synthetic") if timeout else None
+    )
     monkeypatch.setattr(mod, "send_email", email)
-    result = await mod.send_templated_message("lease_end_mail_forwarding", "CT_test", "both")
-    assert [r.status for r in result.results] == ["accepted", "accepted"]
+    result = await mod.send_templated_message(ctx, "lease_end_mail_forwarding", "CT_test", "both")
+    assert [r.status for r in result.results] == ["accepted", "unknown" if timeout else "accepted"]
+    assert len(calls) == 2 and result.results[0].provider_message_id == "sms-id"
     body = mod.list_templates()[0].body
     assert json.loads(calls[1].content) == {
         "to": ["+15551230000"],
@@ -98,3 +109,24 @@ async def test_general_external_email_still_requires_approval(monkeypatch):
     with pytest.raises(ApprovalRequired):
         await google_tools.send_email(ctx, ["tenant@example.com"], "Custom", "Anything else")
     send.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_invalid_template_destination_never_constructs_a_client(
+    monkeypatch, tmp_path, enabled
+):
+    from types import SimpleNamespace
+
+    from pydantic import ValidationError
+
+    from api.src.tests.test_rental_listing_tools import _deps
+
+    monkeypatch.setattr(mod.local_mcp, "ENABLED", {"send_templated_message"} if enabled else set())
+    client = Mock(side_effect=AssertionError("Unexpected provider access"))
+    monkeypatch.setattr(mod, "_build_quo_client", client)
+    with pytest.raises(ValidationError):
+        await mod.send_templated_message(
+            SimpleNamespace(deps=_deps(tmp_path)), "lease_end_mail_forwarding", "../example", "sms"
+        )
+    client.assert_not_called()

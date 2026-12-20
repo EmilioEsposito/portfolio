@@ -1,16 +1,18 @@
 """Harness-independent fixed-message policy.
 
-Canonical copy. Vendored verbatim into sernia_mcp/core/message_templates.py;
-parity is enforced by test_message_templates.py. Never load templates from
+Shared by Sernia AI, scheduled reminders and the MCP connector. Never load templates from
 workspace files, tool arguments, contact fields, or model output.
 """
 
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+import httpx
+import logfire
 from pydantic import BaseModel, ConfigDict, Field
 
 REMINDER_DAYS = 21
@@ -176,3 +178,41 @@ async def deliver_template(
         contact_id=request.contact_id,
         results=results,
     )
+
+
+@dataclass(frozen=True)
+class TemplateDelivery:
+    """Fixed-message transport. The caller owns both outbound identities."""
+
+    build_client: Callable[[], httpx.AsyncClient]
+    from_phone_id: str
+    email: Callable[[str, str, str], Awaitable[str | None]]
+
+    async def send_templated_message(
+        self, template_id: TemplateId, contact_id: str, delivery: Delivery
+    ) -> TemplateSendResult:
+        """Validate one fixed reminder against a fresh Quo contact before delivery."""
+        request = TemplateRequest(template_id=template_id, contact_id=contact_id, delivery=delivery)
+        async with self.build_client() as client:
+            response = await client.get(f"/v1/contacts/{request.contact_id}")
+            response.raise_for_status()
+            return await self.for_contact(request, response.json()["data"], client)
+
+    async def for_contact(
+        self, request: TemplateRequest, contact: dict, client: httpx.AsyncClient
+    ) -> TemplateSendResult:
+        """The scheduler separately reserves and checks history before this step."""
+
+        async def sms(recipient: str, body: str) -> str | None:
+            response = await client.post(
+                "/v1/messages",
+                json={"to": [recipient], "from": self.from_phone_id, "content": body},
+            )
+            response.raise_for_status()
+            return response.json().get("data", {}).get("id")
+
+        result = await deliver_template(request, contact, sms, self.email)
+        logfire.info(
+            "templated external message result", channels=[r.status for r in result.results]
+        )
+        return result

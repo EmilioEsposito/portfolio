@@ -101,8 +101,9 @@ async def test_read_pdf_delegates_to_doc_when_mime_is_google_doc():
             return_value=MagicMock(),
         ),
         patch(
-            "sernia_mcp.core.google.drive.read_google_doc_core",
-            new=AsyncMock(return_value="<doc body>"),
+            "sernia_mcp.core.google.drive.DriveReads._doc",
+            autospec=True,
+            return_value="<doc body>",
         ) as fake_doc_read,
     ):
         from sernia_mcp.core.google.drive import read_drive_pdf_core
@@ -110,7 +111,9 @@ async def test_read_pdf_delegates_to_doc_when_mime_is_google_doc():
         out = await read_drive_pdf_core("file1", user_email="x@s.com")
 
     assert out == "<doc body>"
-    fake_doc_read.assert_awaited_once_with("file1", user_email="x@s.com")
+    fake_doc_read.assert_called_once()
+    reader, file_id = fake_doc_read.call_args.args
+    assert file_id == "file1" and reader.user_email == "x@s.com"
 
 
 @pytest.mark.asyncio

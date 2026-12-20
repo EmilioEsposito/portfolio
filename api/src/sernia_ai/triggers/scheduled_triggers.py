@@ -18,6 +18,7 @@ from __future__ import annotations
 from zoneinfo import ZoneInfo
 
 import logfire
+from sernia_mcp.core.message_templates import REMINDER_DAYS
 from sqlalchemy import select
 
 from api.src.apscheduler_service.service import get_scheduler, upsert_job
@@ -27,7 +28,6 @@ from api.src.sernia_ai.config import (
     DEFAULT_SCHEDULE_DAYS_OF_WEEK,
     DEFAULT_SCHEDULE_HOURS,
 )
-from api.src.sernia_ai.messaging.templates import REMINDER_DAYS
 from api.src.sernia_ai.triggers.background_agent_runner import run_agent_for_trigger
 from api.src.utils.automation import _IS_PRODUCTION
 

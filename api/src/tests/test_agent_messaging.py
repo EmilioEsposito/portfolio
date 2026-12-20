@@ -740,7 +740,15 @@ async def test_private_feedback_then_new_approval_replies_to_original_request(ap
     msg_id = uuid4()
     cid = str(uuid5(msg_id, "sernia-agent-messaging:" + active["installation"]))
     approver = SimpleNamespace(
-        id="system:relay-review", first_name="Team", last_name="Reviewer", email_addresses=[]
+        id="system:relay-review",
+        first_name="Team",
+        last_name="Reviewer",
+        email_addresses=[
+            SimpleNamespace(
+                email_address="team@serniacapital.com",
+                verification=SimpleNamespace(status="verified"),
+            )
+        ],
     )
     monkeypatch.setattr(inbox, "is_sernia_ai_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(inbox, "draft_reply", AsyncMock(return_value="Can you clarify?"))

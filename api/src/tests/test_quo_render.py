@@ -10,17 +10,17 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-
-from api.src.open_phone.service import invalidate_contact_cache
-from api.src.sernia_ai.tools.quo_tools import (
+from sernia_mcp.core.quo.contacts import (
     STALE_THREAD_DAYS,
     _format_group_activity_line,
     _relative_age,
     _render_group_thread_from_db,
     _render_thread,
     _ts,
-    list_active_threads_impl,
 )
+
+from api.src.open_phone.service import invalidate_contact_cache
+from api.src.sernia_ai.tools.quo_tools import list_active_threads_impl
 
 # A fixed "now" so age math is deterministic. This is exactly one year and a
 # few hours after a tenant's real July 23, 2025 leak text from the bug report.

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from api.src.agent_conversations.identity import AGENT_NAME
 from api.src.agent_conversations.relay import include_relay_replies, relay_preview
+from api.src.agent_conversations.run_state import active_decision
 from api.src.database.database import Base, provide_session
 from api.src.utils.llm_cost_breakdown import gateway_billed_cost
 from api.src.zillow_leads.identity import is_lead_conversation
@@ -345,6 +346,7 @@ async def save_agent_conversation(
     modality: str | None = None,
     contact_identifier: str | None = None,
     expected_run_id: str | None = None,
+    expected_decision_id: str | None = None,
 ) -> AgentConversation:
     """
     Save or update an agent conversation.
@@ -396,7 +398,7 @@ async def save_agent_conversation(
         AgentConversation,
         conversation_id,
         populate_existing=True,
-        with_for_update=bool(expected_run_id),
+        with_for_update=bool(agent_name == AGENT_NAME or expected_run_id or expected_decision_id),
     )
     prior_metadata = existing.metadata_ if existing is not None else None
     if (
@@ -404,6 +406,14 @@ async def save_agent_conversation(
         and (prior_metadata or {}).get("web_chat_run", {}).get("id") != expected_run_id
     ):
         raise ValueError("Conversation run was superseded or deleted")
+    # A background turn may have started before a reviewer claimed this batch.
+    # Never let that turn overwrite an active decision, or let a late approval
+    # overwrite a newer turn after its claim expired.
+    active = active_decision(prior_metadata)
+    if (active or expected_decision_id) and (active or {}).get(
+        "decision_id"
+    ) != expected_decision_id:
+        raise ValueError("Conversation decision was superseded or expired")
     carried = {
         k: v
         for k, v in (prior_metadata if isinstance(prior_metadata, dict) else {}).items()
@@ -452,6 +462,7 @@ async def persist_agent_run_result(
     modality: str | None = None,
     contact_identifier: str | None = None,
     expected_run_id: str | None = None,
+    expected_decision_id: str | None = None,
 ) -> bool:
     """
     Convenience function to persist an agent run result to the database.
@@ -511,6 +522,7 @@ async def persist_agent_run_result(
                     modality=modality,
                     contact_identifier=contact_identifier,
                     expected_run_id=expected_run_id,
+                    expected_decision_id=expected_decision_id,
                 )
             logfire.info(
                 f"Conversation {conversation_id} saved to database for agent {agent_name} and clerk_user_id {clerk_user_id}"

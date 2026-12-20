@@ -47,6 +47,7 @@ fallback keeps them in memory. Both refuse expired requests.
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from collections.abc import Sequence
@@ -75,10 +76,18 @@ from prefab_ui.components import (
 from prefab_ui.rx import Rx
 
 from sernia_mcp import persistence
-from sernia_mcp.config import INTERNAL_EMAIL_DOMAIN, local_auth_bypass_enabled
+from sernia_mcp.clients.quo import invalidate_contact_cache
+from sernia_mcp.config import INTERNAL_EMAIL_DOMAIN, QUO_INTERNAL_COMPANY, local_auth_bypass_enabled
 from sernia_mcp.core.errors import CoreError, NotFoundError, ValidationError
 from sernia_mcp.core.google.gmail import send_email_core
 from sernia_mcp.core.quo import tasks
+from sernia_mcp.core.quo.contact_writes import (
+    CustomField,
+    Email,
+    NewContact,
+    PhoneNumber,
+    create_contact_core,
+)
 from sernia_mcp.core.quo.send_sms import (
     SMS_SPLIT_THRESHOLD,
     resolve_group_sms_routing_core,
@@ -309,6 +318,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             to_phones=group.phones,
             message=message,
             contact_name=", ".join(group.recipient_names),
+            reviewed_route=group.model_dump(mode="json"),
         )
         title = f"Send GROUP SMS to {len(group.phones)} recipients?"
         recipients = ", ".join(
@@ -330,6 +340,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             message=message,
             contact_name=routing.contact_name,
             is_internal=routing.is_internal,
+            reviewed_route=routing.model_dump(mode="json"),
         )
         title = f"Send SMS to {routing.contact_name or to_phone}?"
         to_line = f"**To:** {routing.contact_name or '(no name)'} — {to_phone}"
@@ -366,10 +377,30 @@ async def _confirm_send_sms(pending_id: str, decision: str) -> str:
     if decision != "approve":
         return f"Cancelled SMS to {recipient} (decision={decision!r})."
     try:
+        # Bind the reviewed name, line, membership and contact to this decision.
+        # Pre-deployment cards lack this snapshot and still re-resolve as before.
+        route = request.get("reviewed_route")
+        # Out-of-band contact edits can change the team line or dissolve a
+        # group while its review card is open. Bypass the five-minute cache.
+        invalidate_contact_cache()
         if is_group:
-            result = await send_group_sms_core(request["to_phones"], request["message"])
+            phones = request["to_phones"]
+            if route:
+                current = await resolve_group_sms_routing_core(phones)
+                if current.model_dump(mode="json") != route:
+                    raise ToolError("The SMS group or line changed. Review a new card.")
+                result = await send_group_sms_core(phones, request["message"], routing=current)
+            else:
+                result = await send_group_sms_core(phones, request["message"])
         else:
-            result = await send_sms_core(request["to_phone"], request["message"])
+            phone = request["to_phone"]
+            if route:
+                single = await resolve_sms_routing_core(phone)
+                if single.model_dump(mode="json") != route:
+                    raise ToolError("The SMS contact or line changed. Review a new card.")
+                result = await send_sms_core(phone, request["message"], routing=single)
+            else:
+                result = await send_sms_core(phone, request["message"])
     except CoreError as e:
         # A long text goes out in parts, and the parts before the one that
         # failed were delivered. Say so, or a second try sends them twice.
@@ -498,4 +529,92 @@ async def _confirm_delete_quo_task(pending_id: str, decision: str) -> str:
     if decision != "approve":
         return "Quo task deletion cancelled."
     async with task_client() as client:
-        return await tasks.delete_task(client, request["task_id"])
+        return await tasks.TaskTools(client).quo_delete_task(request["task_id"])
+
+
+@approvals_app.ui()
+async def quo_create_contact(
+    first_name: str,
+    last_name: str,
+    company: str | None = None,
+    role: str | None = None,
+    phone_numbers: list[PhoneNumber] | None = None,
+    emails: list[Email] | None = None,
+    tags: list[str] | None = None,
+    custom_fields: list[CustomField] | None = None,
+) -> PrefabApp | str:
+    """Create a new Quo (OpenPhone) contact.
+
+    Use the actual company. Creating a team contact requires a person's
+    approval because its numbers may gain access to Sernia AI by SMS.
+
+    Args:
+        first_name: Contact's first name.
+        last_name: Contact's last name.
+        company: Company name (e.g. "Sernia Capital LLC").
+        role: Role or type (e.g. "Tenant", "Lead", "Vendor").
+        phone_numbers: Phone numbers. Each entry is ``{name, value}`` with
+            ``value`` in E.164 (e.g. ``"+14125551234"``). Default name is
+            ``"Phone Number"``.
+        emails: Email addresses. Each entry is ``{name, value}``.
+        tags: Tags to apply (multi-select; e.g. ``["Insurance", "Vendor"]``).
+        custom_fields: Additional custom fields as ``{key, value}`` entries.
+            ``key`` is the 24-char hex Quo custom-field ID.
+    """
+    contact = NewContact(
+        first_name=first_name,
+        last_name=last_name,
+        company=company,
+        role=role,
+        phone_numbers=phone_numbers,
+        emails=emails,
+        tags=tags,
+        custom_fields=custom_fields,
+    )
+    # Custom fields require a value key even if that value is explicitly null.
+    fields = {k: v for k, v in contact.model_dump(mode="json").items() if v is not None}
+    if not contact.needs_review(QUO_INTERNAL_COMPANY):
+        try:
+            return await create_contact_core(**fields)
+        except CoreError as error:
+            raise ToolError(f"quo_create_contact failed: {error}") from error
+
+    _require_cards("Creating an internal contact")
+    pending_id = await _queue("quo_create_contact", contact=fields)
+    with Card(css_class="max-w-xl") as view:
+        with CardHeader():
+            CardTitle("Add an internal Quo contact?")
+        with CardContent():
+            with Column(gap=2):
+                Text("These numbers may gain access to Sernia AI by SMS. Verify every number.")
+                Text(f"{first_name} {last_name}")
+                Text(company or "")
+                for phone in contact.phone_numbers or []:
+                    Text(phone.value)
+                for email in contact.emails or []:
+                    Text(email.value)
+                details = {k: fields[k] for k in ("role", "tags", "custom_fields") if k in fields}
+                if details:
+                    Text(json.dumps(details, ensure_ascii=False))
+        with CardFooter():
+            _decision_buttons(
+                "_confirm_create_quo_contact",
+                pending_id,
+                approve="Add internal contact",
+                done="Contact created",
+                failed="Contact creation was not confirmed",
+            )
+    return PrefabApp(view=view, state={"decided": False})
+
+
+@approvals_app.tool()
+async def _confirm_create_quo_contact(pending_id: str, decision: str) -> str:
+    """Create the exact internal contact that the same person approved on the card."""
+    request = await _take(pending_id, "quo_create_contact", "internal contact")
+    if decision != "approve":
+        return "Cancelled internal contact creation."
+    contact = NewContact.model_validate(request["contact"])
+    try:
+        return await create_contact_core(**contact.model_dump(), approved=True)
+    except CoreError as error:
+        raise ToolError(f"Contact creation failed: {error}") from error

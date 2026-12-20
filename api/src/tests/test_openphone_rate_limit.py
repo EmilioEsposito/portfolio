@@ -456,7 +456,7 @@ async def test_fetch_one_to_one_thread_clamps_max_results():
     a 400, which is logged error-level and trips the alert; the agent picks
     max_results freely, so the clamp keeps every request valid.
     """
-    from api.src.sernia_ai.tools.quo_tools import (
+    from sernia_mcp.core.quo.contacts import (
         OPENPHONE_MAX_RESULTS_PER_PAGE,
         _fetch_one_to_one_thread,
     )
@@ -483,7 +483,7 @@ async def test_fetch_one_to_one_thread_clamps_max_results():
 @pytest.mark.asyncio
 async def test_fetch_one_to_one_thread_preserves_small_max_results():
     """A value at or below the cap passes through unchanged."""
-    from api.src.sernia_ai.tools.quo_tools import _fetch_one_to_one_thread
+    from sernia_mcp.core.quo.contacts import _fetch_one_to_one_thread
 
     seen_max_results: list[str | None] = []
 

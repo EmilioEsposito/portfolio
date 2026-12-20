@@ -42,7 +42,7 @@ async def test_tool_then_final_reply_sends_once(monkeypatch, recipients, to):
     send = AsyncMock()
     tool_send = AsyncMock()
     monkeypatch.setattr(runs, "send_message", send)
-    monkeypatch.setattr(quo_tools, "execute_sms", tool_send)
+    monkeypatch.setattr(quo_tools, "deliver_sms", tool_send)
     ctx = SimpleNamespace(deps=deps(recipients), tool_call_approved=False)
     result = await sms_tool()(ctx, to, "Thanks, I marked it complete.")
     assert result.startswith("No SMS sent:")
@@ -173,7 +173,17 @@ async def test_approval_resumption_restores_sms_reply_owner(monkeypatch, reply_t
     from api.src.agent_conversations.schemas import ApprovalRequest
     from api.src.sernia_ai import conversation_handler
 
-    user = MagicMock(id="user-test", first_name="Test", last_name="User", email_addresses=[])
+    user = MagicMock(
+        id="user-test",
+        first_name="Test",
+        last_name="User",
+        email_addresses=[
+            SimpleNamespace(
+                email_address="test@serniacapital.com",
+                verification=SimpleNamespace(status="verified"),
+            )
+        ],
+    )
     metadata = {"trigger_phone": PHONE}
     if isinstance(reply_to, list):
         metadata["trigger_group_participants"] = reply_to
@@ -181,7 +191,7 @@ async def test_approval_resumption_restores_sms_reply_owner(monkeypatch, reply_t
     result = MagicMock(output="Resumed answer")
     resume = AsyncMock(return_value=result)
     monkeypatch.setattr(routes, "get_agent_conversation", AsyncMock(return_value=conv))
-    monkeypatch.setattr(conversation_handler, "claim_sms_conversation_decision", AsyncMock())
+    monkeypatch.setattr(conversation_handler, "claim_conversation_decision", AsyncMock())
     monkeypatch.setattr(conversation_handler, "resume_with_approvals", resume)
     monkeypatch.setattr(
         conversation_handler, "resolve_active_run_kwargs", AsyncMock(return_value={})
@@ -208,14 +218,24 @@ async def test_internal_review_sms_appends_the_current_conversation(monkeypatch,
     monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
     ctx = SimpleNamespace(deps=deps([]), tool_call_approved=False)
     ctx.deps.conversation_id = "sms+test&1"
-    routing = quo_tools.SmsRouting({}, "Team", True, "AI", "AI line")
+    routing = quo_tools.SmsRouting(
+        contact_id="CT1",
+        contact_name="Team",
+        is_internal=True,
+        from_phone_id="AI",
+        line_name="AI line",
+    )
     group = quo_tools.GroupSmsRouting(
-        [routing, routing], [PHONE, OTHER], True, False, "AI", "AI line"
+        phones=[PHONE, OTHER],
+        recipient_names=["Team", "Other"],
+        all_internal=True,
+        from_phone_id="AI",
+        line_name="AI line",
     )
     monkeypatch.setattr(quo_tools, "resolve_sms_routing", AsyncMock(return_value=routing))
     monkeypatch.setattr(quo_tools, "resolve_group_sms_routing", AsyncMock(return_value=group))
-    post = AsyncMock(return_value=(True, ""))
-    monkeypatch.setattr(quo_tools, "_send_single_sms", post)
+    post = AsyncMock(return_value=SimpleNamespace(status_code=202))
+    monkeypatch.setattr(quo_tools.httpx.AsyncClient, "post", post)
     task = "Task: https://app.clickup.com/t/example."
     assert "Blocked" in await sms_tool()(ctx, to, "x" * 990, include_chat_link=True)
     post.assert_not_awaited()
@@ -223,7 +243,7 @@ async def test_internal_review_sms_appends_the_current_conversation(monkeypatch,
     await sms_tool()(ctx, to, task, include_chat_link=True)
     post.assert_awaited_once()
     assert (
-        post.await_args.args[3]
+        post.await_args.kwargs["json"]["content"]
         == f"{task}\n\nReview: https://serniacapital.com/team/chat?id=sms%2Btest%261"
     )
 
@@ -241,6 +261,26 @@ async def test_new_chat_link_option_is_team_only(monkeypatch, to):
         AsyncMock(return_value=SimpleNamespace(has_external=True)),
     )
     send = AsyncMock()
-    monkeypatch.setattr(quo_tools, "execute_sms", send)
+    monkeypatch.setattr(quo_tools, "deliver_sms", send)
     assert "internal team recipients" in await sms_tool()(ctx, to, "Status", include_chat_link=True)
     send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("success", [True, False])
+async def test_scheduled_sms_context_requires_a_receipt_for_every_part(monkeypatch, success):
+    from api.src.sernia_ai.tools import scheduling_tools
+
+    client = AsyncMock()
+    client.post.side_effect = [
+        SimpleNamespace(status_code=202),
+        SimpleNamespace(status_code=202) if success else quo_tools.httpx.ReadTimeout("timeout"),
+        SimpleNamespace(status_code=202),
+    ]
+    monkeypatch.setattr(scheduling_tools, "_build_quo_client", lambda: client)
+    seed = AsyncMock()
+    monkeypatch.setattr(scheduling_tools, "_seed_sms_conversation", seed)
+    await scheduling_tools._execute_scheduled_sms(PHONE, "x" * 1010, "AI", "AI", context="testing")
+    assert client.post.await_count == (3 if success else 2)
+    assert seed.await_count == int(success)
+    client.aclose.assert_awaited_once()

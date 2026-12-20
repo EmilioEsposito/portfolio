@@ -34,7 +34,11 @@ from api.src.tests.test_zillow_lead_handle import RELAY, message, outcome, store
 from api.src.zillow_leads import handle, handoff, listing_data
 
 USER = SimpleNamespace(id="system:hand-off-test", first_name="Pat", last_name="Doe")
-USER.email_addresses = []
+USER.email_addresses = [
+    SimpleNamespace(
+        email_address="pat@serniacapital.com", verification=SimpleNamespace(status="verified")
+    )
+]
 
 
 @pytest_asyncio.fixture

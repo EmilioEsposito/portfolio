@@ -568,3 +568,37 @@ class TestInstructionsStableWithinRun:
             if isinstance(part, InstructionDeltaPart)
         ]
         assert loaded == ["# Skill: scheduled-checks\n\nPulled steps."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model,tool,outcome,limit",
+    [
+        ("openai/gpt-6-luna", "load_capability", "success", True),
+        ("openai/gpt-6-luna", "load_capability", "retried", False),
+        ("openai/gpt-6-luna", "rental_listing_history", "success", False),
+        ("anthropic/claude-sonnet-4.6", "load_capability", "success", False),
+    ],
+)
+async def test_only_the_first_luna_step_after_a_successful_load_is_serial(
+    model, tool, outcome, limit
+):
+    from types import SimpleNamespace
+
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+    from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+
+    from api.src.sernia_ai.general_agent import AfterCapabilityLoad
+
+    hook = _single(_agent_capabilities(), AfterCapabilityLoad)
+    request = ModelRequestContext(
+        model=SimpleNamespace(model_name=model),
+        messages=[ModelRequest(parts=[ToolReturnPart(tool, "result", outcome=outcome)])],
+        model_settings={"temperature": 0.1},
+        model_request_parameters=ModelRequestParameters(),
+        streaming=True,
+    )
+    adjusted = await hook.before_model_request(None, request)
+    assert adjusted.streaming and adjusted.model_settings["temperature"] == 0.1
+    assert adjusted.model_settings.get("parallel_tool_calls") is (False if limit else None)
+    assert "parallel_tool_calls" not in request.model_settings

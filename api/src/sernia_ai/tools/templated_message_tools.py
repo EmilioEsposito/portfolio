@@ -1,40 +1,45 @@
 """Narrow approval-free send path. Free-form send tools keep their HITL gates."""
 
 import httpx
-import logfire
-from pydantic_ai import FunctionToolset
+from pydantic_ai import FunctionToolset, RunContext
+from sernia_mcp.core import team_reads
+from sernia_mcp.core.message_templates import (
+    Delivery,
+    MessageTemplate,
+    TemplateDelivery,
+    TemplateId,
+    TemplateRequest,
+    TemplateSendResult,
+    list_templates,
+)
 
 from api.src.google.common.config import SHARED_EXTERNAL_EMAIL
 from api.src.google.common.service_account_auth import get_delegated_credentials
 from api.src.google.gmail.service import send_email
 from api.src.sernia_ai.config import QUO_SHARED_EXTERNAL_PHONE_ID
-from api.src.sernia_ai.messaging.templates import (
-    Delivery,
-    MessageTemplate,
-    TemplateId,
-    TemplateRequest,
-    TemplateSendResult,
-    deliver_template,
-    list_templates,
-)
+from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.tools import local_mcp
 from api.src.sernia_ai.tools.quo_tools import _build_quo_client
 
 # Separate toolset: never mutates deps or approval state on the general send tools.
 templated_message_toolset = FunctionToolset()
 
 
-@templated_message_toolset.tool_plain
-async def list_message_templates() -> tuple[MessageTemplate, ...]:
+@templated_message_toolset.tool
+async def list_message_templates(ctx: RunContext[SerniaDeps]) -> tuple[MessageTemplate, ...]:
     """List deployed, fixed external message templates and when to use them.
 
     These exact SMS/email messages can be sent without HITL using
     send_templated_message. Includes lease-end USPS mail-forwarding reminders.
     """
-    return list_templates()
+    if "list_message_templates" not in local_mcp.ENABLED:
+        return list_templates()
+    return await local_mcp.call_tool(ctx, team_reads.list_message_templates)
 
 
-@templated_message_toolset.tool_plain
+@templated_message_toolset.tool
 async def send_templated_message(
+    ctx: RunContext[SerniaDeps],
     template_id: TemplateId,
     contact_id: str,
     delivery: Delivery,
@@ -48,13 +53,13 @@ async def send_templated_message(
     once per lease; never automatically retry accepted/unknown channel results.
     No custom message, subject, sender, attachments, or reply headers accepted.
     """
-    request = TemplateRequest(template_id=template_id, contact_id=contact_id, delivery=delivery)
-    async with _build_quo_client() as client:
-        response = await client.get(f"/v1/contacts/{request.contact_id}")
-        response.raise_for_status()
-        contact = response.json()["data"]
-
-        return await deliver_contact_template(request, contact, client)
+    return await local_mcp.call_tool(
+        ctx,
+        _delivery().send_templated_message,
+        template_id=template_id,
+        contact_id=contact_id,
+        delivery=delivery,
+    )
 
 
 async def deliver_contact_template(
@@ -62,18 +67,10 @@ async def deliver_contact_template(
 ) -> TemplateSendResult:
     """The tool and scheduled checks share the exact policy and provider calls."""
 
-    async def sms(recipient: str, body: str) -> str | None:
-        result = await client.post(
-            "/v1/messages",
-            json={
-                "to": [recipient],
-                "from": QUO_SHARED_EXTERNAL_PHONE_ID,
-                "content": body,
-            },
-        )
-        result.raise_for_status()
-        return result.json().get("data", {}).get("id")
+    return await _delivery().for_contact(request, contact, client)
 
+
+def _delivery() -> TemplateDelivery:
     async def email(recipient: str, subject: str, body: str) -> str | None:
         credentials = get_delegated_credentials(
             user_email=SHARED_EXTERNAL_EMAIL,
@@ -88,6 +85,4 @@ async def deliver_contact_template(
         )
         return result.get("id")
 
-    result = await deliver_template(request, contact, sms, email)
-    logfire.info("templated external message result", result=result.model_dump())
-    return result
+    return TemplateDelivery(_build_quo_client, QUO_SHARED_EXTERNAL_PHONE_ID, email)

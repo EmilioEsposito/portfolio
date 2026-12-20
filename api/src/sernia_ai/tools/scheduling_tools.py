@@ -22,7 +22,7 @@ from api.src.sernia_ai.tools.google_tools import resolve_email_routing
 from api.src.sernia_ai.tools.quo_tools import (
     _build_quo_client,
     _seed_sms_conversation,
-    execute_sms,
+    deliver_sms,
     resolve_sms_routing,
 )
 
@@ -72,7 +72,7 @@ async def _execute_scheduled_sms(
     """Execute a scheduled SMS. Called by APScheduler at run_date."""
     client = _build_quo_client()
     try:
-        result = await execute_sms(
+        result = await deliver_sms(
             client,
             phone,
             message,
@@ -83,7 +83,7 @@ async def _execute_scheduled_sms(
         )
         logfire.info("scheduled SMS executed", phone=phone, result=result)
 
-        if context and "Failed" not in result:
+        if context and not isinstance(result, str):
             try:
                 await _seed_sms_conversation(phone, message, context)
             except Exception:

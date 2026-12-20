@@ -545,3 +545,42 @@ async def test_edit_then_sernia_context_reflects_change(tmp_path, mcp_client):
 
     contents = await mcp_client.read_resource("skill://reporting/SKILL.md")
     assert "Generate monthly reports" in contents[0].text
+
+
+@pytest.mark.parametrize("which", ["memory", "library", "directory", "file"])
+async def test_knowledge_resources_never_follow_links(tmp_path, monkeypatch, which):
+    from sernia_mcp import config
+    from sernia_mcp.core.errors import ValidationError
+    from sernia_mcp.core.skills import Knowledge, write_memory, write_skill
+
+    workspace = tmp_path / "checkout"
+    monkeypatch.setattr(config, "WORKSPACE_PATH", workspace)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "SKILL.md"
+    target.write_text("unchanged")
+    workspace.mkdir()
+    uri = "skill://demo/SKILL.md"
+    if which == "memory":
+        (workspace / "MEMORY.md").symlink_to(target)
+        uri = "memory://current"
+    elif which == "library":
+        (workspace / ".claude").symlink_to(outside, target_is_directory=True)
+    else:
+        skill = workspace / ".claude/skills/demo"
+        skill.parent.mkdir(parents=True)
+        if which == "directory":
+            skill.symlink_to(outside, target_is_directory=True)
+        else:
+            skill.mkdir()
+            (skill / "SKILL.md").symlink_to(target)
+
+    with pytest.raises(ValidationError):
+        await Knowledge(workspace).read_resource(uri)
+    with pytest.raises(ValidationError):
+        if which == "memory":
+            write_memory("must not write")
+        else:
+            write_skill("demo", "must not write")
+    assert target.read_text() == "unchanged"
+    assert list(outside.iterdir()) == [target]
