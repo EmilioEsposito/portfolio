@@ -109,8 +109,8 @@ async def report_presence(
     Pushes about that conversation are not sent to them while it is (see
     ``presence``). Only the signed-in user's own pages are affected.
     """
-    presence.report(user.id, body.client_id, body.conversation_id, body.seq)
-    return Response(status_code=204)
+    change = presence.report(user.id, body.client_id, body.conversation_id, body.seq)
+    return Response(status_code=204, headers={"X-Conversation-Change": change} if change else {})
 
 
 @router.get("/devices")

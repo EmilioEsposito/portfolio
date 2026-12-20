@@ -18,7 +18,8 @@ from sqlalchemy import JSON, DateTime, Float, Index, Integer, String, bindparam,
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from api.src.agent_conversations.relay import relay_preview
+from api.src.agent_conversations.identity import AGENT_NAME
+from api.src.agent_conversations.relay import include_relay_replies, relay_preview
 from api.src.database.database import Base, provide_session
 from api.src.utils.llm_cost_breakdown import gateway_billed_cost
 from api.src.zillow_leads.identity import is_lead_conversation
@@ -122,6 +123,8 @@ async def get_conversation_messages(
         )
         if conversation and conversation.messages:
             messages = ModelMessagesTypeAdapter.validate_python(conversation.messages)
+            if conversation.agent_name == AGENT_NAME and conversation.modality == "web_chat":
+                await include_relay_replies(s, conversation_id, messages)
             return _repair_orphaned_tool_calls(
                 messages,
                 conversation_id,

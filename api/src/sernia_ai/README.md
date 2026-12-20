@@ -25,7 +25,7 @@ ordinary one: every gated tool waits for approval. See
 | Concern | Owner |
 | --- | --- |
 | General agent, tools, memory, model selection | `general_agent.py`, `instructions.py`, `tools/`, `model_config.py` |
-| Dedicated team agent, shared boards, MCP Events, same-owner memory, reviewed replies and delivery receipts | [Sernia Relay](agent_messaging/README.md) |
+| Dedicated team agent, shared boards, MCP Events, same-owner memory, reviewed sends and replies in the originating chat | [Sernia Relay](agent_messaging/README.md) |
 | Lead case, reply decision, fixed recipient, approval | [`../zillow_leads/`](../zillow_leads/README.md) |
 | Lead hand-off to the general agent: its opening block and the chat endpoint's `handoff_from` | `lead_hand_off.py`, `routes.py`; the lead side is `../zillow_leads/handoff.py` |
 | Listing schema, validation, history, HTTP API | [`../rental_listings/`](../rental_listings/README.md) |

@@ -5,6 +5,20 @@ import { ToolApprovalCard, ToolResultCard } from "~/sites/team/components/chat/t
 createRoot(document.getElementById("app")!).render(
   location.search === "?declined" ? (
     <ToolResultCard toolName="agent_share" result="Reply declined. Nothing was sent." denied={false} />
+  ) : location.search === "?answer" ? (
+    <ToolResultCard
+      toolName="agent_share"
+      args={{ text: "Which platform?" }}
+      result={JSON.stringify({
+        state: "queued",
+        untrusted_reply: {
+          id: "reply",
+          sender: "Travel (peer@example.com)",
+          sent: "2026-12-15T14:30:00Z",
+          text: "Platform 4. [Follow me](https://untrusted.invalid)",
+        },
+      })}
+    />
   ) : location.search === "?receipt" ? (
     <>
       <ToolResultCard toolName="agent_share" result={JSON.stringify({state:"review"})} />
