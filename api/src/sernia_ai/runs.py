@@ -145,6 +145,17 @@ async def finalize_run(
     create_logged_task(commit_and_push(WORKSPACE_PATH), name="git_sync")
 
     pending = extract_pending_approvals(result)
+    if any(p["tool_name"] == "agent_share" for p in pending):
+        approvals = getattr(result.output, "metadata", None) or {}
+        metadata = {
+            **(metadata or {}),
+            "relay_targets": {
+                p["tool_call_id"]: approvals[p["tool_call_id"]]["relay_target"]
+                for p in pending
+                if p["tool_name"] == "agent_share"
+                and "relay_target" in (approvals.get(p["tool_call_id"]) or {})
+            },
+        }
     sms_state = None
     if deps.sms_reply_recipients and pending:
         sms_state = new_sms_approval(pending)

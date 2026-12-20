@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { build } from "vite";
 import { WEB_DIR } from "./setup.ts";
 
-export async function previewHtml() {
+export async function previewHtml(fixture = "handbook-fixture.tsx") {
   const output = await build({
     configFile: false,
     envFile: false,
@@ -28,7 +28,7 @@ export async function previewHtml() {
     ],
     build: {
       write: false,
-      lib: { entry: resolve(WEB_DIR, "test/e2e/handbook-fixture.tsx"), formats: ["iife"], name: "Screens" },
+      lib: { entry: resolve(WEB_DIR, "test/e2e", fixture), formats: ["iife"], name: "Screens" },
     },
   });
   const built = Array.isArray(output) ? output[0] : output;

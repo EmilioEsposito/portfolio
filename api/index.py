@@ -68,6 +68,7 @@ from api.src.open_phone.routes import router as open_phone_router
 from api.src.push.routes import router as push_router
 from api.src.rental_listings.routes import router as rental_listings_router
 from api.src.schedulers.routes import router as schedulers_router
+from api.src.sernia_ai.agent_messaging.routes import callbacks as agent_messaging_callbacks
 from api.src.sernia_ai.config import WORKSPACE_PATH
 
 # DBOS DISABLED: $75/month DB keep-alive costs too high for hobby project.
@@ -183,6 +184,11 @@ async def _apscheduler_startup_async() -> None:
             )
 
             register_lead_contacts()
+            from api.src.sernia_ai.agent_messaging.worker import (
+                register as register_agent_messaging,
+            )
+
+            register_agent_messaging()
             from api.src.apscheduler_service.wakeups import register_catch_up
 
             register_catch_up()
@@ -332,13 +338,13 @@ app = FastAPI(
     lifespan=with_mcp_lifespan(lifespan, _sernia_mcp[0] if _sernia_mcp else None),
 )
 
-# Google's calendar callback carries a one-time code and a signed state in its
-# query string, which request spans would record in full (Logfire never scrubs
-# url.query), so that one path is left out; the route logs its own outcome.
+# Both OAuth callbacks carry a one-time code and state. Request spans record
+# the full query. Leave these callbacks out of tracing.
 # Exclusions set in the environment still apply.
 _untraced_urls = [
     os.getenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS") or os.getenv("OTEL_PYTHON_EXCLUDED_URLS"),
     SHOWING_CALLBACK_URL_PATTERN,
+    agent_messaging_callbacks.prefix + "/callback",
 ]
 logfire.instrument_fastapi(app, excluded_urls=",".join(url for url in _untraced_urls if url))
 
@@ -379,6 +385,7 @@ if _sernia_mcp:
 # Include all routers
 app.include_router(portfolio_router, prefix="/api")
 app.include_router(sernia_ai_router, prefix="/api")
+app.include_router(agent_messaging_callbacks)
 app.include_router(agent_conversations_router, prefix="/api/agent-conversations")
 # Existing clients retain their conversation URLs; both mounts share auth and handlers.
 app.include_router(agent_conversations_router, prefix="/api/sernia-ai")

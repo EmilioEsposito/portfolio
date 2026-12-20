@@ -24,6 +24,17 @@ def allocate_path(path: str) -> dict:
 
 class WorktreeTests(unittest.TestCase):
     def setUp(self) -> None:
+        # These fixtures model local clones even when pytest runs in a Cloud task.
+        runtime = patch.dict(os.environ)
+        runtime.start()
+        self.addCleanup(runtime.stop)
+        for key in (
+            "CODEX_CLOUD",
+            "CODEX_ENVIRONMENT_ID",
+            wt.dev_config.CLOUD_TOKEN,
+            wt.dev_config.CLOUD_SETTINGS,
+        ):
+            os.environ.pop(key, None)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
@@ -70,6 +81,66 @@ class WorktreeTests(unittest.TestCase):
             states = list(pool.map(allocate_path, [str(c.root) for c in checkouts]))
         self.assertEqual(len({state["api_port"] for state in states}), 3)
         self.assertEqual(len({state["web_port"] for state in states}), 3)
+
+    def test_web_pilot_only_writes_assigned_ports_in_new_checkouts(self) -> None:
+        source = self.main / wt.WEB_DIR / ".env"
+        source.parent.mkdir(parents=True)
+        source.write_text("CLERK_SECRET_KEY=synthetic\n")
+        ports = set()
+        with patch.dict(os.environ, PORTFOLIO_WEB_CONFIG_SOURCE="1password"):
+            for name in ("pilot-a", "pilot-b"):
+                checkout = self.checkout(name)
+                state = wt.allocate(checkout)
+                wt.configure_local_files(checkout, state)
+                settings = wt.env_settings(checkout.root / wt.WEB_DIR / ".env")
+                self.assertEqual(
+                    settings,
+                    {
+                        "VITE_PORT": str(state["web_port"]),
+                        "BACKEND_PORT": str(state["api_port"]),
+                    },
+                )
+                ports.update(settings.values())
+        self.assertEqual(len(ports), 4)
+        self.assertEqual(source.read_text(), "CLERK_SECRET_KEY=synthetic\n")
+
+    def test_managed_worktree_skips_both_credential_files(self) -> None:
+        checkout = self.checkout("managed")
+        state = wt.allocate(checkout)
+        for directory in [self.main, self.main / wt.WEB_DIR]:
+            directory.mkdir(exist_ok=True, parents=True)
+            (directory / ".env").write_text("CLERK_SECRET_KEY=never-copy\n")
+        with patch.dict(os.environ, DEV_CONFIG_SOURCE="1password"):
+            wt.configure_local_files(checkout, state)
+        self.assertFalse((checkout.root / ".env").exists())
+        self.assertFalse((checkout.root / wt.WEB_DIR / ".env").exists())
+
+    def test_saved_source_covers_main_and_linked_checkouts_without_an_export(self) -> None:
+        self.git(self.main, "config", "--local", "portfolio.devConfigSource", "1password")
+        checkout = self.checkout("no-export")
+        state = wt.allocate(checkout)
+        with patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+            self.assertTrue(wt.managed_checkout(wt.Checkout.find(self.main)))
+            self.assertTrue(wt.managed_checkout(checkout))
+            wt.configure_local_files(checkout, state)
+            for directory in (checkout.root, checkout.root / wt.WEB_DIR):
+                file = directory / ".env"
+                self.assertFalse(file.exists())
+                directory.mkdir(exist_ok=True, parents=True)
+                file.write_text("EXISTING=value\n")
+            wt.configure_local_files(checkout, state)
+            for directory in (checkout.root, checkout.root / wt.WEB_DIR):
+                self.assertEqual((directory / ".env").read_text(), "EXISTING=value\n")
+            with patch.dict(os.environ, DEV_CONFIG_SOURCE="local"):
+                self.assertFalse(wt.managed_checkout(checkout))
+
+    def test_invalid_saved_source_stops_provisioning_before_copy(self) -> None:
+        checkout = self.checkout("invalid-source")
+        self.git(self.main, "config", "--local", "portfolio.devConfigSource", "typo")
+        with patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+            with self.assertRaises(wt.WorktreeError):
+                wt.configure_local_files(checkout, wt.allocate(checkout))
+        self.assertFalse((checkout.root / ".env").exists())
 
     def test_allocation_avoids_existing_legacy_and_listening_ports(self) -> None:
         legacy = self.checkout("legacy")

@@ -20,6 +20,7 @@ from api.src.agent_conversations.hitl import (
 )
 from api.src.agent_conversations.models import AgentConversation
 from api.src.agent_conversations.schemas import ApprovalRequest
+from api.src.sernia_ai.agent_messaging.approval import reply_context
 from api.src.sernia_ai.config import WORKSPACE_PATH
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.general_agent import sernia_agent
@@ -49,6 +50,7 @@ async def approve_general_conversation(
             "trigger_phone"
         )
 
+    metadata = (conv.metadata_ or {}) if conv else {}
     deps = SerniaDeps(
         db_session=session,
         conversation_id=conversation_id,
@@ -57,6 +59,8 @@ async def approve_general_conversation(
         user_email=_sernia_email(user),
         modality="sms" if reply_to else "web_chat",
         workspace_path=WORKSPACE_PATH,
+        relay_request=reply_context(metadata),
+        relay_targets=metadata.get("relay_targets") or {},
         sms_reply_recipients=([reply_to] if isinstance(reply_to, str) else reply_to or []),
     )
 

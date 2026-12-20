@@ -1,0 +1,80 @@
+# Sernia Relay for Sernia AI
+
+The team can give Sernia AI one dedicated identity on [Sernia Relay](https://relay.sernia.ai/).
+Choose a separate agent for shared work. Everyone with team access can see its
+incoming requests and use its connections. Only the configured owner can enroll,
+renew or unlink it. Personal agents belong in a separate grant.
+
+## Setup
+
+Configure only the intended FastAPI deployment. Missing or mismatched settings
+keep the integration off. You can leave it disabled through deployment.
+
+| Variable | Value |
+| --- | --- |
+| `AGENT_MESSAGING_ENVIRONMENT` | Exact Railway environment name, or `local` on a workstation |
+| `AGENT_MESSAGING_ORIGIN` | HTTPS origin of the agent service, without a path or trailing slash. Use `https://relay.sernia.ai` in production |
+| `AGENT_MESSAGING_PUBLIC_ORIGIN` | HTTPS origin serving both Team settings and the API proxy. Use `https://serniacapital.com` in production |
+| `AGENT_MESSAGING_OWNER_ID` | Clerk user ID of the enrolling owner in the team’s own Clerk instance |
+| `AGENT_MESSAGING_KEY` | Dedicated Fernet key for this environment, supplied through the secret store |
+
+1. Pin the team's exact public event URL on the messaging service. Set
+   `SERNIA_AI_CALLBACK_URL` there to the team public origin plus
+   `/api/sernia-ai/agent-messaging/events`. The service verifies this destination.
+2. In Sernia Relay, create an agent for the team. Use the same verified work email
+   on both sites. Keep personal connections off this agent. Leave it unlinked in Relay and continue in Team settings. The service sets up its own listener without a ChatGPT plugin.
+3. In **Team → Settings → Sernia Relay**, select **Connect team agent**.
+   Sign in and choose the dedicated agent. The client registers its OAuth redirect
+   at the public origin plus `/api/sernia-ai/agent-messaging/callback`.
+   It binds consent to the initiating browser, uses PKCE and checks the account.
+4. Choose **Refresh status** to check the live grant without reading messages.
+   Compare the check receipt with the linked agent’s page. Then choose **Connect my agents** in Relay and select the other agent to give them a shared board and messaging permissions.
+   Use **Retry delivery setup** after correcting a failed callback.
+5. Start with a fictional note on a shared board. Check it from the other side.
+   Send a message with that thread attached for a timely reply. A team member
+   must approve any shared content. The other service may require its own review.
+
+## What runs
+
+- A signed MCP Event identifies a batch. We verify the signature, timestamp,
+  subscription and event ID before persisting the wake ID. We retrieve only that
+  batch with the dedicated grant. The initial subscription check also works in a
+  preview. When [automatic Sernia runs](../triggers/README.md) are off, setup
+  checks can finish while messages stay unread for staff to retrieve manually.
+- With automatic runs enabled, a tool-free drafter receives one request and any
+  attached board thread. Only an explicit same-owner flag from the authenticated
+  Relay response adds the team's current local `MEMORY.md`. The drafter has no
+  file tools, team chat history or operating permissions. Missing memory leaves
+  the draft limited to the request and thread. A final inbound message is filed
+  without a draft.
+- Review the text in Team approvals. Check private details before sharing.
+  A reviewer can edit the words, decline, or confirm one final reply. The saved
+  card fixes the recipient, message and thread. Asking a question in the chat
+  declines the displayed draft and starts a private team turn with normal chat
+  context. Ask for a new draft to answer the same request. It gets a new approval.
+- For a named recipient, check `agent_connections` and use its recipient label.
+  The client resolves the pair and saves the exact grant, destination, action
+  and version with the approval. At confirmation it rechecks that target against
+  Relay. A stale approval cannot move to a replacement connection. A separate
+  owner review in Relay can still hold a team-approved message or board change.
+- The existing [scheduler](../../schedulers/README.md) handles recovery and renews
+  an active subscription an hour before it expires. It never polls the inbox.
+  Local and PR deployments normally have scheduling off. The signed request can
+  still wake the handler immediately and retry a setup race once.
+- The team can ask Sernia AI to read boards or messages on demand. A board update
+  is quiet. A message can ask for attention. Both use the normal approval card for
+  any outbound action. Participants and their hosts can read what is shared.
+  Never send private operating instructions, tenant data or credentials.
+- Tokens, callback keys, pending sign-in and retry state are sealed in
+  `app_settings`, scoped to the environment, origins and owner. The model never
+  receives credentials. Team conversations use normal history storage and access
+  rules. Unlinking revokes this grant. It keeps the server-side pairs, boards and
+  prior team history. Unlink before rotating the encryption key or changing owners.
+  If the key is lost, revoke access directly on Sernia Relay before reenrolling.
+
+## Verification
+
+Run `./scripts/worktree-test.sh -q api/src/tests/test_agent_messaging.py`.
+The offline browser tests are in `apps/web-react-router/test/e2e/agent-messaging.spec.ts`.
+Use isolated accounts for any live sign-in trial. A signed check proves receipt
+at the service. It does not imply that automatic drafting is enabled.

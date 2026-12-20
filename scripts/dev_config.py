@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "73eb837a-ba86-4899-992c-cefd0c22b91f"
 SERVICES = {"api": "fastapi", "web": "react-router"}
+CLOUD_TOKEN = "PORTFOLIO_OP_SERVICE_ACCOUNT_TOKEN"
+CLOUD_SETTINGS = "PORTFOLIO_DEV_SETTINGS_JSON"
 BASELINE = set(
     """PATH HOME LANG LC_ALL TERM SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
 CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY
@@ -36,9 +38,16 @@ WEB_KEYS = {
     "VITE_CLERK_PUBLISHABLE_KEY",
     "CLERK_PUBLISHABLE_KEY",
 }
+MCP_KEYS = set(
+    """FASTMCP_SERVER_AUTH_CLERK_DOMAIN FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID
+FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET SERNIA_MCP_INTERNAL_BEARER_TOKEN
+GOOGLE_SERVICE_ACCOUNT_CREDENTIALS QUO_API_KEY_PORTFOLIO CLICKUP_API_KEY""".split()
+)
 LOCAL_KEYS = set(
     """DATABASE_URL DATABASE_URL_UNPOOLED DATABASE_REQUIRE_SSL PORT VITE_PORT
-BACKEND_PORT GOOGLE_OAUTH_REDIRECT_URI WORKSPACE_PATH BACKGROUND_AUTOMATION_ENABLED""".split()
+BACKEND_PORT GOOGLE_OAUTH_REDIRECT_URI WORKSPACE_PATH BACKGROUND_AUTOMATION_ENABLED
+AGENT_MESSAGING_ENVIRONMENT AGENT_MESSAGING_OWNER_ID AGENT_MESSAGING_KEY
+AGENT_MESSAGING_ORIGIN AGENT_MESSAGING_PUBLIC_ORIGIN""".split()
 )
 REQUIRED = {
     "api": set(
@@ -49,11 +58,61 @@ PUBLIC_PORTFOLIO_OPENROUTER_API_KEY
 SERNIA_TEAM_PHONE TWILIO_ESCALATION_FROM_NUMBER""".split()
     ),
     "web": {"CLERK_SECRET_KEY", "VITE_CLERK_PUBLISHABLE_KEY"},
+    "mcp": {
+        "FASTMCP_SERVER_AUTH_CLERK_DOMAIN",
+        "FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID",
+        "FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET",
+        "SERNIA_MCP_BASE_URL",
+    },
 }
 
 
 class ConfigError(Exception):
     """Messages contain only fixed diagnostics or known configuration names."""
+
+
+def codex_cloud(host: dict[str, str]) -> bool:
+    return bool(host.get("CODEX_ENVIRONMENT_ID")) or host.get("CODEX_CLOUD") == "1"
+
+
+def other_hosted(host: dict[str, str]) -> bool:
+    return (
+        host.get("CLAUDE_CODE_REMOTE") == "true"
+        or "RAILWAY_ENVIRONMENT_NAME" in host
+        or any(k.startswith("RAILWAY_") and k.endswith("_ID") for k in host)
+    )
+
+
+def uses_onepassword(root: Path, source: str, host: dict[str, str]) -> bool:
+    """An explicit source wins. Only local checkouts consult the clone's shared Git config."""
+    if source != "auto":
+        return source == "1password"
+    if codex_cloud(host):
+        # Keep unmigrated workspaces working. A partial setup must never fall back.
+        return CLOUD_TOKEN in host or CLOUD_SETTINGS in host
+    if CLOUD_TOKEN in host or CLOUD_SETTINGS in host:
+        raise ConfigError("Cloud bindings need CODEX_ENVIRONMENT_ID or CODEX_CLOUD=1.")
+    if other_hosted(host) or host.get("CI") in ("1", "true") or not (root / ".git").exists():
+        return False
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "config",
+            "--local",
+            "--no-includes",
+            "--default",
+            "auto",
+            "--get",
+            "portfolio.devConfigSource",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode or result.stdout.strip() not in {"auto", "1password"}:
+        raise ConfigError("Check the clone's portfolio.devConfigSource Git setting.")
+    return result.stdout.strip() == "1password"
 
 
 def query(document: str, variables: dict[str, str], token: str) -> dict:
@@ -171,7 +230,7 @@ def resolve(
     if source == "auto":
         source = (
             "railway"
-            if (host.get("CODEX_ENVIRONMENT_ID") or host.get("CLAUDE_CODE_REMOTE") == "true")
+            if (codex_cloud(host) or host.get("CLAUDE_CODE_REMOTE") == "true")
             else "local"
         )
     if source == "railway":
@@ -194,7 +253,7 @@ def validate(service: str, env: dict[str, str]) -> list[str]:
 
 
 def validate_runtime(service: str, env: dict[str, str]) -> None:
-    for key in ("PORT",) if service == "api" else ("VITE_PORT", "BACKEND_PORT"):
+    for key in ("VITE_PORT", "BACKEND_PORT") if service == "web" else ("PORT",):
         value = env.get(key, "")
         if not value.isascii() or not value.isdigit() or not 1 <= int(value) <= 65535:
             raise ConfigError(f"{key}: invalid; supply an integer port from 1 to 65535")
@@ -205,7 +264,7 @@ def validate_runtime(service: str, env: dict[str, str]) -> None:
         "1",
     }:
         raise ConfigError("BACKGROUND_AUTOMATION_ENABLED: invalid; use true, false, 1, or 0")
-    if service == "api" and env["PORTFOLIO_CONFIG_SOURCE"] == "railway":
+    if service == "api" and env["PORTFOLIO_CONFIG_SOURCE"] in {"railway", "1password"}:
         for key in ("DATABASE_URL", "DATABASE_URL_UNPOOLED"):
             if not env.get(key):
                 continue  # names-only required-field report below
@@ -233,6 +292,7 @@ def private_values(values: dict[str, str]) -> dict[str, str]:
         "CREDENTIAL",
         "API_KEY",
         "PRIVATE_KEY",
+        "AGENT_MESSAGING_KEY",
         "DATABASE_URL",
         "AUTH",
         "SALT",
@@ -289,68 +349,162 @@ def run(command: list[str], cwd: Path, env: dict[str, str], secrets: dict[str, s
             signal.signal(sig, handler)
 
 
+def launch(
+    service: str, action: str, env: dict[str, str], values: dict[str, str], *python_args: str
+) -> int:
+    """Validate, check or start an already resolved service configuration."""
+    validate_runtime(service, env)
+    if action == "check":
+        print(f"{service} source: {env['PORTFOLIO_CONFIG_SOURCE']}", flush=True)
+    missing = validate(service, env)
+    for key in sorted(REQUIRED[service]):
+        print(f"{service} {key}: {'missing' if key in missing else 'configured'}", flush=True)
+    if service == "api":
+        ready = bool(env.get("PORTFOLIO_OPENROUTER_API_KEY", "").strip("* ="))
+        print(
+            f"api PORTFOLIO_OPENROUTER_API_KEY: {'configured' if ready else 'missing (local inference disabled)'}",
+            flush=True,
+        )
+    if missing:
+        return 1
+    if action == "check":
+        return 0
+    if action == "python":
+        if service != "api" or not python_args:
+            raise ConfigError("Supply API Python arguments after --.")
+        command = [str(ROOT / ".venv/bin/python"), *python_args]
+        cwd = ROOT
+    elif action == "migrate":
+        if service != "api":
+            raise ConfigError("migrate requires api")
+        command = [str(ROOT / ".venv/bin/python"), "-m", "alembic", "upgrade", "head"]
+        cwd = ROOT
+    elif service == "mcp":
+        cwd = ROOT / "apps/sernia_mcp"
+        command = [
+            str(cwd / ".venv/bin/python"),
+            "-m",
+            "uvicorn",
+            "sernia_mcp.app:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            env["PORT"],
+            "--no-access-log",
+        ]
+    elif service == "api":
+        command = [
+            str(ROOT / ".venv/bin/python"),
+            "-m",
+            "uvicorn",
+            "api.index:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            env["PORT"],
+            "--reload",
+            # Uvicorn would log the OAuth callback code and state in the query.
+            *(["--no-access-log"] if env.get("AGENT_MESSAGING_ENVIRONMENT") else []),
+        ]
+        cwd = ROOT
+    else:
+        cwd = ROOT / "apps/web-react-router"
+        if env["PORTFOLIO_CONFIG_SOURCE"] == "1password":
+            # Skip the second pnpm startup and React Router's Node relaunch.
+            env = {**env, "NODE_OPTIONS": "--conditions=development"}
+            command = [
+                "./node_modules/.bin/react-router",
+                "dev",
+                "--host",
+                "127.0.0.1",
+                "--strictPort",
+            ]
+        else:
+            command = ["pnpm", "dev", "--host", "127.0.0.1"]
+    private = private_values(
+        {**values, **env, "RAILWAY_MCP_TOKEN": os.getenv("RAILWAY_MCP_TOKEN", "")}
+    )
+    return run(command, cwd, env, private)
+
+
+def onepassword(service: str, action: str, host: dict[str, str], *python_args: str) -> int:
+    """Pass only the selected reader's inputs to the locked SDK script."""
+    if other_hosted(host) or (action == "migrate" and service != "api"):
+        raise ConfigError("1Password startup requires local development or Codex Cloud.")
+    command = [
+        "uv",
+        "run",
+        "--no-config",
+        "--locked",
+        "--script",
+        str(ROOT / "scripts/onepassword_dev.py"),
+        service,
+        action,
+        *python_args,
+    ]
+    clean = {
+        k: v
+        for k, v in host.items()
+        if k in BASELINE or k in {"VITE_PORT", "BACKEND_PORT", "PORT", "MCP_PORT"}
+    }
+    if codex_cloud(host):
+        if not host.get(CLOUD_TOKEN, "").startswith("ops_"):
+            raise ConfigError(f"Missing or invalid {CLOUD_TOKEN} in Codex Cloud.")
+        clean["CODEX_CLOUD"] = "1"
+        clean[CLOUD_TOKEN] = host[CLOUD_TOKEN]
+        if service != "web" and CLOUD_SETTINGS in host:
+            clean[CLOUD_SETTINGS] = host[CLOUD_SETTINGS]
+        if service == "api" and "PORTFOLIO_DATABASE_URL" in host:
+            clean["PORTFOLIO_DATABASE_URL"] = host["PORTFOLIO_DATABASE_URL"]
+    if action in {"start", "python"}:
+        os.execvpe(command[0], command, clean)
+    return subprocess.run(command, cwd=ROOT, env=clean, check=False).returncode
+
+
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", nargs="?", choices=[*SERVICES, "all"], default="all")
-    parser.add_argument("action", nargs="?", choices=["start", "check", "migrate"], default="check")
+    parser.add_argument("service", nargs="?", choices=[*SERVICES, "mcp", "all"], default="all")
+    parser.add_argument(
+        "action", nargs="?", choices=["start", "check", "migrate", "python"], default="check"
+    )
+    sources = ("auto", "local", "railway", "1password")
     parser.add_argument(
         "--source",
-        choices=["auto", "local", "railway"],
+        choices=sources,
         default=os.getenv("DEV_CONFIG_SOURCE", "auto"),
     )
-    args = parser.parse_args(arguments)
+    argv = sys.argv[1:] if arguments is None else arguments
+    split = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:split])
+    python_args = argv[split + 1 :]
+    if args.action == "python" and (args.service != "api" or not python_args):
+        parser.error("use api python -- <Python arguments>")
+    if args.action != "python" and python_args:
+        parser.error("extra arguments require api python")
+    if args.source not in sources:
+        print("Unknown DEV_CONFIG_SOURCE.", file=sys.stderr)
+        return 1
     if args.service == "all":
         if args.action != "check":
             parser.error("select api or web to start/migrate")
         return max(main([service, "check", "--source", args.source]) for service in SERVICES)
     try:
-        env, values = resolve(args.service, args.source, dict(os.environ))
-        validate_runtime(args.service, env)
-        missing = validate(args.service, env)
-        for key in sorted(REQUIRED[args.service]):
-            print(
-                f"{args.service} {key}: {'missing' if key in missing else 'configured'}", flush=True
-            )
-        if args.service == "api":
-            ready = bool(env.get("PORTFOLIO_OPENROUTER_API_KEY", "").strip("* ="))
-            print(
-                f"api PORTFOLIO_OPENROUTER_API_KEY: {'configured' if ready else 'missing (local inference disabled)'}",
-                flush=True,
-            )
-        if missing:
-            return 1
-        if args.action == "check":
-            return 0
-        if args.action == "migrate":
-            if args.service != "api":
-                raise ConfigError("migrate requires api")
-            command = [str(ROOT / ".venv/bin/python"), "-m", "alembic", "upgrade", "head"]
-            cwd = ROOT
-        elif args.service == "api":
-            command = [
-                str(ROOT / ".venv/bin/python"),
-                "-m",
-                "uvicorn",
-                "api.index:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                env["PORT"],
-                "--reload",
-            ]
-            cwd = ROOT
-        else:
-            command = ["pnpm", "dev", "--host", "127.0.0.1"]
-            cwd = ROOT / "apps/web-react-router"
-        private = private_values(
-            {**values, **env, "RAILWAY_MCP_TOKEN": os.getenv("RAILWAY_MCP_TOKEN", "")}
-        )
-        return run(command, cwd, env, private)
+        host = dict(os.environ)
+        if args.service == "web" and "PORTFOLIO_WEB_CONFIG_SOURCE" in host:
+            if host["PORTFOLIO_WEB_CONFIG_SOURCE"] != "1password" or args.source == "railway":
+                raise ConfigError("Invalid or conflicting web configuration source.")
+            args.source = "1password"
+        if uses_onepassword(ROOT, args.source, host):
+            return onepassword(args.service, args.action, host, *python_args)
+        if args.service == "mcp":
+            raise ConfigError("Use --source 1password or the standalone MCP development commands.")
+        env, values = resolve(args.service, args.source, host)
+        return launch(args.service, args.action, env, values, *python_args)
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except OSError:
-        print("Startup failed; verify installed Python, pnpm, and curl tools", file=sys.stderr)
+        print("Startup failed; verify installed Python, uv, pnpm, and curl tools", file=sys.stderr)
         return 1
 
 

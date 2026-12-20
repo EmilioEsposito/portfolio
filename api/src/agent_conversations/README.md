@@ -12,6 +12,7 @@ Sernia team; public demos keep their own routes and user-scoped access.
 | `schemas.py` | Existing approval request payloads |
 | `hitl.py` | PydanticAI approval extraction, argument overrides, and continuation |
 | `history.py` | Existing Quo enrichment for SMS history; imports the SMS adapter only when needed |
+| `relay.py` | Sernia Relay message display and the sender and question shown in team history |
 | `run_state.py` | Stored run status, expiry interpretation, admission locks, and active-run checks |
 | `errors.py` | Existing provider-error HTTP status and message mapping |
 | `delivery.py` | Automatic-send reservations in `auto_approved_sends` |
@@ -52,6 +53,16 @@ cannot select an agent. Conversations marked `zillow_lead_agent` call
 [`zillow_leads/handle.py`](../zillow_leads/handle.py); all existing general-agent
 conversations retain the general continuation path in
 [`sernia_ai/conversation_handler.py`](../sernia_ai/conversation_handler.py).
+
+An incoming [Sernia Relay](../sernia_ai/agent_messaging/README.md) draft has
+a dedicated decision handler. It records the review, limits edits to the text
+and submits at most one final reply to the saved destination. The operations
+agent stays out of that decision. A team member who sends a private follow-up
+closes that exact card and starts a normal chat turn in one transaction. A new
+draft uses a new approval. Staff-initiated sharing uses normal approvals.
+The conversation list shows the agent name and a short preview of the incoming
+note. The full recipient appears on the approval card. Display labels have no
+role in authorization.
 
 Zillow approval sends only the approved text to the stored route, or records a
 rejection, or an escalation marked handled, without sending. Its row lock still serializes decisions

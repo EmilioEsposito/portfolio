@@ -15,6 +15,7 @@ import {
   htmlFromArgs,
   messageFromArgs,
   overrideArgs,
+  relayAction,
   type MessageEdit,
 } from "~/sites/team/lib/approval-edits";
 import { browserEmailHtml } from "~/sites/team/lib/email-html";
@@ -116,6 +117,7 @@ export async function submitApprovalDecisions(params: {
 
 /** Get a short summary for a tool call (e.g., recipient for emails/sms) */
 function getToolSummary(p: PendingApproval): string {
+  if (p.toolName === "agent_share") return relayAction(p.args);
   // For email tools, show recipient
   if (p.args?.to) {
     const to = Array.isArray(p.args.to) ? p.args.to.join(", ") : p.args.to;
@@ -187,6 +189,11 @@ export function ToolApprovalCard({
 }) {
   const pendingList = allPending && allPending.length > 0 ? allPending : [pending];
   const hasMultiple = pendingList.length > 1;
+  const agentReview = !hasMultiple && pending.toolName === "agent_share";
+  const approvedLabel = agentReview
+    ? (pending.args.action === "reply" ? "Confirm reply" :
+      pending.args.action === "send" ? "Confirm message" : "Confirm board update")
+    : "Approve";
 
   // Track individual decisions for each pending approval
   const [decisions, setDecisions] = useState<Record<string, ApprovalItemDecision>>(() => {
@@ -302,7 +309,7 @@ export function ToolApprovalCard({
           <div className="flex items-center gap-2">
             <AlertCircle className="w-5 h-5 text-amber-500" />
             <CardTitle className="text-sm font-medium">
-              Approval Required
+              {agentReview ? "Review before sharing" : "Approval Required"}
               {hasMultiple && (
                 <span className="ml-1 text-xs text-amber-600 dark:text-amber-400">
                   ({decidedCount}/{pendingList.length} decided)
@@ -310,7 +317,7 @@ export function ToolApprovalCard({
               )}
             </CardTitle>
           </div>
-          {!hasMultiple && <Badge variant="outline">{pending.toolName}</Badge>}
+          {!hasMultiple && !agentReview && <Badge variant="outline">{pending.toolName}</Badge>}
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -368,7 +375,10 @@ export function ToolApprovalCard({
             ) : (
               <CheckCircle2 className="w-4 h-4" />
             )}
-            {processing ? "Processing..." : hasMultiple ? "Submit Decisions" : allDecided ? (decisions[pending.toolCallId]?.approved ? "Approve" : "Deny") : "Choose Action"}
+            {processing ? "Processing..." : hasMultiple ? "Submit Decisions"
+              : !allDecided ? "Choose Action"
+              : decisions[pending.toolCallId]?.approved ? approvedLabel
+              : agentReview ? "Confirm denial" : "Deny"}
           </Button>
         </div>
       </CardContent>
@@ -517,15 +527,37 @@ function ApprovalItem({
         {showIndex && (
           <span className="text-xs font-medium text-muted-foreground">#{index + 1}</span>
         )}
-        <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-          {item.toolName}
-        </Badge>
-        <span className="flex-1 text-xs truncate">{getToolSummary(item)}</span>
+        {item.toolName === "agent_share" ? (
+          <span className="text-sm font-medium [overflow-wrap:anywhere]">{getToolSummary(item)}</span>
+        ) : (
+          <>
+            <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+              {item.toolName}
+            </Badge>
+            <span className="flex-1 text-xs truncate">{getToolSummary(item)}</span>
+          </>
+        )}
       </button>
 
       {/* Expanded content */}
       {isExpanded && (
         <div className="px-3 pb-3 pt-2 space-y-2 border-t">
+          {item.toolName === "agent_share" && (
+            <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
+              <p className="text-xs text-muted-foreground">
+                {item.args.action === "reply" || item.args.action === "send"
+                  ? "This may wake the other agent."
+                  : "This updates the shared board quietly."}
+                {item.args.channel && " Channel #" + item.args.channel + "."}
+                {item.args.board_id && " Board thread #" + item.args.board_id + "."}
+              </p>
+              {item.args.same_owner === true && (
+                <p className="text-xs text-muted-foreground">
+                  Both agents have the same owner. This draft can use team memory. Check private details before sharing.
+                </p>
+              )}
+            </div>
+          )}
           {/* The message, edited in a full-screen editor */}
           {hasMessageArg && (
             <div className="text-sm">
@@ -602,10 +634,16 @@ function ApprovalItem({
           )}
 
           {/* Full args */}
-          <ToolDetailBox
-            label="Input"
-            content={JSON.stringify(item.args, null, 2)}
-          />
+          {item.toolName === "agent_share" ? (
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer">Technical details</summary>
+              <pre className="mt-2 whitespace-pre-wrap break-all">{JSON.stringify(
+                { ...item.args, text: editedBody }, null, 2,
+              )}</pre>
+            </details>
+          ) : (
+            <ToolDetailBox label="Input" content={JSON.stringify(item.args, null, 2)} />
+          )}
 
           {/* Approve/Deny buttons for this item */}
           <div className="flex gap-2 pt-1">
@@ -698,11 +736,15 @@ export function ToolResultCard({
   failed?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const declinedReply =
+    toolName === "agent_share" &&
+    (denied || /^(Reply|Draft) declined\./.test(result));
   const isDenied =
-    denied ??
-    (result === "Denied by user" ||
-      result === "The tool call was denied." ||
-      result.startsWith("Denied:"));
+    declinedReply ||
+    (denied ??
+      (result === "Denied by user" ||
+        result === "The tool call was denied." ||
+        result.startsWith("Denied:")));
 
   const isError = isDenied || failed;
   const isTruncated = result.length > RESULT_TRUNCATE_LIMIT;
@@ -736,7 +778,7 @@ export function ToolResultCard({
           <CheckCircle2 className="w-3.5 h-3.5 text-green-500 shrink-0" />
         )}
         <span className="text-xs font-medium flex-1 text-left">
-          {isDenied ? "Denied" : failed ? "Failed" : "Completed"}
+          {declinedReply ? "Declined · Nothing sent" : isDenied ? "Denied" : failed ? "Failed" : "Completed"}
         </span>
         <Badge variant="outline" className="text-[10px] px-1.5 py-0">
           {toolName}

@@ -315,7 +315,9 @@ def test_redaction_selects_secrets_without_mangling_public_settings():
     )
 
 
-def test_bare_config_check_reports_both_services(monkeypatch, capsys):
+def test_bare_config_check_reports_both_services(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(config.os, "environ", {})
+    monkeypatch.setattr(config, "ROOT", tmp_path)
     monkeypatch.setattr(
         config,
         "resolve",
@@ -406,3 +408,18 @@ def test_development_launcher_isolates_operations_key(source):
         == "operations"
     )
     assert "PORTFOLIO_OPENROUTER_API_KEY" not in config.environment("web", values, {}, source)
+
+
+def test_agent_installation_is_local_to_the_api_and_never_imported_from_railway():
+    settings = {
+        "AGENT_MESSAGING_ENVIRONMENT": "local",
+        "AGENT_MESSAGING_ORIGIN": "https://agent.example",
+        "AGENT_MESSAGING_PUBLIC_ORIGIN": "https://team.example",
+        "AGENT_MESSAGING_OWNER_ID": "user_example",
+        "AGENT_MESSAGING_KEY": "example-only",
+    }
+    api = config.environment("api", settings, {}, "local")
+    assert settings.items() <= api.items()
+    assert "AGENT_MESSAGING_KEY" in config.private_values(api)
+    assert not settings.keys() & config.environment("web", settings, settings, "local").keys()
+    assert not settings.keys() & config.environment("api", settings, {}, "railway").keys()

@@ -164,8 +164,11 @@ test("the team home lists the conversations with something to approve, most rece
   assert.equal(conversationHref("zillow-1a2b-40", null), "/team/chat?id=zillow-1a2b-40");
 });
 
+function waiting(tool_name: string, args: Record<string, unknown> = {}) {
+  return { tool_call_id: "t", tool_name, args };
+}
+
 test("an approval card names what waits and where it came from", () => {
-  const waiting = (tool_name: string, args: Record<string, unknown> = {}) => ({ tool_call_id: "t", tool_name, args });
   // A lead's run: the lead and unit, then the draft and the email it answers.
   const lead: ConversationSummary = {
     ...conversation("zillow-1a2b-41", true, "2026-11-29T01:11:00Z"),
@@ -226,6 +229,20 @@ test("an approval card names what waits and where it came from", () => {
     says: "Showing",
   });
   assert.deepEqual(describeCall(waiting("some_new_tool")), { action: "Some new tool", says: "" });
+});
+
+test("Relay approvals identify the recipient and quote the proposed reply", () => {
+  const args = { recipient_name: "Travel (peer@example.com)", text: "Platform 8" };
+  const pending = [waiting("agent_share", { ...args, action: "reply" })];
+  const request = { ...conversation("travel", true, null), pending, preview: "Which platform?" };
+  assert.deepEqual(approvalCard(request), {
+    title: "Final reply to Travel (peer@example.com)",
+    detail: "“Platform 8”",
+  });
+  assert.deepEqual(describeCall(waiting("agent_share", { ...args, action: "comment" })), {
+    action: "Board comment with Travel (peer@example.com)",
+    says: "Platform 8",
+  });
 });
 
 function task(id: string, due: string | null, completed = false): TeamTask {

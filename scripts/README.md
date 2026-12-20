@@ -1,15 +1,8 @@
 # Development configuration
 
-Credential custody and routine preparation live in [credentials/](credentials/README.md).
-Fixed-target recovery adapters and their authorization history live in
-[incidents/](incidents/README.md). Private custody remains in the primary checkout's
-ignored `.local/credential-recovery/` directory; source organization never changes
-its location or retention.
-
 Run `pnpm dev` (web), `pnpm fastapi-dev` (API), or `pnpm dev-with-fastapi`
 (both) after `uv sync --frozen` and `pnpm install --frozen-lockfile`.
-These commands use `scripts/dev_config.py` and the repository Python environment.
-Check configuration without starting a server:
+Use `config:check` to see required names and status without starting a server.
 
 ```sh
 pnpm config:check          # both services
@@ -17,66 +10,158 @@ pnpm config:check api
 pnpm config:check web
 ```
 
-Locally, the launcher reads the existing ignored root `.env` for the API and
-`apps/web-react-router/.env` for the web service. It never writes those files or
-shell-evaluates their contents. Values are literal (no `${...}` interpolation).
-Shell variables override local files for supported service configuration.
-The explicit service allowlists in `dev_config.py` are the contract: add an
-integration's variable there when enabling it for development.
+## How settings reach each service
 
-In Codex cloud (`CODEX_ENVIRONMENT_ID`) and Claude remote sessions
-(`CLAUDE_CODE_REMOTE=true`), the launcher reads Railway's **development**
-environment, project `73eb837a-ba86-4899-992c-cefd0c22b91f`, service `fastapi` or
-`react-router`. It resolves exact names on every invocation and fails rather
-than falling back to another environment. Force a source with
-`DEV_CONFIG_SOURCE=railway` / `DEV_CONFIG_SOURCE=local`, or pass `--source`.
-A Railway token on a laptop does not change the default local source.
+At startup, [the launcher](dev_config.py) resolves settings for one service
+and passes them to its process as environment variables. [The combined
+command](dev.py) starts both services this way. Restart the launcher to pick up
+changes. When adding an integration, check `API_KEYS`, `WEB_KEYS`, `LOCAL_KEYS`
+and `REQUIRED` in the launcher.
+
+**Local default.** The launcher reads the [service files](../docs/DEVELOPMENT.md#install-and-configure).
+It reads values literally, without writing files, running shell commands or
+expanding `${...}` references.
+Shell variables override local files for supported service configuration.
+[Worktree provisioning](../docs/WORKTREES.md) assigns ports and a local database
+per checkout. The React Router server can use private keys. Keep secrets out of
+`VITE_*` variables and data returned to the browser.
+
+**Cloud development.** [Configured Codex Cloud tasks](#codex-cloud-1password-startup)
+use the same development Environments as macOS. Unconfigured Codex Cloud and
+Claude remote sessions use Railway's **development** environment for the
+selected service. The launcher stops if it cannot resolve that target.
+To override detection, set `DEV_CONFIG_SOURCE` to `railway` or `local`, or pass
+`--source`. A Railway token on a laptop does not change the default local source.
 
 Railway mode needs `RAILWAY_MCP_TOKEN` (an account API token with project read
 access), `curl`, and HTTPS access to `backboard.railway.com`. Configure the token
 in your cloud environment's secret settings, never in chat or tracked files.
-The implementation uses [Railway's GraphQL API](https://docs.railway.com/reference/public-api),
+The implementation uses [Railway's GraphQL API](https://docs.railway.com/integrations/api),
 so no global CLI login/link state is required. Only read queries are issued.
 
-Cloud callers must supply `DATABASE_URL` and `DATABASE_URL_UNPOOLED` pointing
-to their local PostgreSQL database, plus `DATABASE_REQUIRE_SSL=false` when
+Use the existing isolated cloud checkout unless asked to create another.
+Point `DATABASE_URL` and
+`DATABASE_URL_UNPOOLED` at local PostgreSQL and set `DATABASE_REQUIRE_SSL=false` when
 appropriate. Railway's database URLs and ports are never imported. Railway
 mode rejects non-loopback database hosts and URL queries/fragments (which can
 redirect libpq connections). Local mode retains support for an explicitly
 configured remote development database such as Neon.
-Set `PORT` (API, default 8000), `VITE_PORT` (web, default 5173), and
-`BACKEND_PORT` (web proxy, default 8000) for concurrent repositories/worktrees.
-The existing cloud checkout is already isolated: do not create another worktree
-unless requested. Migrate the selected local database with:
+Run this command to migrate the selected local database.
 
 ```sh
 .venv/bin/python scripts/dev_config.py api migrate
 ```
 
-Service credentials are held in memory and passed only to that service process.
-Neither app receives Railway management tokens, GitHub PATs, production Clerk
-webhook keys, or arbitrary host credentials. APIs receive no other repo's
-injected app keys; web receives no backend database credentials. A small host
-baseline retains paths, proxy settings, and trusted CA configuration. The API
-uses `.local/workspace` for local agent files and skips GitHub workspace sync
-because no PAT is passed.
+**Railway deployments.** Each deployed service reads its own Railway variables
+directly. The development launcher does not run there.
 
-The launcher disables subsequent Python dotenv loads and Vite's dotenv loading,
-so a stale file cannot overwrite the resolved service configuration. Required
-checks report names/status only; provider response bodies are suppressed.
-Server console output passes through a literal-value redactor (including
-multiline values). This is best-effort output hygiene, not a security boundary:
-it cannot redact encoded/transformed secrets or stop code with shell access
-from inspecting process memory. The launcher does not persist fetched secrets.
+For rotation and recovery, follow the [credential playbook](../docs/credentials/README.md).
+Keep private recovery files in the primary checkout's ignored `.local/credential-recovery/`.
+See [custody tooling](credentials/README.md) and [incident adapters](incidents/README.md).
 
-Background automation defaults **off locally**, **on for direct Railway
-startup**. [Background automation policy](../docs/BACKGROUND_AUTOMATION.md) also defaults hosted
-nonproduction off. `BACKGROUND_AUTOMATION_ENABLED=true` explicitly enables it locally;
-`false` disables it in hosted deployments. The development launcher defaults
-this to false even when fetching Railway credentials. Normal FastAPI lifespan
-still initializes the workspace and cleans up stale local data. This switch
-controls startup scheduling, not explicit API operations: manually invoking
-integration routes can still call real external services. Clerk webhook
+## Codex Cloud 1Password startup
+
+Use a dedicated read-only Cloud account with access to both development
+Environments named by [the reader](onepassword_dev.py), no vaults and no vault
+creation. Keep the Mac readers separate. Any repository or program in the
+same task can use its raw tokens. Only bind them to trusted workspaces.
+
+In [Codex Cloud settings](https://learn.chatgpt.com/docs/environments/cloud-environments#configure-environment-variables-and-network-secrets),
+request these **environment variables** from the Personal vault for the
+selected configurations. The SDK needs the actual token string.
+
+| Variable | Value |
+| --- | --- |
+| `PORTFOLIO_OP_SERVICE_ACCOUNT_TOKEN` | Cloud reader token |
+| `PORTFOLIO_DEV_SETTINGS_JSON` | Non-secret `api` and `mcp` sections of [the routing settings](#local-1password-startup) as one JSON object. Omit local agent messaging settings. |
+
+Tasks need `CODEX_ENVIRONMENT_ID` or `CODEX_CLOUD=1`. Either Portfolio
+binding selects 1Password automatically. A failed read never retries with
+Railway or local files. Use the existing checkout and the local `portfolio`
+Postgres database. Only `PORTFOLIO_DATABASE_URL` can override it, and only
+with a loopback URL. The API defaults to port 8100 in this mode.
+
+Prepare the dependencies in [Cloud setup](../.codex/setup.sh). Allow the SDK
+to reach 1Password on restricted networks. Save the configuration and verify
+in a fresh task with `pnpm config:check` and `pnpm config:check mcp`. Confirm
+each source reports `1password`, then run `pnpm dev-with-fastapi` or
+`pnpm mcp-dev`. Recheck both network policies before retiring legacy access.
+To roll back, remove both bindings from that configuration while its previous
+Railway access is still available.
+
+## Local 1Password startup
+
+On macOS, [one locked SDK script](onepassword_dev.py) serves React Router,
+FastAPI and the standalone MCP server. After setting up the readers below,
+run this once in a trusted clone. Git shares this non-secret preference
+with linked worktrees, including ones created by desktop apps.
+
+```sh
+git config --local portfolio.devConfigSource 1password
+pnpm config:check            # API and web, names and status only
+pnpm dev-with-fastapi        # or pnpm dev / pnpm fastapi-dev
+pnpm config:check mcp
+pnpm mcp-dev
+pnpm api:python -m scripts.eval_escalation_context --help
+```
+
+Use `pnpm api:python` for trusted Python scripts and evals that need the
+API's settings. It runs the API interpreter with the same credential filters.
+Direct `uv run` commands bypass the launcher. Cloud tasks and CI ignore the
+saved preference. Explicit `--source` or `DEV_CONFIG_SOURCE` overrides it.
+
+For web alone, `PORTFOLIO_WEB_CONFIG_SOURCE=1password pnpm dev` leaves the
+API on its usual source. The combined command starts both readers in parallel.
+
+**Setup.** Use the [service account wizard](https://www.1password.dev/service-accounts/get-started)
+to grant each reader access to exactly its named development Environment and
+no vaults. Keep a recovery copy in an owner-only vault. Store the token as a
+macOS Keychain generic password with the Environment name as the service and
+`1password` as the account. Keep tokens out of shell history, files and chat.
+
+The reader's `ENVIRONMENT` map selects the expected name and Keychain entry.
+Web reads only the development Clerk pair. API and MCP share a backend reader
+and receive separate allowlists. Anyone holding that token can read the full
+backend Environment. Only use trusted checkouts under the same macOS login.
+Keep local inference separate from deployed inference and public demos.
+
+**Other settings.** Put non-secret routing settings under `api`, `mcp` or
+`expo` in the primary checkout's ignored `.local/dev-settings.json`. Use the
+reader's `SETTINGS` for accepted names. The API needs `SERNIA_TEAM_PHONE` and
+`TWILIO_ESCALATION_FROM_NUMBER` as E.164 strings. Expo reads its two public
+[mobile settings](../apps/my-expo-app/README.md#development) without a token.
+Linked checkouts use their assigned ports and local PostgreSQL database.
+The primary checkout uses the local Compose database. Set `MCP_PORT` for a
+specific OAuth callback port. Scheduled work stays off and MCP requires OAuth.
+
+**Recovery.** Restart after rotation. Missing access, unexpected settings or a
+wrong Environment stop startup. To roll back, run
+`git config --local --unset portfolio.devConfigSource` and clear any temporary
+source flags. Existing service files are retained. New managed worktrees
+have no dotenv files, so file-based fallback requires separate setup.
+Direct Compose services still use their own configuration. See [rollout status](https://github.com/EmilioEsposito/portfolio/issues/496).
+
+## Development safeguards
+
+The [Sernia Relay client](../api/src/sernia_ai/agent_messaging/README.md) accepts
+only local installation settings through this launcher. It excludes the five
+`AGENT_MESSAGING_*` settings from Railway imports and web processes. Local API
+access logging is disabled when that client is configured to avoid recording
+OAuth callback queries.
+
+The launcher passes only allowlisted settings plus basic host paths, proxy and
+CA settings. It excludes management tokens and GitHub PATs from both services
+and database credentials from the web server. The API uses `.local/workspace`
+for local agent files and skips GitHub workspace sync.
+
+The launcher disables subsequent Python and Vite dotenv loads. It keeps fetched
+secrets in memory, suppresses provider response bodies and redacts literal
+values in server output. Redaction can miss transformed values. Treat code
+running in a service as able to read that service's credentials.
+
+Background automation defaults **off**. Production explicitly enables it through
+the [automation policy](../docs/BACKGROUND_AUTOMATION.md). Manually invoked API
+routes can still call real external services. Clerk webhook
 verification uses `CLERK_WEBHOOK_SECRET`, returning an error when it is absent.
 Set it to the signing secret for the same instance as `CLERK_SECRET_KEY`.
 
@@ -89,12 +174,6 @@ Gmail watch controls and private cron routes require a nonempty `CRON_SECRET`
 bearer token; unset or blank configuration denies all requests. Quo message-send
 and contact-creation routes require Clerk authentication with a verified Sernia
 Capital email.
-
-The frontend allowlist contains only Clerk keys. Google Drive Picker has no
-remaining runtime consumer, so its browser API key and browser Google client ID
-are no longer forwarded. Clerk Google sign-in remains managed by Clerk; backend
-`GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and
-`GOOGLE_SERVICE_ACCOUNT_CREDENTIALS` remain supported.
 
 ## Manual checks
 
