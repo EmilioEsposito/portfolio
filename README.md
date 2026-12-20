@@ -33,7 +33,7 @@ production telemetry.
 | --- | --- |
 | [`apps/web-react-router/`](apps/web-react-router/README.md) | React Router web app: the portfolio and demos (eesposito.com), Sernia's public pages, and the team's signed-in pages at serniacapital.com/team. |
 | [`api/`](api/README.md) | FastAPI backend, integrations, agents, and scheduled jobs. |
-| [`apps/sernia_mcp/`](apps/sernia_mcp/README.md) | Private Clerk OAuth server with a standalone deployment and [optional API host](api/src/sernia_mcp_host/README.md). |
+| [`apps/sernia_mcp/`](apps/sernia_mcp/README.md) | Private Sernia Capital connector. [FastAPI hosts production](api/src/sernia_mcp_host/README.md). Development runs standalone. |
 | [`apps/my-expo-app/`](apps/my-expo-app/README.md) | Expo / React Native client. |
 | [`packages/`](packages/) | Shared pnpm workspace packages. |
 | [`scripts/`](scripts/README.md) | Development configuration and worktree tooling. |
@@ -45,7 +45,7 @@ PydanticAI, SQLAlchemy, PostgreSQL, and APScheduler, with OpenRouter for inferen
 and Logfire for observability. Production runs on Railway with Neon Postgres. The
 API runs in Railway's `us-west2` because the Neon project is in AWS `us-west-2`
 (Oregon): a database trip takes about 24 ms there and 75 ms from the East Coast.
-Move the two together. The web app and MCP service stay in `us-east4`.
+Move the two together. Production MCP runs with the API. The web app stays in `us-east4`.
 
 ## Development and verification
 
