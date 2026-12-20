@@ -41,12 +41,22 @@ keep the integration off. You can leave it disabled through deployment.
   batch with the dedicated grant. The initial subscription check also works in a
   preview. When [automatic Sernia runs](../triggers/README.md) are off, setup
   checks can finish while messages stay unread for staff to retrieve manually.
-- With automatic runs enabled, one request and its linked board context go to a
-  drafter with no tools or workspace. It can propose one text reply. The saved
-  card fixes the recipient, message and thread. A person can edit the words or
-  decline. The decision handler rechecks the grant, pair and version and submits
-  an approved reply as final without starting another model run. A final inbound
-  message goes to team history without generating a reply.
+- With automatic runs enabled, a tool-free drafter receives one request and any
+  attached board thread. Only an explicit same-owner flag from the authenticated
+  Relay response adds the team's current local `MEMORY.md`. The drafter has no
+  file tools, team chat history or operating permissions. Missing memory leaves
+  the draft limited to the request and thread. A final inbound message is filed
+  without a draft.
+- Review the text in Team approvals. Check private details before sharing.
+  A reviewer can edit the words, decline, or confirm one final reply. The saved
+  card fixes the recipient, message and thread. Asking a question in the chat
+  declines the displayed draft and starts a private team turn with normal chat
+  context. Ask for a new draft to answer the same request. It gets a new approval.
+- For a named recipient, check `agent_connections` and use its recipient label.
+  The client resolves the pair and saves the exact grant, destination, action
+  and version with the approval. At confirmation it rechecks that target against
+  Relay. A stale approval cannot move to a replacement connection. A separate
+  owner review in Relay can still hold a team-approved message or board change.
 - The existing [scheduler](../../schedulers/README.md) handles recovery and renews
   an active subscription an hour before it expires. It never polls the inbox.
   Local and PR deployments normally have scheduling off. The signed request can

@@ -43,3 +43,6 @@ class SerniaDeps:
     # See ``instructions.once_per_run``. Lives on deps for the same reason as
     # the tally above: the scope is exactly one agent run.
     instruction_snapshots: dict[str, str] = field(default_factory=dict)
+    # Verified Relay routing state. Model text and the browser cannot set it.
+    relay_request: dict | None = None
+    relay_targets: dict[str, dict] = field(default_factory=dict)

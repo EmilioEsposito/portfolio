@@ -544,6 +544,13 @@ function ChatView({
     [conversationId],
   );
 
+  const relayDraftId =
+    allPendingApprovals.length === 1 &&
+    allPendingApprovals[0].toolName === "agent_share" &&
+    allPendingApprovals[0].toolCallId.startsWith("am_")
+      ? allPendingApprovals[0].toolCallId
+      : null;
+
   const rememberPendingRequest = useCallback(
     async (parts: any[]) => {
       invalidateServerSync();
@@ -1147,7 +1154,7 @@ function ChatView({
     // lives in the DB as a normal chat turn, not just a tool-denial reason.
     // This also collapses the old two-round-trip flow (deny → wait → type
     // feedback) into one LLM call.
-    if (allPendingApprovals.length > 0 && text) {
+    if (allPendingApprovals.length > 0 && text && !relayDraftId) {
       handleApprovalProcessingChange(true);
       // Render the user's message optimistically so the chat feels responsive.
       // On refresh, the same text will load from the DB as a UserPromptPart;
@@ -1198,7 +1205,11 @@ function ChatView({
     setPendingApproval(null);
     setAllPendingApprovals([]);
     await rememberPendingRequest(parts);
-    sendMessage({ role: "user", parts });
+    if (relayDraftId) {
+      sendMessage({ role: "user", parts }, { body: { decline_relay_draft: relayDraftId } });
+    } else {
+      sendMessage({ role: "user", parts });
+    }
     setInput("");
     attachment.clearFiles();
   };
@@ -1809,9 +1820,11 @@ function ChatView({
               ) : (
                 pendingApproval && (
                   <p className="text-xs text-amber-700 dark:text-amber-400 px-1">
-                    Sending a message will deny the pending action
-                    {allPendingApprovals.length > 1 ? "s" : ""} — your text
-                    becomes the feedback the AI sees.
+                    {relayDraftId
+                      ? "Sending here declines this draft. Only the team sees your message. Ask for a new draft at any time."
+                      : <>Sending a message will deny the pending action
+                        {allPendingApprovals.length > 1 ? "s" : ""} — your text
+                        becomes the feedback the AI sees.</>}
                   </p>
                 )
               )}
@@ -1851,6 +1864,8 @@ function ChatView({
                       ? "Add a follow-up while Sernia AI works…"
                       : lead
                         ? "Tell Sernia AI what to do with this lead…"
+                        : relayDraftId
+                          ? "Ask privately or request a new draft…"
                         : pendingApproval
                           ? "Type feedback to deny pending action… or use the Approve/Deny buttons above."
                           : "Ask Sernia AI anything..."
