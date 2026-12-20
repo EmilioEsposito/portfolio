@@ -7,27 +7,22 @@ from sernia_mcp.config import QUO_SHARED_EXTERNAL_PHONE_ID
 from sernia_mcp.core.google.gmail import send_email_core
 from sernia_mcp.core.message_templates import (
     Delivery,
-    MessageTemplate,
     TemplateId,
     TemplateRequest,
     TemplateSendResult,
     deliver_template,
-    list_templates,
 )
+from sernia_mcp.core.message_templates import (
+    list_templates as list_templates,
+)
+from sernia_mcp.core.team_reads import list_message_templates
 from sernia_mcp.server import mcp
 
 # Code-owned sender. No model-controlled identity or workspace configuration.
 _TEMPLATE_EMAIL_SENDER = "all@serniacapital.com"
 
 
-@mcp.tool
-async def list_message_templates() -> tuple[MessageTemplate, ...]:
-    """List fixed external SMS/email templates approved for sends without HITL.
-
-    Includes exact wording and usage for lease-end USPS forwarding reminders.
-    Use send_templated_message after reading this catalog.
-    """
-    return list_templates()
+mcp.tool(list_message_templates)
 
 
 @mcp.tool

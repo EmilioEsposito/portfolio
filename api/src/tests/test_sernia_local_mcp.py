@@ -1,0 +1,339 @@
+"""Scripted team-agent turns through real in-memory MCP, with synthetic providers."""
+
+import asyncio
+import json
+from contextlib import nullcontext
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastmcp.client.transports import FastMCPTransport
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
+from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import FunctionModel
+from sernia_mcp.core.team_reads import ShowingReads
+
+from api.src.rental_listings.schema import RentalListing, ShowingRules
+from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.tools import clickup_tools as clickup
+from api.src.sernia_ai.tools import local_mcp
+from api.src.sernia_ai.tools import quo_tools as quo
+from api.src.sernia_ai.tools import rental_listing_tools as rentals
+from api.src.sernia_ai.tools import showing_tools as showings
+from api.src.sernia_ai.tools import templated_message_tools as templates
+from api.src.sernia_ai.tools.workspace_tools import workspace_tools_disabled
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def deps(tmp_path):
+    return SerniaDeps(
+        db_session=None,  # type: ignore[arg-type] — reads open their own sessions
+        conversation_id="local-test",
+        user_identifier="user_test",
+        user_name="Pat",
+        user_email="pat@serniacapital.com",
+        modality="web_chat",
+        workspace_path=tmp_path,
+    )
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    """Record real dispatch. No agent can discover a callback, sibling tool or credential."""
+    seen = []
+    direct_call = MCPToolset.direct_call_tool
+
+    async def call(self, name, args, **kwargs):
+        assert isinstance(self.client.transport, FastMCPTransport)
+        (tool,) = await self.list_tools()
+        assert tool.name == name
+        properties = tool.inputSchema["properties"]
+        assert set(args) <= set(properties)
+        assert not {"ctx", "client", "token", "caller", "user_email", "user_identifier"} & set(
+            properties
+        )
+        seen.append(name)
+        return await direct_call(self, name, args, **kwargs)
+
+    monkeypatch.setattr(MCPToolset, "direct_call_tool", call)
+    return seen
+
+
+async def test_allowlist_rejects_unknown_tools_writes_and_approval_callbacks():
+    assert local_mcp.configured_reads("") == frozenset()
+    assert local_mcp.configured_reads(" showings_read, ,quo_get_task") == {
+        "showings_read",
+        "quo_get_task",
+    }
+    for name in (
+        "*",
+        "_confirm_showing_book",
+        "quo_delete_task",
+        "send_templated_message",
+        "unknown",
+    ):
+        with pytest.raises(ValueError, match="unsupported"):
+            local_mcp.configured_reads(f"list_message_templates,{name}")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("user_email", "pat@example.org"),
+        ("user_email", "pat@evil.org@serniacapital.com"),
+        ("user_identifier", " "),
+        ("conversation_id", ""),
+    ],
+)
+async def test_missing_run_identity_never_starts_a_call(field, value, deps, monkeypatch, calls):
+    monkeypatch.setattr(local_mcp, "ENABLED", local_mcp.READS)
+    request = AsyncMock()
+    monkeypatch.setattr(clickup, "_clickup_request", request)
+    setattr(deps, field, value)
+    for ctx in (None, SimpleNamespace(deps=deps)):
+        with pytest.raises(PermissionError):
+            await clickup.list_members(ctx)
+    request.assert_not_awaited()
+    assert not calls
+
+
+async def test_parallel_calls_keep_separate_clients_and_results(deps, monkeypatch, calls):
+    monkeypatch.setattr(local_mcp, "ENABLED", frozenset({"showings_read"}))
+    barrier = asyncio.Barrier(2)
+
+    async def participant(name):
+        from dataclasses import replace
+
+        run = replace(deps, user_identifier=name, user_email=f"{name}@serniacapital.com")
+        ctx = SimpleNamespace(deps=run)
+
+        async def read(unit, thread):
+            await asyncio.wait_for(barrier.wait(), timeout=5)
+            return {"scope": run.user_identifier, "unit": unit}
+
+        return await local_mcp.call_read(ctx, ShowingReads(read).showings_read, unit="12-A")
+
+    results = await asyncio.gather(participant("first"), participant("second"))
+    assert [json.loads(result)["scope"] for result in results] == ["first", "second"]
+    assert calls == ["showings_read", "showings_read"]
+    with workspace_tools_disabled():
+        assert await rentals.rental_listing_tools().get_toolset().get_tools(ctx=None) == {}
+        assert await showings.showing_tools().get_toolset().get_tools(ctx=None) == {}
+
+
+async def test_error_paths_never_retry_or_fall_back(deps, monkeypatch, calls):
+    ctx = SimpleNamespace(deps=deps)
+    monkeypatch.setattr(local_mcp, "ENABLED", local_mcp.READS)
+    lookup = AsyncMock(return_value=httpx.Response(429, text="try later"))
+    monkeypatch.setattr(clickup, "_clickup_request", lookup)
+    assert "is not a ClickUp ID" in await clickup.get_tasks(ctx, "Maintenance")
+    lookup.assert_not_awaited()
+    assert (
+        await clickup.list_clickup_lists(ctx)
+        == "ClickUp API error fetching spaces (HTTP 429): try later"
+    )
+    lookup.side_effect = httpx.ReadTimeout("upstream timeout")
+    with pytest.raises(httpx.ReadTimeout, match="upstream timeout"):
+        await clickup.list_members(ctx)
+    assert lookup.await_count == 2
+    refusal = showings.Refused(503, showings.team_view.UNAVAILABLE, "No access.")
+    read = AsyncMock(side_effect=refusal)
+    monkeypatch.setattr(showings.team_view, "read", read)
+    assert await showings.showings_read(ctx) == "No access. Tell the person."
+    read.assert_awaited_once()
+    assert calls == ["clickup_list_lists", "clickup_list_members", "showings_read"]
+
+
+async def test_full_agent_read_catalog_and_deferred_deletion_match(deps, monkeypatch, calls):
+    """Compare actual model-visible schemas, values and approval behavior on both paths."""
+    task = {"id": "T1", "name": "Fix café sink", "assignees": []}
+    member = {"id": 1, "username": "Pat", "email": "pat@example.org"}
+    team = {"id": clickup.CLICKUP_TEAM_ID, "members": [{"user": member}]}
+    pages = {
+        "/team": {"teams": [team]},
+        f"/list/{clickup.CLICKUP_MAINTENANCE_LIST_ID}/field": {
+            "fields": [{"id": "f1", "name": "Address", "type": "text"}]
+        },
+        f"/team/{clickup.CLICKUP_TEAM_ID}/space": {"spaces": [{"name": "Team", "id": "1"}]},
+        "/space/1/folder": {"folders": []},
+        "/space/1/list": {"lists": [{"name": "Repairs", "id": "13"}]},
+        "/list/13/task": {"tasks": [task]},
+        f"/team/{clickup.CLICKUP_TEAM_ID}/task": {"tasks": [task]},
+    }
+
+    async def request(method, path, *, params=None):
+        assert method == "GET"
+        if params is not None:
+            assert params == {"page": "2", "assignees[]": ["1"], "include_closed": "true"}
+        return httpx.Response(200, json=pages[path])
+
+    monkeypatch.setattr(clickup, "_clickup_request", request)
+    monkeypatch.setattr(clickup, "_clickup_request_params", request)
+    unit = RentalListing(unit="12-A", asking_rent=1500)
+    ad = rentals.zillow_ad.ZillowAd(
+        url="https://ad.example.invalid",
+        fetched_at=datetime(2026, 1, 1, tzinfo=UTC),
+        title="12-A",
+        page_text="$1,500/mo",
+    )
+    rules = ShowingRules()
+    change = SimpleNamespace(
+        changed_at=datetime(2026, 1, 1, 12, 0, 30, tzinfo=UTC),
+        changed_by="Pat",
+        subject="12-A",
+        snapshot={"asking_rent": 1500},
+    )
+    history = AsyncMock(return_value=[change])
+    monkeypatch.setattr(rentals, "AsyncSessionFactory", lambda: nullcontext("session"))
+    monkeypatch.setattr(rentals.service, "read_listings", AsyncMock(return_value=[unit]))
+    monkeypatch.setattr(rentals.service, "read_listing", AsyncMock(return_value=unit))
+    monkeypatch.setattr(rentals.zillow_ad, "read_ad", AsyncMock(return_value=ad))
+    monkeypatch.setattr(rentals.service, "read_showing_rules", AsyncMock(return_value=rules))
+    monkeypatch.setattr(rentals.service, "read_history", history)
+    read = AsyncMock(return_value={"booked": [], "unit": "12-A"})
+    monkeypatch.setattr(showings.team_view, "read", read)
+
+    quo_task = {"taskId": "TK1", "title": "Repair", "description": "Sink"}
+    contact = {
+        "defaultFields": {"firstName": "Pat", "phoneNumbers": [{"value": "+15551234567"}]},
+        "customFields": [{"name": "Property", "value": "12"}, {"name": "Unit #", "value": "A"}],
+    }
+    monkeypatch.setattr(quo, "get_all_contacts", AsyncMock(return_value=[contact]))
+    calls_api = {
+        "/v1/calls/AC1": {"participants": ["+15551234567"]},
+        "/v1/call-summaries/AC1": {"summary": ["Synthetic summary"]},
+        "/v1/call-transcripts/AC1": {
+            "dialogue": [{"identifier": "+15551234567", "start": 0, "content": "x" * 80}]
+        },
+    }
+    requests = []
+
+    def provider(request):
+        requests.append((request.method, request.url.path, dict(request.url.params)))
+        if request.url.path in calls_api:
+            return httpx.Response(200, json={"data": calls_api[request.url.path]})
+        if request.url.path == "/v1/tasks":
+            return httpx.Response(200, json={"data": [quo_task], "nextPageToken": "next"})
+        return httpx.Response(200, json={"data": quo_task})
+
+    monkeypatch.setattr(
+        quo,
+        "_fetch_and_patch_spec",
+        lambda: {"openapi": "3.1.0", "info": {"title": "test", "version": "1"}, "paths": {}},
+    )
+    operations = {
+        "list_message_templates": {},
+        "clickup_list_members": {},
+        "clickup_get_maintenance_field_options": {},
+        "clickup_list_clickup_lists": {},
+        "clickup_get_tasks": {"list_or_view_id": "13"},
+        "clickup_search_tasks": {"assignee_ids": [1], "include_closed": True, "page": 2},
+        "quo_list_tasks": {"max_results": 3, "page_token": "start"},
+        "quo_get_task": {"task_id": "TK1"},
+        "quo_search_contacts": {"query": "Pat"},
+        "quo_get_call_details": {"call_id": "AC1", "transcript_max_chars": 35},
+        "rental_listing_zillow_ad_read": {"unit": "12-A"},
+        "rental_listings_read": {},
+        "rental_listing_history": {"unit": "12-A", "limit": 500},
+        "showings_read": {"unit": "12-A", "zillow_thread_id": "thread"},
+    }
+
+    async def run(enabled):
+        monkeypatch.setattr(local_mcp, "ENABLED", enabled)
+        monkeypatch.setattr(clickup, "_maintenance_fields_cache", None)
+        schemas = {}
+        script = iter([operations, {"quo_delete_task": {"task_id": "TK1"}}])
+
+        def model(messages, info):
+            next_calls = next(script, None)
+            if next_calls is None:
+                return ModelResponse(parts=[TextPart("done")])
+            for tool in info.function_tools:
+                schemas[tool.name] = (tool.description, tool.parameters_json_schema)
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(name, args, tool_call_id=name) for name, args in next_calls.items()
+                ]
+            )
+
+        async with httpx.AsyncClient(
+            base_url="https://quo.invalid", transport=httpx.MockTransport(provider)
+        ) as client:
+            monkeypatch.setattr(quo, "_build_quo_client", lambda: client)
+            agent = Agent(
+                FunctionModel(model),
+                deps_type=SerniaDeps,
+                toolsets=[
+                    clickup.clickup_toolset.prefixed("clickup"),
+                    quo._build_quo_toolset().prefixed("quo"),
+                    templates.templated_message_toolset,
+                    rentals.rental_listing_tools().get_toolset(),
+                    showings.showing_tools().get_toolset(),
+                ],
+                output_type=[str, DeferredToolRequests],
+            )
+            result = await agent.run("Read and request deletion", deps=deps)
+            assert isinstance(result.output, DeferredToolRequests)
+            assert [call.tool_name for call in result.output.approvals] == ["quo_delete_task"]
+            resumed = await agent.run(
+                deps=deps,
+                message_history=result.all_messages(),
+                deferred_tool_results=DeferredToolResults(approvals={"quo_delete_task": False}),
+            )
+            assert resumed.output == "done"
+
+        assert not any(name.startswith("_confirm") for name in schemas)
+        assert schemas["quo_get_task"][1]["properties"]["task_id"]["pattern"].startswith("^TK")
+        assert schemas["quo_list_tasks"][1]["properties"]["max_results"]["maximum"] == 100
+        outputs = {
+            part.tool_name: part.content
+            for message in result.all_messages()
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        }
+        assert set(outputs) == set(operations)
+        return schemas, outputs
+
+    direct = await run(frozenset())
+    assert not calls
+    enabled = await run(local_mcp.READS)
+    assert set(calls) == local_mcp.READS
+    assert len(calls) == len(operations)
+    assert enabled == direct
+    _, outputs = enabled
+    assert outputs["list_message_templates"] == templates.list_templates()
+    assert outputs["clickup_list_members"] == "Pat <pat@example.org> (id: 1)"
+    assert "Address** (id: f1, type: text)" in outputs["clickup_get_maintenance_field_options"]
+    assert "Repairs (id: 13" in outputs["clickup_list_clickup_lists"]
+    assert "Fix café sink" in outputs["clickup_search_tasks"] == outputs["clickup_get_tasks"]
+    assert outputs["quo_list_tasks"]["nextPageToken"] == "next"
+    assert outputs["quo_get_task"] == quo_task
+    assert json.loads(outputs["quo_search_contacts"])["results"] == [contact]
+    assert "12-A Pat" in outputs["quo_get_call_details"]
+    assert "Synthetic summary" in outputs["quo_get_call_details"]
+    assert "call ``get_call_details``" in outputs["quo_get_call_details"]
+    expected = [
+        ("GET", "/v1/tasks", {"maxResults": "3", "pageToken": "start"}),
+        ("GET", "/v1/tasks/TK1", {}),
+        *(("GET", path, {}) for path in calls_api),
+    ]
+    assert sorted(requests) == sorted(expected * 2)
+    assert json.loads(outputs["rental_listing_zillow_ad_read"]) == {
+        "ad": ad.model_dump(mode="json"),
+        "on_file": unit.model_dump(mode="json"),
+    }
+    assert json.loads(outputs["rental_listings_read"])["listings"] == [unit.model_dump(mode="json")]
+    assert (
+        outputs["rental_listing_history"]
+        == '2026-01-01 12:00 UTC, 12-A, by Pat\n{"asking_rent": 1500}'
+    )
+    assert history.await_count == 2
+    history.assert_awaited_with("session", "12-A", limit=50)
+    assert read.await_count == 2
+    assert read.await_args.kwargs["zillow_thread_id"] == "thread"
+    assert json.loads(outputs["showings_read"])["unit"] == "12-A"

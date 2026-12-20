@@ -466,8 +466,8 @@ No model-controlled wording, sender, attachments, or headers. The regular auth
 middleware applies; ordinary free-form sends retain their approval cards.
 `sernia_context` advertises the playbook, independent of writable workspace skills.
 
-The policy is vendored from `api/src/sernia_ai/messaging/templates.py`; keep
-`src/sernia_mcp/core/message_templates.py` byte-identical. See the
+The API and server both import [the fixed policy](src/sernia_mcp/core/message_templates.py).
+See the
 [complete policy](../../api/src/sernia_ai/messaging/README.md) for eligibility,
 channel outcomes, duplicate-send limitations, and credential dependencies.
 

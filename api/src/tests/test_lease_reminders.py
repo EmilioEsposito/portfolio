@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from sernia_mcp.clients import quo
+from sernia_mcp.core import message_templates as templates
 from sqlalchemy import delete, select
 
 from api.src.agent_conversations.delivery import AutoApprovedSend
@@ -22,7 +23,6 @@ from api.src.database.database import AsyncSessionFactory
 from api.src.google.gmail import service as gmail
 from api.src.sernia_ai.config import QUO_INTERNAL_COMPANY
 from api.src.sernia_ai.messaging import lease_reminders as mod
-from api.src.sernia_ai.messaging import templates
 from api.src.sernia_ai.runs import RunOutcome
 from api.src.sernia_ai.triggers import background_agent_runner as runner
 from api.src.sernia_ai.triggers.scheduled_triggers import run_scheduled_checks

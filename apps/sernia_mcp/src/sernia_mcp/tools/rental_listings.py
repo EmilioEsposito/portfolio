@@ -45,6 +45,7 @@ from mcp.types import ToolAnnotations
 from sernia_mcp.core import rental_listings as core
 from sernia_mcp.core.errors import CoreError
 from sernia_mcp.core.rental_listings import ClearableField, PreferredWindow
+from sernia_mcp.core.team_reads import ListingReads
 from sernia_mcp.server import mcp
 
 # What a client is told about each tool, so its permission settings can tell
@@ -69,6 +70,25 @@ def _refused(name: str, error: CoreError) -> ToolError:
     return ToolError(f"{name}: {error}")
 
 
+async def _read_ad(unit: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    token = _caller()
+    data = await core.read_rental_data(token)
+    wanted = unit.strip().casefold()
+    listing = next((item for item in data["listings"] if item["unit"].casefold() == wanted), None)
+    if listing is None:
+        names = ", ".join(item["unit"] for item in data["listings"]) or "none"
+        raise ToolError(f"No listing for a unit named {unit!r} is on file (on file: {names}).")
+    ad = await core.read_zillow_ad(token, listing["unit"])
+    return ad, listing
+
+
+_reads = ListingReads(
+    ad=_read_ad,
+    listings=lambda: core.read_rental_data(_caller()),
+    history=lambda unit, limit: core.read_history(_caller(), unit, limit),
+)
+
+
 @mcp.tool(annotations=_READS)
 async def rental_listings_read() -> str:
     """Read the listing on file for every rental unit, and the showing rules.
@@ -81,18 +101,10 @@ async def rental_listings_read() -> str:
     internal notes, which it reads but does not repeat. Call this before
     changing anything.
     """
-    token = _caller()
     try:
-        data = await core.read_rental_data(token)
+        return await _reads.rental_listings_read()
     except CoreError as error:
         raise _refused("rental_listings_read", error) from error
-    if not data["listings"]:
-        return (
-            "No rental listings are on file yet. The lead agent has no listings and hands "
-            "every lead to a person. Add one with rental_listing_update(create=True).\n"
-            f"Showing rules: {json.dumps(data['showing_rules'])}"
-        )
-    return json.dumps(data, indent=2, ensure_ascii=False)
 
 
 @mcp.tool(annotations=_READS)
@@ -106,22 +118,10 @@ async def rental_listing_history(unit: str | None = None, limit: int = 10) -> st
         unit: A unit's name for changes to its listing, "showing_rules" for the showing rules, or leave empty for everything.
         limit: How many changes to return, 1 to 50.
     """
-    token = _caller()
     try:
-        changes = await core.read_history(token, unit, max(1, min(limit, 50)))
+        return await _reads.rental_listing_history(unit, limit)
     except CoreError as error:
         raise _refused("rental_listing_history", error) from error
-    if not changes:
-        return f"No saved changes{f' for {unit}' if unit else ''}."
-    entries = []
-    for change in changes:
-        where = f" via {change['source']}" if change.get("source") else ""
-        snapshot = json.dumps(change["snapshot"], ensure_ascii=False)
-        entries.append(
-            f"{change['changed_at']}, {change['subject']}, by {change['changed_by']}{where}\n"
-            f"{snapshot}"
-        )
-    return "\n\n".join(entries)
 
 
 @mcp.tool(annotations=_READS_THE_WEB)
@@ -157,20 +157,10 @@ async def rental_listing_zillow_ad_read(unit: str) -> str:
     Args:
         unit: The unit as it is named on file, e.g. "12-A". Call rental_listings_read for the names.
     """
-    token = _caller()
     try:
-        data = await core.read_rental_data(token)
-        wanted = unit.strip().casefold()
-        listing = next(
-            (item for item in data["listings"] if item["unit"].casefold() == wanted), None
-        )
-        if listing is None:
-            names = ", ".join(item["unit"] for item in data["listings"]) or "none"
-            raise ToolError(f"No listing for a unit named {unit!r} is on file (on file: {names}).")
-        ad = await core.read_zillow_ad(token, listing["unit"])
+        return await _reads.rental_listing_zillow_ad_read(unit)
     except CoreError as error:
         raise _refused("rental_listing_zillow_ad_read", error) from error
-    return json.dumps({"ad": ad, "on_file": listing}, indent=2, ensure_ascii=False)
 
 
 def _saved(what: str, changes: list[str], on_file: dict[str, Any]) -> str:

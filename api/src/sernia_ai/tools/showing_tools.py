@@ -35,15 +35,17 @@ from the old one.
 The docstrings and ``GUIDE`` below are read by the model: they are prompts.
 """
 
-import json
 from datetime import UTC, datetime
+from typing import Any
 
 from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.toolsets import AbstractToolset
+from sernia_mcp.core.team_reads import ShowingReads
 
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import ErrorLoggingToolset
+from api.src.sernia_ai.tools.local_mcp import call_read
 from api.src.sernia_ai.tools.rental_listing_tools import _UnlessDisabled
 from api.src.showing_bookings import (
     cancelling,
@@ -148,6 +150,18 @@ def _who(ctx: RunContext[SerniaDeps]) -> str:
 # ---------------------------------------------------------------------------
 
 
+async def _read_showings(unit: str | None, zillow_thread_id: str | None) -> dict[str, Any] | str:
+    try:
+        return await team_view.read(now=clock(), unit=unit, zillow_thread_id=zillow_thread_id)
+    except Refused as refused:
+        if refused.code == team_view.UNAVAILABLE:
+            return f"{refused.message} Tell the person."
+        return refused.message
+
+
+_reads = ShowingReads(_read_showings)
+
+
 @showing_toolset.tool
 async def showings_read(
     ctx: RunContext[SerniaDeps], unit: str | None = None, zillow_thread_id: str | None = None
@@ -170,13 +184,7 @@ async def showings_read(
         unit: One unit, e.g. "12-A", for all of its open times. Leave empty for every unit on offer.
         zillow_thread_id: The Gmail thread id of a Zillow lead's email. Adds that thread's own booking link for each unit, which ties a booking to the thread, and the showings the thread has. Reading it saves the thread's link token the first time.
     """
-    try:
-        document = await team_view.read(now=clock(), unit=unit, zillow_thread_id=zillow_thread_id)
-    except Refused as refused:
-        if refused.code == team_view.UNAVAILABLE:
-            return f"{refused.message} Tell the person."
-        return refused.message
-    return json.dumps(document, indent=2, ensure_ascii=False)
+    return await call_read(ctx, _reads.showings_read, unit=unit, zillow_thread_id=zillow_thread_id)
 
 
 # ---------------------------------------------------------------------------

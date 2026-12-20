@@ -2,6 +2,43 @@
 
 Agent tools for the Sernia AI assistant. Each module exposes a toolset consumed by the main agent.
 
+## In-process MCP reads
+
+The team agent and the private HTTP connector share the read implementations in
+`sernia_mcp.core`. Each client keeps its tool names, prompts, validators, provider
+client and error messages. The agent still loads listings and showings through
+deferred capabilities. The connector checks the signed-in Clerk user and its
+own approvals on its normal HTTP path.
+
+By default the agent calls the shared Python functions directly. To try
+PydanticAI's in-memory `MCPToolset`, set the API process variable
+`SERNIA_AI_LOCAL_MCP_TOOLS=list_message_templates,clickup_list_members` and
+restart. Select any combination of these comma-separated MCP names.
+
+| Group | Allowed MCP names |
+|---|---|
+| Fixed messages | `list_message_templates` |
+| ClickUp | `clickup_list_members`, `clickup_list_lists`, `clickup_get_tasks`, `clickup_search_tasks`, `clickup_get_maintenance_field_options` |
+| Quo | `quo_list_tasks`, `quo_get_task`, `quo_search_contacts`, `quo_get_call_details` |
+| Listings and showings | `rental_listings_read`, `rental_listing_history`, `rental_listing_zillow_ad_read`, `showings_read` |
+
+The agent retains its existing `clickup_list_clickup_lists` spelling. Unknown
+names and wildcards fail at startup. Remove a name or clear the variable and
+restart to roll back dispatch. Enabling these reads does not require the
+external MCP hostname, bearer tokens or an HTTP connection to this API.
+Provider requests still use their configured clients. Reading a Zillow
+thread's showing links can issue that thread's first booking token.
+
+Each selected call creates a private server with one tool, using the team
+run's trusted dependencies. A failed call never retries on another path.
+Writes, messages, approval decisions, delegated mailboxes and Quo thread
+history stay on their existing paths. Keep their distinct approval, recipient,
+identity and history checks when extending this set.
+
+Use `./scripts/worktree-test.sh -q api/src/tests/test_sernia_local_mcp*.py`
+in a managed worktree to compare the two paths and exercise an agent approval
+against a listing saved by the connector.
+
 ## Sernia Relay
 
 [Enable the team agent](../agent_messaging/README.md) to make these tools available.

@@ -47,7 +47,7 @@ LOCAL_KEYS = set(
     """DATABASE_URL DATABASE_URL_UNPOOLED DATABASE_REQUIRE_SSL PORT VITE_PORT
 BACKEND_PORT GOOGLE_OAUTH_REDIRECT_URI WORKSPACE_PATH BACKGROUND_AUTOMATION_ENABLED
 AGENT_MESSAGING_ENVIRONMENT AGENT_MESSAGING_OWNER_ID AGENT_MESSAGING_KEY
-AGENT_MESSAGING_ORIGIN AGENT_MESSAGING_PUBLIC_ORIGIN""".split()
+AGENT_MESSAGING_ORIGIN AGENT_MESSAGING_PUBLIC_ORIGIN SERNIA_AI_LOCAL_MCP_TOOLS""".split()
 )
 REQUIRED = {
     "api": set(
@@ -451,8 +451,11 @@ def onepassword(service: str, action: str, host: dict[str, str], *python_args: s
         for k, v in host.items()
         if k in BASELINE or k in {"VITE_PORT", "BACKEND_PORT", "PORT", "MCP_PORT"}
     }
-    if service == "api" and not codex_cloud(host) and host.get("PORTFOLIO_EMBED_MCP") == "1":
-        clean["PORTFOLIO_EMBED_MCP"] = "1"
+    if service == "api" and not codex_cloud(host):
+        if host.get("PORTFOLIO_EMBED_MCP") == "1":
+            clean["PORTFOLIO_EMBED_MCP"] = "1"
+        if host.get("SERNIA_AI_LOCAL_MCP_TOOLS"):
+            clean["SERNIA_AI_LOCAL_MCP_TOOLS"] = host["SERNIA_AI_LOCAL_MCP_TOOLS"]
     if codex_cloud(host):
         if not host.get(CLOUD_TOKEN, "").startswith("ops_"):
             raise ConfigError(f"Missing or invalid {CLOUD_TOKEN} in Codex Cloud.")

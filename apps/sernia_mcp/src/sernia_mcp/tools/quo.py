@@ -25,6 +25,7 @@ from sernia_mcp.core.quo.contacts import (
     list_active_threads_core,
     search_contacts_core,
 )
+from sernia_mcp.core.quo.reads import QuoTaskReads
 from sernia_mcp.server import mcp
 
 
@@ -204,14 +205,14 @@ async def task_client():
 async def quo_list_tasks(max_results: tasks.PageSize = 25, page_token: str | None = None) -> dict:
     """List one page of Quo tasks, including task IDs and the next page token."""
     async with task_client() as client:
-        return await tasks.list_tasks(client, max_results, page_token)
+        return await QuoTaskReads(client).quo_list_tasks(max_results, page_token)
 
 
 @mcp.tool
 async def quo_get_task(task_id: tasks.TaskId) -> dict:
     """Read a Quo task by its TK ID, including current title and description."""
     async with task_client() as client:
-        return await tasks.get_task(client, task_id)
+        return await QuoTaskReads(client).quo_get_task(task_id)
 
 
 @mcp.tool

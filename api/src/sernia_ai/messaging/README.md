@@ -27,9 +27,9 @@ destinations are validated before either channel sends. No caller-supplied dates
 addresses, message text, subject, sender, HTML, attachments, CC/BCC, or threading.
 
 Templates and eligibility live in deployed Python, outside the agent filesystem
-sandbox. The canonical policy is `templates.py`; MCP vendors it verbatim as
-`core/message_templates.py` because it deploys independently. A parity test prevents
-drift. Catalog entries are frozen, with no runtime registration or editing tools.
+sandbox. The agent, scheduled reminders and both MCP deployments import
+[the same policy](../../../../apps/sernia_mcp/src/sernia_mcp/core/message_templates.py).
+Catalog entries are frozen, with no runtime registration or editing tools.
 Contact names and custom field text cannot enter the outbound message.
 
 ## Discovery and operation

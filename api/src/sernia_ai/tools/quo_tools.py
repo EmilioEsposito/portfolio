@@ -47,6 +47,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.toolsets import CombinedToolset
+from sernia_mcp.core.quo.reads import QuoContactReads, QuoTaskReads
 
 from api.src.open_phone import tasks, tenants
 from api.src.open_phone.service import (
@@ -64,6 +65,7 @@ from api.src.sernia_ai.config import (
 )
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import log_tool_error
+from api.src.sernia_ai.tools.local_mcp import call_read
 from api.src.utils import team_links
 from api.src.utils.fuzzy_json import fuzzy_filter_json
 
@@ -571,13 +573,24 @@ def _ts(created: str | None, now: datetime | None = None) -> str:
     return f"{label} · {age}" if age else label
 
 
+def _contact_reads(client: httpx.AsyncClient) -> QuoContactReads:
+    return QuoContactReads(
+        client=client,
+        contacts=get_all_contacts,
+        fuzzy=fuzzy_filter_json,
+        phone_map=_build_phone_map,
+        timestamp=_ts,
+        call_tool_name="get_call_details",
+        trace_context=logfire.suppress_instrumentation,
+    )
+
+
 async def search_contacts_impl(
     client: httpx.AsyncClient,
     query: str,
 ) -> str:
     """Core implementation of contact search (no RunContext dependency)."""
-    contacts = await get_all_contacts(client)
-    return fuzzy_filter_json(contacts, query, top_n=5)
+    return await _contact_reads(client).quo_search_contacts(query)
 
 
 def _format_call_snippet(call: dict) -> str:
@@ -1366,18 +1379,6 @@ async def get_thread_messages_impl(
     return "\n".join(out).rstrip()
 
 
-def _format_call_timestamp(seconds: float | int | None) -> str:
-    """Render dialogue offsets as ``M:SS`` (or ``H:MM:SS`` for long calls)."""
-    if not isinstance(seconds, (int, float)):
-        return "?:??"
-    total = int(seconds)
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
-
-
 async def get_call_details_impl(
     client: httpx.AsyncClient,
     call_id: str,
@@ -1391,134 +1392,7 @@ async def get_call_details_impl(
     ``transcript_max_chars`` (default 4000 chars) — the caller can pass a
     larger value when they need the full text.
     """
-    import asyncio
-
-    async def _fetch_call() -> dict | None:
-        # Suppress instrumentation: may return 404/400 for invalid call IDs
-        # or when the agent passes a message ID by mistake.
-        with logfire.suppress_instrumentation():
-            try:
-                resp = await client.get(f"/v1/calls/{call_id}")
-                resp.raise_for_status()
-                return resp.json().get("data")
-            except httpx.HTTPError:
-                return None
-
-    async def _fetch_summary() -> dict | None:
-        # Suppress instrumentation: summary may not exist yet (Quo generates
-        # it async) — 404/400 is expected for recent or short calls.
-        with logfire.suppress_instrumentation():
-            try:
-                resp = await client.get(f"/v1/call-summaries/{call_id}")
-                resp.raise_for_status()
-                return resp.json().get("data")
-            except httpx.HTTPError:
-                return None
-
-    async def _fetch_transcript() -> dict | None:
-        # Suppress instrumentation: transcript may not exist yet (Quo generates
-        # it async) — 404/400 is expected for recent or short calls.
-        with logfire.suppress_instrumentation():
-            try:
-                resp = await client.get(f"/v1/call-transcripts/{call_id}")
-                resp.raise_for_status()
-                return resp.json().get("data")
-            except httpx.HTTPError:
-                return None
-
-    call, summary, transcript = await asyncio.gather(
-        _fetch_call(),
-        _fetch_summary(),
-        _fetch_transcript(),
-    )
-
-    if call is None and summary is None and transcript is None:
-        return f"No call found with ID {call_id} (or transcript/summary not yet ready)."
-
-    # Build phone → name map for speaker attribution.
-    try:
-        contacts = await get_all_contacts(client)
-        phone_map = _build_phone_map(contacts)
-    except httpx.HTTPError:
-        phone_map = {}
-
-    parts: list[str] = [f"# Call {call_id}\n"]
-
-    # --- Call metadata ---
-    if call:
-        meta_bits = []
-        direction = call.get("direction")
-        if direction:
-            meta_bits.append(f"**Direction:** {direction}")
-        duration = call.get("duration")
-        if isinstance(duration, int):
-            meta_bits.append(f"**Duration:** {duration}s")
-        status = call.get("status")
-        if status:
-            meta_bits.append(f"**Status:** {status}")
-        created = call.get("createdAt")
-        if created:
-            meta_bits.append(f"**Created:** {_ts(created)}")
-        participants = call.get("participants") or []
-        if participants:
-            named = [
-                f"{phone_map.get(p, p)} ({p})" if phone_map.get(p, p) != p else p
-                for p in participants
-            ]
-            meta_bits.append(f"**Participants:** {', '.join(named)}")
-        if meta_bits:
-            parts.append("\n".join(meta_bits) + "\n")
-
-    # --- Summary section ---
-    parts.append("## Summary\n")
-    if summary:
-        bullets = summary.get("summary") or []
-        if bullets:
-            parts.append("\n".join(f"- {b}" for b in bullets))
-        else:
-            parts.append("_(no summary text available)_")
-
-        next_steps = summary.get("nextSteps") or []
-        if next_steps:
-            parts.append("\n\n### Next Steps\n")
-            parts.append("\n".join(f"- {s}" for s in next_steps))
-        parts.append("\n")
-    else:
-        parts.append("_(summary not available — Quo may still be generating it)_\n")
-
-    # --- Transcript section ---
-    parts.append("## Transcript\n")
-    if transcript:
-        dialogue = transcript.get("dialogue") or []
-        if not dialogue:
-            parts.append("_(transcript empty)_")
-        else:
-            lines: list[str] = []
-            running = 0
-            truncated = False
-            for turn in dialogue:
-                ts = _format_call_timestamp(turn.get("start"))
-                speaker_phone = turn.get("identifier") or "?"
-                speaker_name = phone_map.get(speaker_phone, speaker_phone)
-                team_tag = " (team)" if turn.get("userId") else ""
-                content = (turn.get("content") or "").strip()
-                line = f"[{ts}] {speaker_name}{team_tag}: {content}"
-                if running + len(line) + 1 > transcript_max_chars:
-                    truncated = True
-                    break
-                lines.append(line)
-                running += len(line) + 1
-            parts.append("\n".join(lines))
-            if truncated:
-                parts.append(
-                    f"\n\n_(transcript truncated at {transcript_max_chars} chars; "
-                    f"call ``get_call_details`` with a larger ``transcript_max_chars`` "
-                    f"to see more)_"
-                )
-    else:
-        parts.append("_(transcript not available — Quo may still be generating it)_")
-
-    return "\n".join(parts)
+    return await _contact_reads(client).quo_get_call_details(call_id, transcript_max_chars)
 
 
 # ---------------------------------------------------------------------------
@@ -1876,15 +1750,21 @@ def _build_quo_toolset():
     # --- Custom tools (search_contacts + SMS tools) ---
     custom_toolset = FunctionToolset[SerniaDeps]()
 
-    @custom_toolset.tool_plain
-    async def list_tasks(max_results: tasks.PageSize = 25, page_token: str | None = None) -> dict:
-        """List one page of Quo tasks, including task IDs and the next page token."""
-        return await tasks.list_tasks(client, max_results, page_token)
+    reads = QuoTaskReads(client)
 
-    @custom_toolset.tool_plain
-    async def get_task(task_id: tasks.TaskId) -> dict:
+    @custom_toolset.tool
+    async def list_tasks(
+        ctx: RunContext[SerniaDeps], max_results: tasks.PageSize = 25, page_token: str | None = None
+    ) -> dict:
+        """List one page of Quo tasks, including task IDs and the next page token."""
+        return await call_read(
+            ctx, reads.quo_list_tasks, max_results=max_results, page_token=page_token
+        )
+
+    @custom_toolset.tool
+    async def get_task(ctx: RunContext[SerniaDeps], task_id: tasks.TaskId) -> dict:
         """Read a Quo task by its TK ID, including current title and description."""
-        return await tasks.get_task(client, task_id)
+        return await call_read(ctx, reads.quo_get_task, task_id=task_id)
 
     @custom_toolset.tool_plain
     async def create_task(task: tasks.NewTask) -> dict:
@@ -1916,7 +1796,7 @@ def _build_quo_toolset():
         Args:
             query: Search term — a name, phone number, or company name.
         """
-        return await search_contacts_impl(client, query)
+        return await call_read(ctx, _contact_reads(client).quo_search_contacts, query=query)
 
     # ------------------------------------------------------------------
     # send_sms — unified SMS with conditional approval
@@ -2278,7 +2158,12 @@ def _build_quo_toolset():
                 include (default 4000). Pass a larger value when you need the
                 full transcript of a long call.
         """
-        return await get_call_details_impl(client, call_id, transcript_max_chars)
+        return await call_read(
+            ctx,
+            _contact_reads(client).quo_get_call_details,
+            call_id=call_id,
+            transcript_max_chars=transcript_max_chars,
+        )
 
     @custom_toolset.tool
     async def get_thread_messages(

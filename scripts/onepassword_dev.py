@@ -275,6 +275,8 @@ def main() -> int:
             }
         else:
             env = dev_config.environment(service, {**values, **local}, host, "1password")
+        if service == "api" and not cloud and os.getenv("SERNIA_AI_LOCAL_MCP_TOOLS"):
+            env["SERNIA_AI_LOCAL_MCP_TOOLS"] = os.environ["SERNIA_AI_LOCAL_MCP_TOOLS"]
         if embed_mcp(service, cloud):
             env.update({key: values[key] for key in MCP_OAUTH_KEYS})
             env.update(

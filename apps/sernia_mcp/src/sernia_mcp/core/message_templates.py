@@ -1,7 +1,6 @@
 """Harness-independent fixed-message policy.
 
-Canonical copy. Vendored verbatim into sernia_mcp/core/message_templates.py;
-parity is enforced by test_message_templates.py. Never load templates from
+Shared by Sernia AI, scheduled reminders and the MCP connector. Never load templates from
 workspace files, tool arguments, contact fields, or model output.
 """
 

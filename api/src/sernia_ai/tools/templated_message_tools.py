@@ -2,13 +2,10 @@
 
 import httpx
 import logfire
-from pydantic_ai import FunctionToolset
-
-from api.src.google.common.config import SHARED_EXTERNAL_EMAIL
-from api.src.google.common.service_account_auth import get_delegated_credentials
-from api.src.google.gmail.service import send_email
-from api.src.sernia_ai.config import QUO_SHARED_EXTERNAL_PHONE_ID
-from api.src.sernia_ai.messaging.templates import (
+from pydantic import TypeAdapter
+from pydantic_ai import FunctionToolset, RunContext
+from sernia_mcp.core import team_reads
+from sernia_mcp.core.message_templates import (
     Delivery,
     MessageTemplate,
     TemplateId,
@@ -17,20 +14,31 @@ from api.src.sernia_ai.messaging.templates import (
     deliver_template,
     list_templates,
 )
+
+from api.src.google.common.config import SHARED_EXTERNAL_EMAIL
+from api.src.google.common.service_account_auth import get_delegated_credentials
+from api.src.google.gmail.service import send_email
+from api.src.sernia_ai.config import QUO_SHARED_EXTERNAL_PHONE_ID
+from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.tools import local_mcp
 from api.src.sernia_ai.tools.quo_tools import _build_quo_client
 
 # Separate toolset: never mutates deps or approval state on the general send tools.
 templated_message_toolset = FunctionToolset()
 
 
-@templated_message_toolset.tool_plain
-async def list_message_templates() -> tuple[MessageTemplate, ...]:
+@templated_message_toolset.tool
+async def list_message_templates(ctx: RunContext[SerniaDeps]) -> tuple[MessageTemplate, ...]:
     """List deployed, fixed external message templates and when to use them.
 
     These exact SMS/email messages can be sent without HITL using
     send_templated_message. Includes lease-end USPS mail-forwarding reminders.
     """
-    return list_templates()
+    if "list_message_templates" not in local_mcp.ENABLED:
+        return list_templates()
+    # MCP serializes models as JSON. Keep the agent's typed tuple return value.
+    result = await local_mcp.call_read(ctx, team_reads.list_message_templates)
+    return TypeAdapter(tuple[MessageTemplate, ...]).validate_python(result)
 
 
 @templated_message_toolset.tool_plain

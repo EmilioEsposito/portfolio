@@ -1,14 +1,12 @@
 """Fixed message safety: no external sends, including adapter checks."""
 
 from datetime import datetime, timedelta
-from pathlib import Path
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
-
-from api.src.sernia_ai.messaging.templates import (
+from sernia_mcp.core.message_templates import (
     TemplateRequest,
     deliver_template,
     list_templates,
@@ -37,11 +35,16 @@ def request(delivery="both"):
     )
 
 
-def test_vendored_policy_identical():
-    root = Path(__file__).resolve().parents[3]
-    assert (root / "api/src/sernia_ai/messaging/templates.py").read_bytes() == (
-        root / "apps/sernia_mcp/src/sernia_mcp/core/message_templates.py"
-    ).read_bytes()
+def test_agent_scheduler_and_connector_use_one_policy():
+    from sernia_mcp.core import message_templates, team_reads
+
+    from api.src.sernia_ai.messaging import lease_reminders
+    from api.src.sernia_ai.tools import templated_message_tools
+
+    assert templated_message_tools.list_templates is team_reads.list_templates
+    assert templated_message_tools.deliver_template is message_templates.deliver_template
+    assert lease_reminders.prepare_destinations is message_templates.prepare_destinations
+    assert lease_reminders.TemplateRequest is templated_message_tools.TemplateRequest
 
 
 @pytest.mark.parametrize(

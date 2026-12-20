@@ -13,9 +13,9 @@ from pathlib import Path
 
 import logfire
 from pydantic_ai import RunContext
+from sernia_mcp.core.message_templates import GUIDANCE as TEMPLATE_GUIDANCE
 
 from api.src.sernia_ai.deps import SerniaDeps
-from api.src.sernia_ai.messaging.templates import GUIDANCE as TEMPLATE_GUIDANCE
 
 # Filetree is uncurated — keep capped to avoid noise. MEMORY.md is the agent's
 # canonical long-term memory and is injected verbatim; we only log a warning
