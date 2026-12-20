@@ -1,5 +1,6 @@
 {
     "sql-formatter.uppercase": true,
     "sql-formatter.dialect": "sql",
+    "python.envFile": "",
     "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python"
 }

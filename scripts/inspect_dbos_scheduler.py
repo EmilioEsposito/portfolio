@@ -1,7 +1,7 @@
 """Inspect the configured DBOS scheduler (starts DBOS).
 
 Run only against an intentionally selected development environment:
-python -m scripts.inspect_dbos_scheduler
+pnpm api:python -m scripts.inspect_dbos_scheduler
 """
 
 from api.src.dbos_service.dbos_scheduler import (

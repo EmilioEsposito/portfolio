@@ -7,10 +7,13 @@ function git(...args) {
 }
 
 function useLocalSettings() {
+  // A release build must get both public values from its selected build profile.
+  if (process.env.EAS_BUILD_PROFILE === 'production' || process.env.EAS_BUILD === 'true') return false;
   const source = process.env.DEV_CONFIG_SOURCE || 'auto';
-  if (source !== 'auto') return source === '1password';
+  if (!['auto', 'local', 'railway', '1password'].includes(source)) throw new Error('Invalid DEV_CONFIG_SOURCE.');
   if (process.env.CI || process.env.CODEX_ENVIRONMENT_ID || process.env.CLAUDE_CODE_REMOTE === 'true' ||
       process.env.CODEX_CLOUD === '1' || !fs.existsSync(path.resolve(__dirname, '../../.git'))) return false;
+  if (source !== 'auto') return source === '1password';
   const saved = git('config', '--local', '--no-includes', '--default', 'auto', '--get', 'portfolio.devConfigSource');
   if (!['auto', '1password'].includes(saved)) throw new Error('Check portfolio.devConfigSource.');
   return saved === '1password';
@@ -30,8 +33,7 @@ function mobileSettings() {
       throw new Error('Cannot read local Expo settings.');
     }
   }
-  const file = path.resolve(__dirname, '../../.env');
-  return fs.existsSync(file) ? require('dotenv').parse(fs.readFileSync(file)) : {};
+  return {};
 }
 
 const settings = mobileSettings();

@@ -9,7 +9,7 @@ Moved verbatim from their service modules
 ``api/src/google/gmail/tests.py``). These hit real Google APIs, so they are
 marked ``live`` and only run when explicitly requested:
 
-    pytest -m live api/src/tests/test_google_services.py -v -s
+    pnpm api:python -m pytest -m live api/src/tests/test_google_services.py -v -s
 """
 
 import datetime
@@ -17,9 +17,6 @@ from pprint import pprint
 
 import pytest
 import pytz
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=False)
 
 from api.src.google.calendar.service import (
     CalendarAttendee,

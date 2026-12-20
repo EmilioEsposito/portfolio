@@ -9,7 +9,8 @@ Breaks down token usage by:
 - Assistant history (prior assistant turns re-sent as context)
 - Tool call args (assistant's tool invocations, small but counted)
 
-Run: cd /Users/eesposito/portfolio && python -m api.src.adhoc.analyze_input_tokens
+Run from the repository root:
+    pnpm api:python -m api.src.adhoc.analyze_input_tokens
 """
 
 import json
@@ -20,12 +21,10 @@ from pathlib import Path
 
 import psycopg2
 import tiktoken
-from dotenv import load_dotenv
 
 # ---------------------------------------------------------------------------
 # Setup
 # ---------------------------------------------------------------------------
-load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:

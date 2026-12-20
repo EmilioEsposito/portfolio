@@ -9,9 +9,6 @@ and contact resolution is patched where the default lookup would hit the DB.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=False)
 
 from api.src.open_phone.escalate import trigger_twilio_escalation
 from api.src.open_phone.escalation_delivery import DeliveryReport

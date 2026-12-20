@@ -2,9 +2,6 @@
 Shared authentication utilities for Google APIs.
 """
 
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"))
 import base64
 import json
 import os
@@ -77,12 +74,11 @@ def get_service_credentials(scopes: list[str] | None = None) -> service_account.
                     status_code=500, detail="Invalid credentials type. Must be 'service_account'"
                 )
 
-        except (json.JSONDecodeError, base64.binascii.Error) as e:
-            # Add helpful debug info
+        except (json.JSONDecodeError, base64.binascii.Error, UnicodeDecodeError):
             raise HTTPException(
                 status_code=500,
-                detail=f"Invalid credentials format. Error: {str(e)}\nTip: Run 'python api/google/scripts/prepare_credentials.py' to properly format your credentials",
-            )
+                detail="Invalid credentials format. Expected base64-encoded service account JSON.",
+            ) from None
 
         # Create credentials object
         credentials = service_account.Credentials.from_service_account_info(
@@ -96,7 +92,7 @@ def get_service_credentials(scopes: list[str] | None = None) -> service_account.
             raise e
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to initialize Google service account credentials: {str(e)}",
+            detail="Failed to initialize Google service account credentials",
         )
 
 

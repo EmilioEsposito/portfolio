@@ -7,14 +7,14 @@ method. An interactive version, with an example for every stage, is at
 
 ## Running experiments
 
-For `run` and `judge`, set `PORTFOLIO_OPENROUTER_API_KEY` in the local `.env` to a development key with its own OpenRouter credit limit.
+For `run` and `judge`, set `PORTFOLIO_OPENROUTER_API_KEY` in the local backend Environment to a development key with its own OpenRouter credit limit.
 
 ```bash
 # Private data lives in evals/data, which Git ignores. See the private-data section below.
 DATA=api/src/zillow_leads/evals/data
 
 # Once per season: cut past threads into scenarios
-uv run python -m api.src.zillow_leads.evals export \
+pnpm api:python -m api.src.zillow_leads.evals export \
     --after 2026-04-01 --before 2026-08-01 --out $DATA/scenarios/scenarios.jsonl
 
 # Once per season: assign each thread to train, dev or test
@@ -28,7 +28,7 @@ uv run python -m api.src.zillow_leads.evals browse \
     --out $DATA/dataset.html
 
 # Each experiment: run a dev sample and send it to Logfire
-uv run python -m api.src.zillow_leads.evals run \
+pnpm api:python -m api.src.zillow_leads.evals run \
     --scenarios $DATA/scenarios/scenarios.jsonl --listings $DATA/operating/operating.json \
     --splits $DATA/scenarios/splits.json --split dev \
     --name round-3 --sample 30 --seed 7 --out $DATA/runs/round-3.jsonl
@@ -633,13 +633,13 @@ what the case contained, which is the reviewer's own rule.
 
 ```bash
 # Grade a run
-uv run python -m api.src.zillow_leads.evals judge \
+pnpm api:python -m api.src.zillow_leads.evals judge \
     --scenarios $DATA/scenarios/scenarios.jsonl --listings $DATA/operating/operating.json \
     --case-edits $DATA/scenarios/case-edits.json \
     --run $DATA/runs/experiment-15.jsonl --out $DATA/judgements/experiment-15.jsonl
 
 # Measure the judge against every output a person has graded
-uv run python -m api.src.zillow_leads.evals judge ... \
+pnpm api:python -m api.src.zillow_leads.evals judge ... \
     --run <each run with graded outputs> --labels $DATA/annotations/annotations.jsonl \
     --only-labelled --out $DATA/judgements/labelled.jsonl
 ```
@@ -750,7 +750,7 @@ them out as files and run them like any other scenarios:
 
 ```bash
 uv run python -m api.src.zillow_leads.evals synthetic --out $DATA/synthetic
-uv run python -m api.src.zillow_leads.evals run \
+pnpm api:python -m api.src.zillow_leads.evals run \
     --scenarios $DATA/synthetic/scenarios.jsonl --listings $DATA/synthetic/listings.json \
     --case-edits $DATA/synthetic/case-edits.json --expected $DATA/synthetic/expected.json \
     --name booking-synthetic-1 --out $DATA/runs/booking-synthetic-1.jsonl
@@ -773,7 +773,7 @@ own-showings section books nothing, as production with the switch off.
 
 ```bash
 # Run again only the cases of an earlier run that have a new edit; keep its other rows
-uv run python -m api.src.zillow_leads.evals run \
+pnpm api:python -m api.src.zillow_leads.evals run \
     --scenarios $DATA/scenarios/scenarios.jsonl --listings $DATA/operating/operating.json \
     --case-edits $DATA/scenarios/case-edits.json --carry $DATA/runs/experiment-11.jsonl \
     --name experiment-12 --out $DATA/runs/experiment-12.jsonl
@@ -811,7 +811,7 @@ run them through the model:
 ```bash
 uv run python -m api.src.zillow_leads.evals synthetic --set description \
     --out $DATA/synthetic-description
-uv run python -m api.src.zillow_leads.evals run \
+pnpm api:python -m api.src.zillow_leads.evals run \
     --scenarios $DATA/synthetic-description/scenarios.jsonl \
     --listings $DATA/synthetic-description/listings.json \
     --case-edits $DATA/synthetic-description/case-edits.json \
@@ -853,26 +853,26 @@ BASE=$DATA/runs/experiment-17.jsonl
 # Before: main's instructions
 git restore --source=origin/main -- api/src/zillow_leads/prompts
 for n in 1 2 3; do
-  uv run python -m api.src.zillow_leads.evals run "${SYN[@]}" \
+  pnpm api:python -m api.src.zillow_leads.evals run "${SYN[@]}" \
       --name booking-before-syn-$n --out $DATA/runs/booking-before-syn-$n.jsonl
 done
-uv run python -m api.src.zillow_leads.evals run "${REAL[@]}" --cases-from $BASE \
+pnpm api:python -m api.src.zillow_leads.evals run "${REAL[@]}" --cases-from $BASE \
     --name booking-before-real --out $DATA/runs/booking-before-real.jsonl
 # The judge grades against the instructions in the checkout, so judge "before" now
-uv run python -m api.src.zillow_leads.evals judge "${REAL[@]}" \
+pnpm api:python -m api.src.zillow_leads.evals judge "${REAL[@]}" \
     --run $DATA/runs/booking-before-real.jsonl --out $DATA/judgements/booking-before-real.jsonl
 
 # After: this branch's instructions
 git restore -- api/src/zillow_leads/prompts
 for n in 1 2 3; do
-  uv run python -m api.src.zillow_leads.evals run "${SYN[@]}" \
+  pnpm api:python -m api.src.zillow_leads.evals run "${SYN[@]}" \
       --name booking-after-syn-$n --out $DATA/runs/booking-after-syn-$n.jsonl
 done
-uv run python -m api.src.zillow_leads.evals run "${REAL[@]}" --cases-from $BASE \
+pnpm api:python -m api.src.zillow_leads.evals run "${REAL[@]}" --cases-from $BASE \
     --name booking-after-real --out $DATA/runs/booking-after-real.jsonl
-uv run python -m api.src.zillow_leads.evals judge "${REAL[@]}" \
+pnpm api:python -m api.src.zillow_leads.evals judge "${REAL[@]}" \
     --run $DATA/runs/booking-after-real.jsonl --out $DATA/judgements/booking-after-real.jsonl
-uv run python -m api.src.zillow_leads.evals judge \
+pnpm api:python -m api.src.zillow_leads.evals judge \
     --scenarios $DATA/synthetic/scenarios.jsonl --listings $DATA/synthetic/listings.json \
     --case-edits $DATA/synthetic/case-edits.json \
     --run $DATA/runs/booking-after-syn-1.jsonl --run $DATA/runs/booking-after-syn-2.jsonl \

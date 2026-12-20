@@ -5307,7 +5307,6 @@ dependencies = [
     { name = "pydantic", version = "2.12.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
     { name = "pypdf" },
-    { name = "python-dotenv" },
     { name = "rapidfuzz" },
     { name = "uvicorn" },
 ]
@@ -5324,7 +5323,6 @@ requires-dist = [
     { name = "markdownify", specifier = ">=0.14.0" },
     { name = "pydantic", specifier = ">=2.11.2" },
     { name = "pypdf", specifier = ">=6.19.0" },
-    { name = "python-dotenv", specifier = ">=1.0.1" },
     { name = "rapidfuzz", specifier = ">=3.0.0" },
     { name = "uvicorn", specifier = ">=0.30" },
 ]

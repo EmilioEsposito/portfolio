@@ -40,7 +40,7 @@ Before resuming each backend, set `CLERK_WEBHOOK_SECRET` to its intended Clerk
 endpoint's signing secret (development for dev/local/preview, production for prod,
 unless deliberately configured otherwise). Remove `DEV_CLERK_WEBHOOK_SECRET` and
 `PROD_CLERK_WEBHOOK_SECRET`; neither is read as a fallback. Apply the same rename
-in the local root `.env` when needed. Restart only when recovery is authorized.
+in the local backend Environment when needed. Restart only when recovery is authorized.
 Do not put the webhook secret in frontend or standalone MCP configuration.
 
 A single backend no longer accepts both Clerk instances' webhook signatures.

@@ -33,8 +33,8 @@ identified in this bounded repository/build audit; it was not a forensic review.
 Other workflows were inspected: Neon PR lifecycle and automation policy use Python
 stdlib; sync-dev uses Git/shell. They do not install Python packages. GitHub's own
 action runtimes and hosted-runner base snapshots remain GitHub's responsibility.
-`docker-compose.yml` uses these Dockerfiles and PostgreSQL 17 (CI uses PostgreSQL
-16); neither database image installs this application's Python environment.
+Local Compose supplies PostgreSQL 17. CI uses PostgreSQL 16. Application
+images build independently of Compose.
 No conda, pixi, sigstore, or KSMBD server provisioning was found in tracked source.
 **Application rebuilds do not patch a host kernel; host KSMBD exposure belongs to
 infrastructure owners.**

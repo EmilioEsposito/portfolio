@@ -591,8 +591,8 @@ async def test_approval_route_schedules_response_preview_after_persistence(monke
 async def test_send_push_notification():
     """Send a real test push to all subscribed devices.
 
-    Run with: pytest -m live api/src/tests/test_web_push.py::test_send_push_notification -v -s
-    Requires: VAPID keys in .env, at least one subscription in DB.
+    Run with: pnpm api:python -m pytest -m live api/src/tests/test_web_push.py::test_send_push_notification -v -s
+    Requires: VAPID keys in the API environment, at least one subscription in DB.
     """
     from sqlalchemy import func, select
 
@@ -600,7 +600,7 @@ async def test_send_push_notification():
     from api.src.agent_conversations.push.service import _get_vapid, notify_all_sernia_users
     from api.src.database.database import AsyncSessionFactory
 
-    assert _get_vapid(), "VAPID_PRIVATE_KEY not set or failed to load — add to .env"
+    assert _get_vapid(), "VAPID_PRIVATE_KEY not set or failed to load"
 
     async with AsyncSessionFactory() as session:
         count = await session.scalar(select(func.count()).select_from(WebPushSubscription))

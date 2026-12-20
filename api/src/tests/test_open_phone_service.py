@@ -8,7 +8,7 @@ Moved verbatim from their service modules:
 
 Live tests hit real third-party APIs and only run when explicitly requested:
 
-    pytest -m live api/src/tests/test_open_phone_service.py -v -s
+    pnpm api:python -m pytest -m live api/src/tests/test_open_phone_service.py -v -s
 """
 
 import os
@@ -16,9 +16,6 @@ from datetime import datetime
 
 import pytest
 import pytz
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=False)
 
 from api.src.contact.service import ContactCreate
 from api.src.open_phone.escalate import analyze_for_twilio_escalation

@@ -1,11 +1,7 @@
 import asyncio
+import os
 import time
 from typing import Annotated, Any
-
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=True)
-import os
 
 import logfire
 from clerk_backend_api import AuthenticateRequestOptions, Clerk, RequestState, Session, User

@@ -13,7 +13,7 @@ non-production environments that have the SEED_BUCKET_* env vars (see
 api/src/utils/seed_bucket.py).
 
 Recommended workflow (review before anything leaves your machine):
-    uv run python scripts/export_seed_fixture.py                 # 1. export
+    pnpm api:python -m scripts.export_seed_fixture              # 1. export
     # 2. REVIEW api/seed_fixtures/agent_conversations.json
     uv run python scripts/export_seed_fixture.py --upload-only   # 3. upload reviewed file
 

@@ -5,15 +5,12 @@ These tests hit the real ClickUp API to verify response shapes match
 what the tools expect. Marked ``live`` so they only run when explicitly
 requested:
 
-    pytest -m live api/src/tests/test_clickup_tools.py -v -s
+    pnpm api:python -m pytest -m live api/src/tests/test_clickup_tools.py -v -s
 """
 
 import os
 
 import pytest
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=False)
 
 from api.src.sernia_ai.config import CLICKUP_TEAM_ID, DEFAULT_CLICKUP_VIEW_ID
 from api.src.sernia_ai.tools.clickup_tools import _clickup_request, _clickup_request_params

@@ -1,15 +1,11 @@
 import os
 
 import logfire
-from dotenv import load_dotenv
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from svix.webhooks import Webhook, WebhookVerificationError
 
 from api.src.database.database import DBSession
 from api.src.user.service import delete_user, upsert_user
-
-# Load environment variables (especially CLERK_WEBHOOK_SECRET)
-load_dotenv()
 
 router = APIRouter()
 

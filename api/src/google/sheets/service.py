@@ -2,9 +2,6 @@
 Service functionality for Google Sheets operations.
 """
 
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"))
 from typing import Any
 
 import logfire

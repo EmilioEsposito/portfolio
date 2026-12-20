@@ -17,25 +17,12 @@ This directory contains utilities for interacting with Google APIs, specifically
 
 1. Go to "IAM & Admin" > "Service Accounts"
 2. Create a new service account with a descriptive name (e.g., "Portfolio App Service Account")
-3. Grant necessary roles:
-   - "Editor" role is sufficient for most operations
-   - Additional roles can be added if needed for specific GCP resources
-4. Create and download the JSON key
-5. Prepare the credentials for your `.env` file:
-   ```bash
-   # From the project root
-   python api/google/scripts/prepare_credentials.py path/to/downloaded-service-account.json
-   ```
-   This will output a properly formatted line to add to your `.env` file.
-
-6. Add the generated line to your `.env` file, along with any other needed variables:
-   ```
-   # The script will generate this base64 encoded line for you
-   GOOGLE_SERVICE_ACCOUNT_CREDENTIALS="eyJ0...
-   
-   # Add other variables as needed
-   GOOGLE_SHEETS_SPREADSHEET_ID=your_spreadsheet_id  # Optional: Only if using Sheets
-   ```
+3. Grant access to the resources the integration needs. For delegated Workspace
+   access, configure only the scopes required below.
+4. Store the base64-encoded service account JSON as `GOOGLE_SERVICE_ACCOUNT_CREDENTIALS`
+   in the backend development Environment. Keep the key and its encoded form
+   out of logs and shell history. Run `pnpm api:python -m scripts.check_google_credentials`
+   from the repository root to validate construction offline.
 
 ### Domain-Wide Delegation (for Google Workspace)
 
@@ -81,17 +68,11 @@ Some APIs (like Gmail for sending from your personal account) require user-level
 
 1. Go to "APIs & Services" > "Credentials"
 2. Create OAuth client ID (Web application)
-3. Add authorized redirect URIs:
-   - Development: `http://localhost:3000/api/google/auth/callback`
-   - Preview: `https://dev.eesposito.com/api/google/auth/callback`
-   - Production: `https://eesposito.com/api/google/auth/callback`
-4. Add to `.env`:
-   ```
-   GOOGLE_OAUTH_CLIENT_ID=your_client_id
-   GOOGLE_OAUTH_CLIENT_SECRET=your_client_secret
-   GOOGLE_OAUTH_REDIRECT_URI=https://eesposito.com/api/google/auth/callback
-   GOOGLE_GMAIL_CREDENTIALS=null # Will be populated after OAuth flow
-   ```
+3. Register the redirect URI for each deployment. Locally the API launcher
+   uses `http://localhost:<api-port>/api/oauth/callback`.
+4. Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in the
+   backend development Environment. Deployed services receive their own
+   process variables from Railway.
 
 ## Usage
 

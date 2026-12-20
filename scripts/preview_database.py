@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 from railway_pr_sleep import query
 
-# The Actions runner uses only the standard library. Importing api initializes dotenv.
+# The Actions runner uses only the standard library. Avoid importing the application package.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api/src/database"))
 from preview_binding import check_urls
 

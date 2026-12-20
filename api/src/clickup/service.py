@@ -1,6 +1,3 @@
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"))
 import json
 import os
 from datetime import datetime

@@ -11,7 +11,6 @@ pnpm-debug.log*
 .pnpm-store/
 .env*
 **/.env*
-!**/.env.example
 **/.local/
 *.tsbuildinfo
 

@@ -4,7 +4,7 @@ Operational inference and evals read `PORTFOLIO_OPENROUTER_API_KEY` in every
 environment. The name is the same everywhere and the value is not: issue a
 separate key for local work, with its own credit limit in
 [OpenRouter keys](https://openrouter.ai/keys), and never copy a deployed
-service's value into a local `.env`. SDK clients receive the key explicitly.
+service's value into development settings. SDK clients receive the key explicitly.
 Public chat demos use only
 `PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`, a separate capped key. Public model
 credentials are resolved at inference time; missing public configuration returns
