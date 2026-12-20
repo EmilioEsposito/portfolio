@@ -101,12 +101,35 @@ class WorktreeTests(unittest.TestCase):
             (directory / ".env").write_text("CLERK_SECRET_KEY=never-copy\n")
         with patch.dict(os.environ, DEV_CONFIG_SOURCE="1password"):
             wt.configure_local_files(checkout, state)
-        api = wt.env_settings(checkout.root / ".env")
-        web = wt.env_settings(checkout.root / wt.WEB_DIR / ".env")
-        self.assertNotIn("CLERK_SECRET_KEY", api)
-        self.assertNotIn("CLERK_SECRET_KEY", web)
-        self.assertEqual(api["DATABASE_URL"], wt.LOCAL_URL + state["database"])
-        self.assertEqual(api["PORT"], web["BACKEND_PORT"])
+        self.assertFalse((checkout.root / ".env").exists())
+        self.assertFalse((checkout.root / wt.WEB_DIR / ".env").exists())
+
+    def test_saved_source_covers_main_and_linked_checkouts_without_an_export(self) -> None:
+        self.git(self.main, "config", "--local", "portfolio.devConfigSource", "1password")
+        checkout = self.checkout("no-export")
+        state = wt.allocate(checkout)
+        with patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+            self.assertTrue(wt.managed_checkout(wt.Checkout.find(self.main)))
+            self.assertTrue(wt.managed_checkout(checkout))
+            wt.configure_local_files(checkout, state)
+            for directory in (checkout.root, checkout.root / wt.WEB_DIR):
+                file = directory / ".env"
+                self.assertFalse(file.exists())
+                directory.mkdir(exist_ok=True, parents=True)
+                file.write_text("EXISTING=value\n")
+            wt.configure_local_files(checkout, state)
+            for directory in (checkout.root, checkout.root / wt.WEB_DIR):
+                self.assertEqual((directory / ".env").read_text(), "EXISTING=value\n")
+            with patch.dict(os.environ, DEV_CONFIG_SOURCE="local"):
+                self.assertFalse(wt.managed_checkout(checkout))
+
+    def test_invalid_saved_source_stops_provisioning_before_copy(self) -> None:
+        checkout = self.checkout("invalid-source")
+        self.git(self.main, "config", "--local", "portfolio.devConfigSource", "typo")
+        with patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+            with self.assertRaises(wt.WorktreeError):
+                wt.configure_local_files(checkout, wt.allocate(checkout))
+        self.assertFalse((checkout.root / ".env").exists())
 
     def test_allocation_avoids_existing_legacy_and_listening_ports(self) -> None:
         legacy = self.checkout("legacy")

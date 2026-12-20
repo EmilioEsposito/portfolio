@@ -61,17 +61,23 @@ See [custody tooling](credentials/README.md) and [incident adapters](incidents/R
 ## Local 1Password startup
 
 On macOS, [one locked SDK script](onepassword_dev.py) serves React Router,
-FastAPI and the standalone MCP server. No application needs the SDK. Enable it
-in the shell that provisions and runs a checkout. Set the flag **before**
-worktree creation to avoid copying existing API and web credentials.
+FastAPI and the standalone MCP server. After setting up the readers below,
+run this once in a trusted clone. Git shares this non-secret preference
+with linked worktrees, including ones created by desktop apps.
 
 ```sh
-export DEV_CONFIG_SOURCE=1password
+git config --local portfolio.devConfigSource 1password
 pnpm config:check            # API and web, names and status only
 pnpm dev-with-fastapi        # or pnpm dev / pnpm fastapi-dev
-pnpm config:check mcp        # after installing the standalone MCP dependencies
+pnpm config:check mcp
 pnpm mcp-dev
+pnpm api:python -m scripts.eval_escalation_context --help
 ```
+
+Use `pnpm api:python` for trusted Python scripts and evals that need the
+API's settings. It runs the API interpreter with the same credential filters.
+Direct `uv run` commands bypass the launcher. Cloud tasks and CI ignore the
+saved preference. Explicit `--source` or `DEV_CONFIG_SOURCE` overrides it.
 
 For web alone, `PORTFOLIO_WEB_CONFIG_SOURCE=1password pnpm dev` leaves the
 API on its usual source. The combined command starts both readers in parallel.
@@ -98,10 +104,11 @@ The primary checkout uses the local Compose database. Set `MCP_PORT` for a
 specific OAuth callback port. Scheduled work stays off and MCP requires OAuth.
 
 **Recovery.** Restart after rotation. Missing access, unexpected settings or a
-wrong Environment stop startup. To roll back, unset the flags in a checkout
-with its original service files. Existing files are retained. Commands that
-bypass these launchers, including direct Compose services, still use their
-own configuration. See [rollout status](https://github.com/EmilioEsposito/portfolio/issues/496).
+wrong Environment stop startup. To roll back, run
+`git config --local --unset portfolio.devConfigSource` and clear any temporary
+source flags. Existing service files are retained. New managed worktrees
+have no dotenv files, so file-based fallback requires separate setup.
+Direct Compose services still use their own configuration. See [rollout status](https://github.com/EmilioEsposito/portfolio/issues/496).
 
 ## Development safeguards
 

@@ -1,15 +1,27 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+function git(...args) {
+  return execFileSync('git', args, { cwd: __dirname, encoding: 'utf8', stdio: 'pipe' }).trim();
+}
+
+function useLocalSettings() {
+  const source = process.env.DEV_CONFIG_SOURCE || 'auto';
+  if (source !== 'auto') return source === '1password';
+  if (process.env.CI || process.env.CODEX_ENVIRONMENT_ID || process.env.CLAUDE_CODE_REMOTE === 'true' ||
+      process.env.CODEX_CLOUD === '1' || !fs.existsSync(path.resolve(__dirname, '../../.git'))) return false;
+  const saved = git('config', '--local', '--no-includes', '--default', 'auto', '--get', 'portfolio.devConfigSource');
+  if (!['auto', '1password'].includes(saved)) throw new Error('Check portfolio.devConfigSource.');
+  return saved === '1password';
+}
 
 // Only two public values belong in the Expo configuration. Never populate the
 // bundler's environment with the API's credentials.
 function mobileSettings() {
   if (process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY && process.env.CUSTOM_RAILWAY_BACKEND_URL) return {};
-  if (process.env.DEV_CONFIG_SOURCE === '1password') {
-    const common = require('node:child_process').execFileSync(
-      'git', ['rev-parse', '--path-format=absolute', '--git-common-dir'],
-      { cwd: __dirname, encoding: 'utf8' },
-    ).trim();
+  if (useLocalSettings()) {
+    const common = git('rev-parse', '--path-format=absolute', '--git-common-dir');
     const settings = path.resolve(common, '../.local/dev-settings.json');
     if (!fs.existsSync(settings)) return {};
     try {
