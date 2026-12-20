@@ -84,3 +84,45 @@ test("a previously declined Relay draft never looks like a completed send", asyn
   await expect(page.getByText("Completed", { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test("a separate owner review and a muted wake stay visible when settings change", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.route("**/team/settings?quiet", r => r.fulfill({ contentType: "text/html", body: html }));
+  await page.route("**/conversation/review/approve", r => r.fulfill({
+    status: 409, json: { detail: "The agent or its rules changed. Ask for a fresh draft." },
+  }));
+  await page.goto("http://localhost/team/settings?quiet");
+  await expect(page.getByText(/Quiet inbox delivery/)).toBeVisible();
+  await expect(page.getByText(/owner must also approve in Relay/)).toBeVisible();
+  await expect(page.getByText(/may wake/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm reply" }).click();
+  await expect(page.getByRole("alert")).toContainText("Ask for a fresh draft");
+  await expect(page.getByRole("button", { name: "Choose Action" })).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("the chat reports delivery and pending owner review separately", async ({ page }) => {
+  await page.route("**/team/settings?receipt", r => r.fulfill({ contentType: "text/html", body: html }));
+  await page.goto("http://localhost/team/settings?receipt");
+  for (const status of ["Awaiting Relay review", "In inbox · No wake-up", "Wake-up queued"])
+    await expect(page.getByText(status, { exact: true })).toBeVisible();
+  await expect(page.getByText("Completed", { exact: true })).toHaveCount(0);
+});
+
+test("a stale cached receipt cannot show verification when reopening settings", async ({ page }) => {
+  await page.route("**/team/settings", r => r.fulfill({ contentType: "text/html", body: html }));
+  await page.route("**/api/sernia-ai/agent-messaging**", r => {
+    const refresh = new URL(r.request().url()).searchParams.get("refresh");
+    return r.fulfill({ json: {
+      available: true, linked: true, automatic: true, active: refresh !== "true",
+      receipt: "AM-DEMO", name: "Team", url: "https://agents.invalid",
+      last_issue: refresh === "true" ? "Could not verify access." : null,
+    } });
+  });
+  await page.goto("http://localhost/team/settings");
+  await expect(page.getByRole("alert")).toContainText("Could not verify access.");
+  await page.reload();
+  await expect(page.getByText("Team · Check connection")).toBeVisible();
+  await expect(page.getByText(/Delivery verified/)).toHaveCount(0);
+});

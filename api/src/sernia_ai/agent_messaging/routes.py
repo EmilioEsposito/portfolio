@@ -51,8 +51,8 @@ async def status(user: SerniaUser = Depends(_get_sernia_user), refresh: bool = F
     except Unavailable:
         raise HTTPException(503, "Could not open the team authorization.") from None
     active = bool(state.get("receipt") and state.get("expires", 0) > time.time())
-    # A browser visit reads our last receipt. An explicit refresh also checks for a
-    # revoked grant or a renamed agent without reading messages or moving the listener.
+    # Team settings requests a live check when opened and on manual refresh.
+    # A cached receipt can outlive a revoked grant. Never fetch the inbox here.
     if refresh and state.get("agent_id"):
         try:
             profile = await api.tool("list_connections", installation=state["installation"])
@@ -62,7 +62,10 @@ async def status(user: SerniaUser = Depends(_get_sernia_user), refresh: bool = F
             active = active and profile["status"] == "ready"
         except (Unavailable, KeyError):
             active = False
-            state["issue"] = "Could not verify this agent. Check access in Sernia Relay."
+            state["issue"] = (
+                "Could not verify access. Refresh to try again. If you unlinked this agent "
+                "in Relay, unlink it here too, then reconnect."
+            )
     return {
         "available": True,
         "automatic": bool(state.get("agent_id")) and await is_sernia_ai_enabled(),

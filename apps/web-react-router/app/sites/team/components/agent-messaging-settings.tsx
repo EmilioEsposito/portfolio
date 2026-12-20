@@ -51,7 +51,7 @@ export function AgentMessagingSettings() {
           return;
         }
       }
-      setStatus(await request(undefined, !action));
+      setStatus(await request(undefined, true));
       setConfirm(false);
     } catch {
       setError("Could not complete setup. Check the agent connection and try again.");
@@ -62,7 +62,7 @@ export function AgentMessagingSettings() {
 
   useEffect(() => {
     let current = true;
-    request().then((data) => { if (current) setStatus(data); })
+    request(undefined, true).then((data) => { if (current) setStatus(data); })
       .catch(() => { if (current) setError("Could not check Sernia Relay."); });
     return () => { current = false; };
   }, [request]);
@@ -79,7 +79,7 @@ export function AgentMessagingSettings() {
         <CardTitle>Sernia Relay</CardTitle>
         <CardDescription>
           {status.linked
-            ? status.name + (status.active ? " · Delivery verified" : " · Waiting for a delivery check")
+            ? status.name + (status.active ? " · Delivery verified" : status.last_issue ? " · Check connection" : " · Waiting for a delivery check")
             : "Connect one dedicated agent so Sernia AI can collaborate on shared boards and receive messages."}
         </CardDescription>
       </CardHeader>

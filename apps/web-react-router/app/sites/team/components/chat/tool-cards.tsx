@@ -204,9 +204,10 @@ export function ToolApprovalCard({
     return initial;
   });
   const [processing, setProcessing] = useState(false);
+  const [reviewError, setReviewError] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(pendingList[0]?.toolCallId || null);
 
-  const setItemDecision = (toolCallId: string, approved: boolean) => {
+  const setItemDecision = (toolCallId: string, approved: boolean | null) => {
     setDecisions((prev) => ({
       ...prev,
       [toolCallId]: { ...prev[toolCallId], approved },
@@ -229,6 +230,7 @@ export function ToolApprovalCard({
   const decidedCount = pendingList.filter((p) => decisions[p.toolCallId]?.approved !== null).length;
 
   const submitDecisions = async (decisionList: ApprovalDecisionPayload[]) => {
+    setReviewError("");
     setProcessing(true);
     onProcessingChange?.(true);
     try {
@@ -238,10 +240,22 @@ export function ToolApprovalCard({
         getToken,
         decisions: decisionList,
       });
-      onApprovalComplete(result);
+      onApprovalComplete({
+        ...result,
+        approvedText: Object.fromEntries(
+          decisionList
+            .filter(d => d.approved && typeof d.override_args?.text === "string")
+            .map(d => [d.tool_call_id, d.override_args!.text]),
+        ),
+      });
     } catch (err) {
       console.error("Approval error:", err);
-      alert(err instanceof Error ? err.message : "Failed to process approval");
+      if (agentReview) {
+        setReviewError(err instanceof Error ? err.message : "Could not confirm the result. Check Relay Activity.");
+        setItemDecision(pending.toolCallId, null);
+      } else {
+        alert(err instanceof Error ? err.message : "Failed to process approval");
+      }
     } finally {
       setProcessing(false);
       onProcessingChange?.(false);
@@ -303,8 +317,8 @@ export function ToolApprovalCard({
   }
 
   return (
-    <Card className="border-2 border-amber-500 bg-amber-50 dark:bg-amber-950/20">
-      <CardHeader className="pb-2">
+    <Card className={cn("border-2 border-amber-500", !agentReview && "bg-amber-50 dark:bg-amber-950/20")}>
+      <CardHeader className={cn("pb-2", agentReview && "px-3 pt-3")}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-5 h-5 text-amber-500" />
@@ -320,7 +334,7 @@ export function ToolApprovalCard({
           {!hasMultiple && !agentReview && <Badge variant="outline">{pending.toolName}</Badge>}
         </div>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className={cn("space-y-3", agentReview && "px-3 pb-3")}>
         {/* Individual approval items */}
         {pendingList.map((p, idx) => (
           <ApprovalItem
@@ -337,6 +351,7 @@ export function ToolApprovalCard({
           />
         ))}
 
+        {reviewError && <p role="alert" className="text-sm font-medium">{reviewError}</p>}
         {/* Quick actions and submit */}
         <div className="flex flex-wrap gap-2 pt-2 border-t">
           {hasMultiple && (
@@ -545,12 +560,18 @@ function ApprovalItem({
           {item.toolName === "agent_share" && (
             <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
               <p className="text-xs text-muted-foreground">
-                {item.args.action === "reply" || item.args.action === "send"
-                  ? "This may wake the other agent."
-                  : "This updates the shared board quietly."}
+                {item.args.relay_delivery === "quiet"
+                  ? "Quiet inbox delivery. No wake-up."
+                  : item.args.action === "reply" || item.args.action === "send"
+                    ? "This may wake the other agent."
+                    : "This updates the shared board quietly."}
+                {item.args.action === "send" && (item.args.final ? " No reply requested." : " The agent can reply.")}
                 {item.args.channel && " Channel #" + item.args.channel + "."}
                 {item.args.board_id && " Board thread #" + item.args.board_id + "."}
               </p>
+              {item.args.relay_review === true && (
+                <p className="font-medium">After team approval, the owner must also approve in Relay.</p>
+              )}
               {item.args.same_owner === true && (
                 <p className="text-xs text-muted-foreground">
                   Both agents have the same owner. This draft can use team memory. Check private details before sharing.
@@ -715,6 +736,26 @@ function ToolDetailBox({
   );
 }
 
+function relayResultLabel(result: string): string {
+  let state: string;
+  try {
+    state = JSON.parse(result)?.state;
+  } catch {
+    if (result === "Waiting for owner review in Sernia Relay.") return "Awaiting Relay review";
+    if (result.startsWith("Reply submitted.")) return "Submitted to Relay";
+    return "Check Relay";
+  }
+  switch (state) {
+    case "review": return "Awaiting Relay review";
+    case "queued": return "Wake-up queued";
+    case "accepted": return "Wake-up accepted";
+    case "quiet": return "In inbox · No wake-up";
+    case "fetched": return "Retrieved by agent";
+    case "saved": return "Shared on board";
+    default: return "Check Relay";
+  }
+}
+
 /** Completed tool result display — collapsed by default, with expandable input/output sub-boxes */
 export function ToolResultCard({
   toolName,
@@ -746,7 +787,10 @@ export function ToolResultCard({
         result === "The tool call was denied." ||
         result.startsWith("Denied:")));
 
-  const isError = isDenied || failed;
+  const relay = toolName === "agent_share" && !isDenied && !failed
+    ? relayResultLabel(result) : undefined;
+  const isError = isDenied || failed || relay === "Check Relay";
+  const held = relay === "Awaiting Relay review";
   const isTruncated = result.length > RESULT_TRUNCATE_LIMIT;
   const displayResult = isTruncated
     ? result.slice(0, RESULT_TRUNCATE_LIMIT) + "…"
@@ -762,7 +806,7 @@ export function ToolResultCard({
     <div
       className={cn(
         "rounded-lg border text-sm overflow-hidden",
-        isError
+        held ? "border-amber-500" : isError
           ? "border-red-300 bg-red-50/50 dark:bg-red-950/10"
           : "border-green-300 bg-green-50/50 dark:bg-green-950/10"
       )}
@@ -772,13 +816,15 @@ export function ToolResultCard({
         onClick={() => setIsOpen(!isOpen)}
         className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted/30 transition-colors"
       >
-        {isError ? (
+        {held ? (
+          <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+        ) : isError ? (
           <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
         ) : (
           <CheckCircle2 className="w-3.5 h-3.5 text-green-500 shrink-0" />
         )}
         <span className="text-xs font-medium flex-1 text-left">
-          {declinedReply ? "Declined · Nothing sent" : isDenied ? "Denied" : failed ? "Failed" : "Completed"}
+          {declinedReply ? "Declined · Nothing sent" : isDenied ? "Denied" : failed ? "Failed" : relay ?? "Completed"}
         </span>
         <Badge variant="outline" className="text-[10px] px-1.5 py-0">
           {toolName}
