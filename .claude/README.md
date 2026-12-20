@@ -43,7 +43,7 @@ Connect these in claude.ai → Settings → Connectors:
 | Connector | Used for |
 |-----------|----------|
 | Logfire | Traces, SQL queries, dashboards, alerts |
-| Sernia AI | Workspace memory, Gmail, ClickUp, approval-gated sends |
+| [Sernia Capital](../apps/sernia_mcp/README.md) | Workspace memory, Gmail, ClickUp, approval-gated sends |
 | Quo | Contacts, messages, call transcripts |
 | Neon | Database inspection and SQL (configured read-only) |
 | Railway | Projects, services, deployments, logs, variables |

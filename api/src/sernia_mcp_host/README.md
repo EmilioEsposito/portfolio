@@ -1,10 +1,12 @@
 # Private Sernia MCP on FastAPI
 
-The API image includes the local `sernia-mcp` package. With
-`SERNIA_MCP_HOSTNAME` absent, the API runs unchanged and the standalone
-[FastMCP service](../../../apps/sernia_mcp/README.md) owns the connector.
-Deploying the image or applying the additive database migration leaves the
-routing decision with the operator.
+Production serves the [Sernia Capital connector](../../../apps/sernia_mcp/README.md)
+at `https://mcp.serniacapital.com/mcp` on Railway’s `fastapi` service. ChatGPT
+and Claude use the same URL. Deploying the API also deploys MCP.
+
+When `SERNIA_MCP_HOSTNAME` is absent the API has no MCP listener. Railway
+development uses a separate `sernia-fastmcp` service. There is no automatic
+fallback if the production listener is disabled.
 
 ## One process, two hostnames
 
@@ -21,9 +23,8 @@ client's HTTP endpoints. Every operation, including a confirmation, checks the
 upstream Clerk OAuth token and client, verified team address and the same
 validation and review rules. The endpoints remain available for the standalone
 service. The API initializes the workspace, and both callers share a Git lock,
-Quo contact cache, request budget and Gmail draft formatter. Deploying the API
-now also deploys the embedded tools. A failed API deployment can interrupt all
-connector operations once the route is enabled.
+Quo contact cache, request budget and Gmail draft formatter. After a deployment
+check both the API and MCP hosts. Either can fail independently.
 
 ## Local development
 
@@ -60,10 +61,8 @@ The Clerk and email boundaries are fakes. No live business data is required.
   `clerk.serniacapital.com`. Preserve `https://mcp.serniacapital.com/mcp`,
   the existing client, secret and callback. Keep the team domain restricted
   to `serniacapital.com`. Development bearer tokens and auth bypass are
-  rejected. Check the delegated mailbox, Quo lines, ClickUp workspace, Google
-  credentials and Git identity against the standalone configuration before
-  enabling traffic. The embedded server uses the API's workspace.
-- Follow [state migration and rollback](STORAGE.md) **before routing traffic**.
-  Keep the previous service and volume. Old issuers and approvals have their
-  own lifecycles. After a grant rotates, directing traffic to a stale volume
-  can invalidate working sessions or restore obsolete grants.
+  rejected. The API owns the MCP client and routing settings directly.
+  Keep the delegated mailbox, Quo lines, ClickUp workspace, Google credentials
+  and Git identity aligned with the API workspace.
+- Use [current Postgres state for rollback](STORAGE.md#production-rollback).
+  The standalone production volume is detached and can contain obsolete grants.

@@ -1,8 +1,9 @@
 # Sernia MCP development
 
-This is an independent Python service with its own environment, dependencies, and
-Railway deployment. Read [README.md](README.md) for setup, OAuth, storage, and the
-production contract. Check [TODOS.md](TODOS.md) before extending tools or auth.
+This package runs [inside FastAPI](../../api/src/sernia_mcp_host/README.md) in
+production and has its own environment and Railway service for development.
+Read [README.md](README.md) for setup, OAuth, storage, and the production
+contract. Check [TODOS.md](TODOS.md) before extending tools or auth.
 
 ## Structure and commands
 

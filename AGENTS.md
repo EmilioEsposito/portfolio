@@ -1,7 +1,7 @@
 # Repository guide
 
 This monorepo contains eesposito.com, public AI demos, Sernia Capital's operations
-API, an Expo app, and a standalone MCP service. Start with [README.md](README.md)
+API, an Expo app, and a private MCP server. Start with [README.md](README.md)
 and the README nearest the code you are changing.
 
 ## Development
@@ -25,7 +25,7 @@ and the README nearest the code you are changing.
   force-delete checkouts.
 - Claude cloud setup and environment-specific limitations are documented in
   [.claude/README.md](.claude/README.md). Keep hooks and their production guards intact.
-- Logfire, Sernia AI, Quo, Neon, Railway, and Cloudflare come from claude.ai connectors,
+- Logfire, Sernia Capital, Quo, Neon, Railway, and Cloudflare come from claude.ai connectors,
   not `.mcp.json`. Do not add a `.mcp.json` entry for a service that has a connector; see
   [MCP servers and connectors](.claude/README.md#mcp-servers-and-connectors).
 
@@ -60,8 +60,8 @@ and the README nearest the code you are changing.
   and `~/` for app imports. Keep responsive and accessible behavior intact.
 - APScheduler is active; DBOS workflows remain disabled. See
   [schedulers](api/src/schedulers/README.md) before changing scheduling.
-- The MCP service has its own environment and dependencies; follow its
-  [scoped guide](apps/sernia_mcp/AGENTS.md).
+- Follow the [MCP guide](apps/sernia_mcp/AGENTS.md) for standalone development
+  and the [FastAPI host guide](api/src/sernia_mcp_host/README.md) for production.
 
 ## Verification
 

@@ -193,6 +193,12 @@ Do not roll back by restoring a potentially exposed credential.
 
 ## Production MCP routing
 
+The `sernia-mcp` manifest target scopes the MCP credential bundle. Its
+[production listener](../../api/src/sernia_mcp_host/README.md) runs on Railway’s
+`fastapi` service. Supply MCP settings there directly. Development still uses
+its own standalone service. Verify the destination before any delivery,
+especially when using older incident tooling.
+
 Production MCP delivery is authorized for the scoped OAuth-only target. The manifest
 permits its Clerk OAuth client configuration, base URL, and required integration
 credentials. It rejects the internal bearer token and Clerk backend admin key for
