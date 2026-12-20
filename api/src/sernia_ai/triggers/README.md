@@ -108,6 +108,17 @@ flowchart TD
 
 A paused SMS run texts the thread with a review link. For one fully displayed action in Emilio’s direct thread, the prompt also accepts exactly `Y` or `Yes` (case-insensitive). The signed inbound webhook must directly answer that specific outgoing prompt in Quo. The stored contact with slug `emilio` identifies the authorized phone. Groups, batches, longer actions and older pauses use the web approval card. Other replies repeat the prompt and preserve the pause. SMS and web decisions claim the same pending calls before execution.
 
+An internal Quo contact can grant access to this trigger. Both clients ask
+for approval before creating one. External contact creation is unchanged.
+
+Web and SMS reviewers compete for a single decision on the entire pending
+batch. The server permits message edits only. A changed recipient, contact,
+task or partial batch requires a fresh review. While a decision is in progress,
+a web turn or deletion cannot replace the conversation. A resume has 15 minutes
+to run, with one extra minute for persistence. If interrupted, check the
+provider before doing anything else. After expiry, deny all to close the old
+batch. Approving the same batch again is blocked.
+
 When a team member approves an action in web chat for an AI SMS conversation, the approval endpoint detects `modality="sms"` and sends the agent's result back via SMS:
 
 ```mermaid
