@@ -3,8 +3,7 @@
 The bucket holds the sanitized seed fixture (too large for git, and may
 contain unreviewed PII — must not live in the public repo). Credentials come
 from the Railway bucket's Credentials tab and are set as SEED_BUCKET_* env
-vars in: local .env, GitHub Actions secrets, and the Claude Code environment
-config. All four vars are required; `get_seed_bucket()` returns None when any
+vars supplied explicitly to the seed/export process or by CI and cloud setup. All four vars are required; `get_seed_bucket()` returns None when any
 are missing so callers can no-op gracefully.
 
 Railway buckets require virtual-hosted-style URLs (per the bucket UI).

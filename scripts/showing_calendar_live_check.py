@@ -4,7 +4,7 @@ created and cancelled. A manual check, never part of a test run.
 Run from the repository root, against the database and environment where the account
 was connected, since they hold its encrypted token and the key that reads it:
 
-    uv run python -m scripts.showing_calendar_live_check --account ACCOUNT --guest GUEST
+    pnpm api:python -m scripts.showing_calendar_live_check --account ACCOUNT --guest GUEST
 
 ACCOUNT is the connected Google account. GUEST must be one of the test recipients in
 SHOWING_TEST_EMAILS: any other address is refused before anything reaches Google, and

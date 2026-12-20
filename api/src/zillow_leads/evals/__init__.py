@@ -10,11 +10,11 @@ Offline only. Nothing the running service imports lives in this package.
   with its prompt in ``prompts/judge.md``
 - ``cli.py``: the commands below
 
-    uv run python -m api.src.zillow_leads.evals export \
+    pnpm api:python -m api.src.zillow_leads.evals export \
         --after 2026-04-01 --before 2026-08-01 --out $DATA/scenarios/scenarios.jsonl
     uv run python -m api.src.zillow_leads.evals split \
         --scenarios $DATA/scenarios/scenarios.jsonl --out $DATA/scenarios/splits.json
-    uv run python -m api.src.zillow_leads.evals run \
+    pnpm api:python -m api.src.zillow_leads.evals run \
         --scenarios $DATA/scenarios/scenarios.jsonl --listings $DATA/operating/operating.json \
         --splits $DATA/scenarios/splits.json --split dev \
         --name first-round --sample 30 --out $DATA/runs/first-round.jsonl

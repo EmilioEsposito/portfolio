@@ -25,6 +25,7 @@ api/src/tests/fixtures/
 venv/
 .venv/
 .env
+.env.*
 __pycache__
 
 # Sernia AI workspace — git-synced independently to EmilioEsposito/sernia-knowledge
@@ -43,9 +44,6 @@ apps/sernia_mcp/workspace/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-
-# local env files
-.env*.local
 
 # typescript
 *.tsbuildinfo

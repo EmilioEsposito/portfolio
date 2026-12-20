@@ -9,25 +9,20 @@
             "runtimeArgs": [
                 "dev"
             ],
-            "envFile": "${workspaceFolder}/apps/web-react-router/.env",
             "console": "integratedTerminal",
             "serverReadyAction": {
                 "pattern": "➜\\s+Local:\\s+(https?://[^\\s]+)",
                 "uriFormat": "%s",
                 "action": "debugWithChrome"
-            },
-            "preLaunchTask": "Prepare React Router Frontend"
+            }
         },
         {
             "name": "FastAPI Backend",
-            "type": "debugpy",
+            "type": "node-terminal",
             "request": "launch",
-            "program": "${workspaceFolder}/api/index.py",
-            "envFile": "${workspaceFolder}/.env",
-            "jinja": true,
-            "console": "integratedTerminal",
-            "justMyCode": false,
-            "preLaunchTask": "Prepare FastAPI Backend"
+            "command": "pnpm fastapi-dev",
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "Ensure Postgres Running"
         },
         {
             "name": "Expo App",
@@ -42,8 +37,7 @@
                 "pattern": "Web:.+(https?://.+)",
                 "uriFormat": "%s",
                 "action": "debugWithChrome"
-            },
-            "preLaunchTask": "Kill Chrome Debug Sessions"
+            }
         },
         {
             "name": "Python: Current File",
@@ -51,51 +45,17 @@
             "request": "launch",
             "program": "${file}",
             "console": "integratedTerminal",
-            "justMyCode": true
+            "justMyCode": true,
+            "envFile": ""
         },
         {
-            // Boot the Sernia MCP server with the debugger attached.
-            // Hit it from Claude Desktop / claude.ai / curl / any MCP inspector.
-            // Clerk env vars from apps/sernia_mcp/.env determine whether auth is required;
-            // leave them blank for unauthenticated local exploration.
             "name": "Sernia MCP Server",
-            "type": "debugpy",
+            "type": "node-terminal",
             "request": "launch",
-            "module": "uvicorn",
-            "args": [
-                "sernia_mcp.app:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8090",
-                "--reload"
-            ],
-            "cwd": "${workspaceFolder}/apps/sernia_mcp",
-            "envFile": "${workspaceFolder}/apps/sernia_mcp/.env",
-            "python": "${workspaceFolder}/apps/sernia_mcp/.venv/bin/python",
-            "console": "integratedTerminal",
-            "justMyCode": false,
-            "env": {
-                // Disable Clerk auth on the LOCAL MCP server so the Inspector
-                // (and curl, and any other MCP client) can connect without an
-                // OAuth dance. The server-side guard refuses to boot if this
-                // flag is ever set on Railway, so it can't escape to prod.
-                "SERNIA_MCP_DISABLE_AUTH": "true",
-                "SERNIA_MCP_BASE_URL": "http://localhost:8090"
-            }
+            "command": "pnpm mcp-dev",
+            "cwd": "${workspaceFolder}"
         },
         {
-            // Official MCP Inspector (https://github.com/modelcontextprotocol/inspector).
-            // Launches via npx and auto-opens the browser UI. In the connect form, pick
-            // `Streamable HTTP`, paste `http://localhost:8090/mcp`, and click Connect to
-            // explore tools, resources, prompts of a running MCP server. Pair with the
-            // `Sernia MCP Server` launcher (or the compound) to have a server on 8090 first.
-            //
-            // DANGEROUSLY_OMIT_AUTH=true disables the inspector's *proxy* session-token
-            // requirement (separate from any auth on the MCP server itself). This is OK
-            // for localhost-only dev: the proxy token exists to prevent cross-site attacks
-            // tunneling through a locally-running inspector. We bind to localhost only and
-            // open the inspector ourselves, so the threat doesn't apply.
             "name": "MCP Inspector (Official)",
             "type": "node",
             "request": "launch",
@@ -104,9 +64,6 @@
                 "-y",
                 "@modelcontextprotocol/inspector"
             ],
-            "env": {
-                "DANGEROUSLY_OMIT_AUTH": "true"
-            },
             "console": "integratedTerminal",
             "serverReadyAction": {
                 "pattern": "MCP Inspector is up and running at (https?://[^\\s]+)",
@@ -115,10 +72,6 @@
             }
         },
         {
-            // FastMCP browser inspector pointed at the dev_server harness.
-            // Only the approval-card flow (quo_send_sms / google_send_email) is wired,
-            // and upstream sends are mocked — safe to exercise with any phone/email.
-            // Inspector opens at http://localhost:8081/.
             "name": "Sernia MCP — Approval Card Harness",
             "type": "debugpy",
             "request": "launch",
@@ -134,7 +87,6 @@
                 "--no-reload"
             ],
             "cwd": "${workspaceFolder}/apps/sernia_mcp",
-            "envFile": "${workspaceFolder}/apps/sernia_mcp/.env",
             "python": "${workspaceFolder}/apps/sernia_mcp/.venv/bin/python",
             "console": "integratedTerminal",
             "justMyCode": false,
@@ -142,7 +94,18 @@
                 "pattern": "http://localhost:(8081)",
                 "uriFormat": "http://localhost:8081/",
                 "action": "openExternally"
-            }
+            },
+            "env": {
+                "SERNIA_MCP_DISABLE_AUTH": "true"
+            },
+            "envFile": ""
+        },
+        {
+            "name": "Python: Attach to local API or MCP",
+            "type": "debugpy",
+            "request": "attach",
+            "processId": "${command:pickProcess}",
+            "justMyCode": false
         }
     ],
     "compounds": [
@@ -187,4 +150,4 @@
             "stopAll": true
         }
     ]
-} 
+}

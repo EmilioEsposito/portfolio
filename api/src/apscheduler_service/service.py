@@ -1,8 +1,3 @@
-from dotenv import find_dotenv, load_dotenv
-
-from api.src.google.common.service_account_auth import get_delegated_credentials
-
-load_dotenv(find_dotenv(".env"), override=True)
 import asyncio
 import os
 import threading
@@ -23,6 +18,7 @@ from api.src.contact.service import get_contact_by_slug
 
 # Import the synchronous engine from database.py
 from api.src.database.database import sync_engine
+from api.src.google.common.service_account_auth import get_delegated_credentials
 from api.src.google.gmail.service import send_email
 from api.src.open_phone.service import send_message
 from api.src.push.service import send_push_to_user

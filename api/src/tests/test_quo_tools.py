@@ -5,7 +5,7 @@ These tests hit the real OpenPhone API. They require QUO_API_KEY_PORTFOLIO
 to be set and will be skipped otherwise.
 
 Run with:
-    pytest -m live api/src/tests/test_quo_tools.py -v -s
+    pnpm api:python -m pytest -m live api/src/tests/test_quo_tools.py -v -s
 
 ⚠️  SMS SAFETY: NEVER add live tests that send real SMS to external contacts
 (tenants, vendors, etc.). External SMS tests must ALWAYS mock the send call.
@@ -23,9 +23,6 @@ from pathlib import Path
 import httpx
 import pytest
 import pytest_asyncio
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=False)
 
 from api.src.open_phone.service import (
     find_contact_by_phone,
@@ -365,7 +362,7 @@ async def test_get_thread_messages_impl_no_messages(quo_client: httpx.AsyncClien
 # ---- Real phone numbers for live tests ----
 #
 # This repository is public, so the real numbers these tests read or text come
-# from the environment (a local ``.env``), never from this file. A test whose
+# from the test process, never from this file. A test whose
 # number is not configured skips.
 #
 # - TEST_QUO_CALL_THREAD_PHONE: a contact whose thread on the shared external

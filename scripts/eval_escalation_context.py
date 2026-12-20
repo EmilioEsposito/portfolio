@@ -1,6 +1,6 @@
 """Bounded inference-only Luna/Jev eval. Never invoke a webhook or dispatch.
 
-uv run python -m scripts.eval_escalation_context --output /private/path/run.json
+pnpm api:python -m scripts.eval_escalation_context --output /private/path/run.json
 Labels are synthetic policy expectations, not human adjudications.
 """
 

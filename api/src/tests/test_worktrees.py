@@ -82,73 +82,87 @@ class WorktreeTests(unittest.TestCase):
         self.assertEqual(len({state["api_port"] for state in states}), 3)
         self.assertEqual(len({state["web_port"] for state in states}), 3)
 
-    def test_web_pilot_only_writes_assigned_ports_in_new_checkouts(self) -> None:
-        source = self.main / wt.WEB_DIR / ".env"
-        source.parent.mkdir(parents=True)
-        source.write_text("CLERK_SECRET_KEY=synthetic\n")
-        ports = set()
-        with patch.dict(os.environ, PORTFOLIO_WEB_CONFIG_SOURCE="1password"):
-            for name in ("pilot-a", "pilot-b"):
-                checkout = self.checkout(name)
-                state = wt.allocate(checkout)
-                wt.configure_local_files(checkout, state)
-                settings = wt.env_settings(checkout.root / wt.WEB_DIR / ".env")
-                self.assertEqual(
-                    settings,
-                    {
-                        "VITE_PORT": str(state["web_port"]),
-                        "BACKEND_PORT": str(state["api_port"]),
-                    },
-                )
-                ports.update(settings.values())
-        self.assertEqual(len(ports), 4)
-        self.assertEqual(source.read_text(), "CLERK_SECRET_KEY=synthetic\n")
+    def test_provision_does_not_read_or_copy_service_files(self) -> None:
+        original_run = subprocess.run
 
-    def test_managed_worktree_skips_both_credential_files(self) -> None:
-        checkout = self.checkout("managed")
-        state = wt.allocate(checkout)
-        for directory in [self.main, self.main / wt.WEB_DIR]:
-            directory.mkdir(exist_ok=True, parents=True)
-            (directory / ".env").write_text("CLERK_SECRET_KEY=never-copy\n")
-        with patch.dict(os.environ, DEV_CONFIG_SOURCE="1password"):
-            wt.configure_local_files(checkout, state)
-        self.assertFalse((checkout.root / ".env").exists())
-        self.assertFalse((checkout.root / wt.WEB_DIR / ".env").exists())
+        def run(args, **kwargs):
+            if args == ["node", "--version"]:
+                return subprocess.CompletedProcess(args, 0, stdout="v22.23.4")
+            return original_run(args, **kwargs)
+
+        for mode in ("local", "1password"):
+            checkout = self.checkout(mode)
+            for directory in (self.main, self.main / wt.WEB_DIR):
+                directory.mkdir(exist_ok=True, parents=True)
+                # Reading this file as UTF-8 would also fail the test.
+                (directory / ".env").write_bytes(b"\xff")
+            with (
+                patch.object(wt.subprocess, "run", side_effect=run),
+                patch.dict(os.environ, DEV_CONFIG_SOURCE=mode),
+                patch.object(wt.shutil, "which", return_value="present"),
+                patch.object(wt, "choose_start", return_value=False),
+                patch.object(wt, "run_logged"),
+                patch.object(wt, "ensure_postgres"),
+                patch.object(wt, "prepare_database"),
+            ):
+                wt.provision(checkout.root)
+            state = wt.linked_settings(checkout)
+            self.assertTrue(state["provisioned"])
+            self.assertFalse((checkout.root / ".env").exists())
+            self.assertFalse((checkout.root / wt.WEB_DIR / ".env").exists())
+            self.assertEqual(
+                wt.routing("api", state)["DATABASE_URL"], wt.LOCAL_URL + state["database"]
+            )
+            self.assertEqual(wt.routing("web", state)["BACKEND_PORT"], str(state["api_port"]))
+
+    def test_manual_worktree_uses_assignment_over_stale_files_and_inherited_routes(self) -> None:
+        checkout = self.checkout("process")
+        (checkout.root / ".env").write_bytes(b"\xff")
+        host = {
+            "DATABASE_URL": "remote",
+            "PORT": "9000",
+            "VITE_PORT": "9999",
+            "BACKEND_PORT": "9900",
+            "CLERK_SECRET_KEY": "explicit",
+        }
+        with patch.object(wt.dev_config, "ROOT", checkout.root):
+            with self.assertRaises(wt.dev_config.ConfigError):
+                wt.dev_config.resolve("api", "local", host)
+            state = wt.allocate(checkout)
+            api, _ = wt.dev_config.resolve("api", "local", host)
+            web, _ = wt.dev_config.resolve("web", "local", host)
+        self.assertEqual(api["CLERK_SECRET_KEY"], "explicit")
+        self.assertEqual(api["DATABASE_URL"], wt.LOCAL_URL + state["database"])
+        self.assertEqual(api["DATABASE_URL_UNPOOLED"], api["DATABASE_URL"])
+        self.assertEqual(api["PORT"], str(state["api_port"]))
+        self.assertEqual(web["BACKEND_PORT"], api["PORT"])
+        self.assertEqual(web["VITE_PORT"], str(state["web_port"]))
+        self.assertNotIn("DATABASE_URL", web)
 
     def test_saved_source_covers_main_and_linked_checkouts_without_an_export(self) -> None:
         self.git(self.main, "config", "--local", "portfolio.devConfigSource", "1password")
         checkout = self.checkout("no-export")
-        state = wt.allocate(checkout)
         with patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
             self.assertTrue(wt.managed_checkout(wt.Checkout.find(self.main)))
             self.assertTrue(wt.managed_checkout(checkout))
-            wt.configure_local_files(checkout, state)
-            for directory in (checkout.root, checkout.root / wt.WEB_DIR):
-                file = directory / ".env"
-                self.assertFalse(file.exists())
-                directory.mkdir(exist_ok=True, parents=True)
-                file.write_text("EXISTING=value\n")
-            wt.configure_local_files(checkout, state)
-            for directory in (checkout.root, checkout.root / wt.WEB_DIR):
-                self.assertEqual((directory / ".env").read_text(), "EXISTING=value\n")
             with patch.dict(os.environ, DEV_CONFIG_SOURCE="local"):
                 self.assertFalse(wt.managed_checkout(checkout))
 
-    def test_invalid_saved_source_stops_provisioning_before_copy(self) -> None:
+    def test_invalid_saved_source_stops_provisioning(self) -> None:
         checkout = self.checkout("invalid-source")
         self.git(self.main, "config", "--local", "portfolio.devConfigSource", "typo")
         with patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
             with self.assertRaises(wt.WorktreeError):
-                wt.configure_local_files(checkout, wt.allocate(checkout))
+                wt.managed_checkout(checkout)
         self.assertFalse((checkout.root / ".env").exists())
 
-    def test_allocation_avoids_existing_legacy_and_listening_ports(self) -> None:
+    def test_allocation_ignores_stale_files_and_skips_listening_ports(self) -> None:
         legacy = self.checkout("legacy")
-        (legacy.root / ".env").write_text("PORT=8010\n")
+        (legacy.root / ".env").write_text("PORT=8020\n")
         new = self.checkout()
-        with patch.object(wt, "port_available", side_effect=lambda port: port != 8020):
+        with patch.object(wt, "port_available", side_effect=lambda port: port != 8010):
             state = wt.allocate(new)
-        self.assertEqual(state["api_port"], 8030)
+        self.assertEqual(state["api_port"], 8020)
 
     def test_allocation_survives_a_partially_removed_temp_worktree(self) -> None:
         stale = self.checkout("stale")
@@ -158,48 +172,6 @@ class WorktreeTests(unittest.TestCase):
         with patch.object(wt, "port_available", return_value=True):
             self.assertEqual(wt.allocate(new)["api_port"], 8010)
         self.assertTrue(stale.git_dir.exists())
-
-    def test_environment_copy_preserves_secrets_and_removes_duplicate_managed_keys(self) -> None:
-        source, destination = self.root / "source", self.root / "destination"
-        source.write_text("# keep this\nSECRET='private value'\nPORT=8000\nexport PORT=8001\n")
-        wt.update_env(source, destination, {"PORT": "8050"})
-        self.assertEqual(source.read_text().count("PORT="), 2)
-        self.assertEqual(destination.read_text().count("PORT="), 1)
-        self.assertIn("SECRET='private value'", destination.read_text())
-        destination.write_text(destination.read_text() + "LOCAL_ONLY=keep\n")
-        wt.update_env(source, destination, {"PORT": "8050"})
-        self.assertIn("LOCAL_ONLY=keep", destination.read_text())
-        self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
-        destination.unlink()
-        destination.symlink_to(source)
-        with self.assertRaises(wt.WorktreeError):
-            wt.update_env(source, destination, {"PORT": "8050"})
-        self.assertIn("PORT=8000", source.read_text())
-
-    def test_new_worktree_copies_both_portfolio_keys_and_omits_the_ambient_one(self) -> None:
-        source, destination = self.root / "source", self.root / "destination"
-        ambient = ("OPENROUTER_API_KEY",)
-        source.write_text(
-            "PORTFOLIO_OPENROUTER_API_KEY=operations\n"
-            "PUBLIC_PORTFOLIO_OPENROUTER_API_KEY=public\n"
-            " export OPENROUTER_API_KEY=generic\n"
-        )
-        wt.update_env(source, destination, {"PORT": "8050"}, omit_on_copy=ambient)
-        self.assertEqual(
-            wt.env_settings(destination),
-            {
-                "PORT": "8050",
-                "PORTFOLIO_OPENROUTER_API_KEY": "operations",
-                "PUBLIC_PORTFOLIO_OPENROUTER_API_KEY": "public",
-            },
-        )
-        destination.unlink()
-        source.write_text(
-            "  export 'OPENROUTER_API_KEY'='generic' # ambient\nPORTFOLIO_OPENROUTER_API_KEY=generic\n"
-        )
-        with self.assertRaisesRegex(wt.WorktreeError, "separate development credential"):
-            wt.update_env(source, destination, {"PORT": "8050"}, omit_on_copy=ambient)
-        self.assertFalse(destination.exists())
 
     def test_once_skips_main_non_git_and_completed_worktrees(self) -> None:
         wt.provision(self.root, once=True)
@@ -710,8 +682,20 @@ class WorktreeTests(unittest.TestCase):
     def test_test_runner_matches_unhosted_ci_without_loading_dotenv(self) -> None:
         checkout = self.checkout()
         state = wt.allocate(checkout)
-        with patch.dict(os.environ, {"RAILWAY_ENVIRONMENT_NAME": "production"}):
+        sensitive = {
+            "OP_SERVICE_ACCOUNT_TOKEN",
+            wt.dev_config.CLOUD_TOKEN,
+            "RAILWAY_MCP_TOKEN",
+            "CLERK_SECRET_KEY",
+            "SEED_BUCKET_SECRET_ACCESS_KEY",
+            "TEST_INTERNAL_SMS_PHONE",
+        }
+        with patch.dict(
+            os.environ, dict.fromkeys(sensitive, "forbidden"), RAILWAY_ENVIRONMENT_NAME="production"
+        ):
+            self.assertFalse(sensitive.intersection(wt.runtime_env(state)))
             env = wt.runtime_env(state, testing=True)
+            self.assertFalse(sensitive.intersection(env))
         self.assertNotIn("RAILWAY_ENVIRONMENT_NAME", env)
         self.assertEqual(env["PYTHON_DOTENV_DISABLED"], "1")
         self.assertTrue(env["DATABASE_URL"].endswith(state["test_database"]))

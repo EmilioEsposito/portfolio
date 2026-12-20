@@ -15,7 +15,7 @@ Run from `apps/sernia_mcp/`, without activating the parent environment:
 ```bash
 uv sync --locked
 uv run pytest -q -m 'not live'
-uv run uvicorn sernia_mcp.app:app --port 8090
+(cd ../.. && pnpm mcp-dev)
 SERNIA_MCP_DISABLE_AUTH=true uv run fastmcp dev apps src/sernia_mcp/dev_server.py
 ```
 
@@ -31,8 +31,7 @@ especially [HTTP deployment](https://gofastmcp.com/deployment/http) and
   service. Vendor only the required helper and document its source.
 - Keep `core/` free of FastMCP dependencies. Translate `CoreError` to `ToolError`
   in the thin tool wrapper.
-- Use `config.py`; do not read workspace configuration ad hoc. It loads only the
-  service's `.env`, not parent files. Do not use `find_dotenv()`.
+- Use `config.py` for process settings. Never load dotenv files.
 - Configuration is captured at import time. Tests changing environment variables
   must reload `sernia_mcp.config`; see `tests/conftest.py`.
 

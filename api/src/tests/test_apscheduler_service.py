@@ -5,7 +5,7 @@ Moved verbatim from ``api/src/apscheduler_service/service.py`` and
 ``api/src/apscheduler_service/routes.py``. Marked ``live`` so they only
 run when explicitly requested:
 
-    pytest -m live api/src/tests/test_apscheduler_service.py -v -s
+    pnpm api:python -m pytest -m live api/src/tests/test_apscheduler_service.py -v -s
 """
 
 import asyncio
@@ -15,9 +15,6 @@ from pprint import pprint
 import logfire
 import pytest
 import pytz
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=False)
 
 from api.src.apscheduler_service.routes import get_jobs, run_job_now
 from api.src.apscheduler_service.service import (

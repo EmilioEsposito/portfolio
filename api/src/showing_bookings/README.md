@@ -487,7 +487,7 @@ refuses any other. Run it from the repository root against the database and
 environment where the account was connected:
 
 ```bash
-uv run python -m scripts.showing_calendar_live_check --account ACCOUNT --guest GUEST
+pnpm api:python -m scripts.showing_calendar_live_check --account ACCOUNT --guest GUEST
 ```
 
 ## Showing agents

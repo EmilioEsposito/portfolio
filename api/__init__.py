@@ -2,13 +2,9 @@
 
 import os
 
-from dotenv import load_dotenv
-
-# Only the deployed server entry point is a hosted run. Capture this before
-# dotenv so copied Railway settings cannot claim it locally.
+# Only the deployed server entry point is a hosted run.
 HOSTED_API = os.getenv("PORTFOLIO_HOSTED_API") == "1" and bool(os.getenv("RAILWAY_REPLICA_ID"))
 
-load_dotenv()
 
 _sernia_anthropic_key = os.environ.get("SERNIA_ANTHROPIC_API_KEY")
 if _sernia_anthropic_key:

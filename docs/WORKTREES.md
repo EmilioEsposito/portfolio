@@ -47,10 +47,8 @@ Old installers or custom CA bundles fail closed before dependency downloads.
 - For [1Password startup](../scripts/README.md#local-1password-startup), set the clone preference
   before provisioning. New worktrees read port and database assignments directly from Git's
   private metadata and install the standalone MCP environment too. Setup creates no dotenv files.
-- With file-based startup, the main checkout's root `.env` and `apps/web-react-router/.env` hold backend and frontend
-  credentials. They are copied file-to-file when the worktree files are absent. Missing files do
-  not block database/dependency setup, but authenticated app features still need their keys.
-  See the root README and `.env.example` for obtaining integration credentials.
+- Other local clones accept explicit process variables. They use the same
+  Git metadata for checkout routing. Provisioning never reads or copies dotenv files.
 
 The pnpm 11 workspace settings keep package overrides in `pnpm-workspace.yaml`, preserving the
 committed lockfile and allowing `pnpm install --frozen-lockfile`.
@@ -69,8 +67,7 @@ include a readable slug and a Git metadata fingerprint, so separate Codex worktr
 | Test database | Existing pytest behavior | `portfolio_test_wt_<identity>` via the test wrapper |
 | Dependencies | Existing environments | Worktree-local `.venv` and `node_modules` |
 
-Port allocation takes a shared lock, scans registered checkouts, includes legacy `.env`
-port settings, and skips listening ports. It ignores leftover directories that have lost their
+Port allocation takes a shared lock, scans registered checkout metadata and skips listening ports. It ignores leftover directories that have lost their
 `.git` file without pruning any registrations. Assigned ports remain stable on repeat setup. Run the
 provisioner before starting a newly created checkout; do not manually choose another worktree's ports.
 
@@ -81,12 +78,9 @@ same name but a different owner marker is refused. Migrations and the idempotent
 after initial cloning and on explicit setup retries, so the source can lag the branch's schema.
 Snapshot restore is transactional; failed setup remains retryable and is never marked ready.
 
-1Password setup leaves any existing dotenv files untouched. In file mode, only missing files
-are copied. Repeat file-based setup preserves custom values and rewrites the
-managed database/port settings without accumulating duplicate assignments. Files are written with
-mode 0600. Symlinked destination `.env` files are refused to protect the source checkout. Main `.env`
-files are never changed. Local `RAILWAY_ENVIRONMENT_NAME` is cleared so cloned schedules do not
-activate hosted-only jobs. Other application integrations keep their existing development behavior.
+Provisioning leaves existing files alone. Local migrations receive explicit
+database URLs with hosted scheduling disabled. Update older worktrees before
+using the new launchers. Old revisions retain their previous behavior.
 
 Local database management is deliberately fixed to the repository's Docker Postgres on
 127.0.0.1:5432. It does not create, switch, or delete Neon branches. Use the `load-prod-data` skill
@@ -188,8 +182,8 @@ be deleted separately after review.
   Operations and evals use `PORTFOLIO_OPENROUTER_API_KEY` locally and on Railway, with
   [a different value in each environment](../api/src/utils/README.md). Public demos use
   `PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`. A check asking for a local-only variable indicates
-  an older revision. If the names are current, verify that provisioning finished. Existing
-  worktree `.env` files do not inherit later edits to the original.
+  an older revision. If the names are current, verify that provisioning finished. Restart the
+  launcher to pick up changes to development settings.
 - **Node version error:** run `nvm install` if Node 22 is missing. Lifecycle wrappers and Codex actions
   activate installed Node automatically; for other pnpm commands, use `nvm use` or prefix them with
   `./scripts/worktree-run.sh`.
