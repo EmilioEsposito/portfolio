@@ -36,6 +36,11 @@ WEB_KEYS = {
     "VITE_CLERK_PUBLISHABLE_KEY",
     "CLERK_PUBLISHABLE_KEY",
 }
+MCP_KEYS = set(
+    """FASTMCP_SERVER_AUTH_CLERK_DOMAIN FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID
+FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET SERNIA_MCP_INTERNAL_BEARER_TOKEN
+GOOGLE_SERVICE_ACCOUNT_CREDENTIALS QUO_API_KEY_PORTFOLIO CLICKUP_API_KEY""".split()
+)
 LOCAL_KEYS = set(
     """DATABASE_URL DATABASE_URL_UNPOOLED DATABASE_REQUIRE_SSL PORT VITE_PORT
 BACKEND_PORT GOOGLE_OAUTH_REDIRECT_URI WORKSPACE_PATH BACKGROUND_AUTOMATION_ENABLED
@@ -51,6 +56,12 @@ PUBLIC_PORTFOLIO_OPENROUTER_API_KEY
 SERNIA_TEAM_PHONE TWILIO_ESCALATION_FROM_NUMBER""".split()
     ),
     "web": {"CLERK_SECRET_KEY", "VITE_CLERK_PUBLISHABLE_KEY"},
+    "mcp": {
+        "FASTMCP_SERVER_AUTH_CLERK_DOMAIN",
+        "FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID",
+        "FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET",
+        "SERNIA_MCP_BASE_URL",
+    },
 }
 
 
@@ -196,7 +207,7 @@ def validate(service: str, env: dict[str, str]) -> list[str]:
 
 
 def validate_runtime(service: str, env: dict[str, str]) -> None:
-    for key in ("PORT",) if service == "api" else ("VITE_PORT", "BACKEND_PORT"):
+    for key in ("VITE_PORT", "BACKEND_PORT") if service == "web" else ("PORT",):
         value = env.get(key, "")
         if not value.isascii() or not value.isdigit() or not 1 <= int(value) <= 65535:
             raise ConfigError(f"{key}: invalid; supply an integer port from 1 to 65535")
@@ -207,7 +218,7 @@ def validate_runtime(service: str, env: dict[str, str]) -> None:
         "1",
     }:
         raise ConfigError("BACKGROUND_AUTOMATION_ENABLED: invalid; use true, false, 1, or 0")
-    if service == "api" and env["PORTFOLIO_CONFIG_SOURCE"] == "railway":
+    if service == "api" and env["PORTFOLIO_CONFIG_SOURCE"] in {"railway", "1password"}:
         for key in ("DATABASE_URL", "DATABASE_URL_UNPOOLED"):
             if not env.get(key):
                 continue  # names-only required-field report below
@@ -313,6 +324,19 @@ def launch(service: str, action: str, env: dict[str, str], values: dict[str, str
             raise ConfigError("migrate requires api")
         command = [str(ROOT / ".venv/bin/python"), "-m", "alembic", "upgrade", "head"]
         cwd = ROOT
+    elif service == "mcp":
+        cwd = ROOT / "apps/sernia_mcp"
+        command = [
+            str(cwd / ".venv/bin/python"),
+            "-m",
+            "uvicorn",
+            "sernia_mcp.app:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            env["PORT"],
+            "--no-access-log",
+        ]
     elif service == "api":
         command = [
             str(ROOT / ".venv/bin/python"),
@@ -348,31 +372,32 @@ def launch(service: str, action: str, env: dict[str, str], values: dict[str, str
     return run(command, cwd, env, private)
 
 
-def web_pilot(action: str, source: str, host: dict[str, str]) -> int:
+def onepassword(service: str, action: str, host: dict[str, str]) -> int:
+    """Hand off to one isolated reader without forwarding application or management keys."""
     if (
-        host["PORTFOLIO_WEB_CONFIG_SOURCE"] != "1password"
-        or source not in {"local", "auto"}
-        or host.get("CODEX_ENVIRONMENT_ID")
+        host.get("CODEX_ENVIRONMENT_ID")
         or host.get("CODEX_CLOUD") == "1"
         or host.get("CLAUDE_CODE_REMOTE") == "true"
-        or host.get("RAILWAY_ENVIRONMENT_ID")
-        or action not in {"start", "check"}
+        or any(k.startswith("RAILWAY_") and k.endswith("_ID") for k in host)
+        or "RAILWAY_ENVIRONMENT_NAME" in host
+        or (action == "migrate" and service != "api")
     ):
-        raise ConfigError(
-            "PORTFOLIO_WEB_CONFIG_SOURCE=1password requires a local web start or check"
-        )
-
-    # The SDK and Keychain client live only in the standalone script process.
+        raise ConfigError("1Password startup requires a local development checkout.")
     command = [
         "uv",
         "run",
         "--no-config",
         "--locked",
         "--script",
-        str(ROOT / "scripts/onepassword_web.py"),
+        str(ROOT / "scripts/onepassword_dev.py"),
+        service,
         action,
     ]
-    clean = {k: v for k, v in host.items() if k in BASELINE or k in ("VITE_PORT", "BACKEND_PORT")}
+    clean = {
+        k: v
+        for k, v in host.items()
+        if k in BASELINE or k in {"VITE_PORT", "BACKEND_PORT", "PORT", "MCP_PORT"}
+    }
     if action == "start":
         os.execvpe(command[0], command, clean)
     return subprocess.run(command, cwd=ROOT, env=clean, check=False).returncode
@@ -380,14 +405,18 @@ def web_pilot(action: str, source: str, host: dict[str, str]) -> int:
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", nargs="?", choices=[*SERVICES, "all"], default="all")
+    parser.add_argument("service", nargs="?", choices=[*SERVICES, "mcp", "all"], default="all")
     parser.add_argument("action", nargs="?", choices=["start", "check", "migrate"], default="check")
+    sources = ("auto", "local", "railway", "1password")
     parser.add_argument(
         "--source",
-        choices=["auto", "local", "railway"],
+        choices=sources,
         default=os.getenv("DEV_CONFIG_SOURCE", "auto"),
     )
     args = parser.parse_args(arguments)
+    if args.source not in sources:
+        print("Unknown DEV_CONFIG_SOURCE.", file=sys.stderr)
+        return 1
     if args.service == "all":
         if args.action != "check":
             parser.error("select api or web to start/migrate")
@@ -395,14 +424,20 @@ def main(arguments: list[str] | None = None) -> int:
     try:
         host = dict(os.environ)
         if args.service == "web" and "PORTFOLIO_WEB_CONFIG_SOURCE" in host:
-            return web_pilot(args.action, args.source, host)
+            if host["PORTFOLIO_WEB_CONFIG_SOURCE"] != "1password" or args.source == "railway":
+                raise ConfigError("Invalid or conflicting web configuration source.")
+            args.source = "1password"
+        if args.source == "1password":
+            return onepassword(args.service, args.action, host)
+        if args.service == "mcp":
+            raise ConfigError("Use --source 1password or the standalone MCP development commands.")
         env, values = resolve(args.service, args.source, host)
         return launch(args.service, args.action, env, values)
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except OSError:
-        print("Startup failed; verify installed Python, pnpm, and curl tools", file=sys.stderr)
+        print("Startup failed; verify installed Python, uv, pnpm, and curl tools", file=sys.stderr)
         return 1
 
 

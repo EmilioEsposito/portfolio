@@ -92,6 +92,10 @@ the API records each change under that person's name with the source
 
 ## Quick start (local dev)
 
+For [local 1Password startup](../../scripts/README.md#local-1password-startup),
+install this service's dependencies with `uv sync --locked` here, then run
+`pnpm mcp-dev` from the repository root. The file-based commands below remain available.
+
 ```bash
 cd apps/sernia_mcp
 uv sync                                                          # creates .venv and installs deps

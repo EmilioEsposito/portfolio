@@ -408,13 +408,27 @@ def prepare_database(checkout: Checkout, state: dict, *, testing: bool = False) 
     run_logged(checkout, ["uv", "run", "--frozen", "python", "api/seed_db.py"], env=env)
 
 
-def configure_web_ports(checkout: Checkout, state: dict) -> None:
-    """In the web pilot a new checkout gets only non-secret port assignments."""
-    source = os.getenv("PORTFOLIO_WEB_CONFIG_SOURCE")
-    if source not in (None, "1password"):
-        raise WorktreeError("Unknown PORTFOLIO_WEB_CONFIG_SOURCE.")
+def configure_local_files(checkout: Checkout, state: dict) -> None:
+    """For migrated services, seed only checkout-owned settings in new files."""
+    source = os.getenv("DEV_CONFIG_SOURCE", "auto")
+    web = os.getenv("PORTFOLIO_WEB_CONFIG_SOURCE")
+    if source not in {"auto", "local", "railway", "1password"} or web not in (None, "1password"):
+        raise WorktreeError("Unknown development configuration source.")
+    use_reader = source == "1password"
     update_env(
-        None if source else checkout.main / WEB_DIR / ".env",
+        None if use_reader else checkout.main / ".env",
+        checkout.root / ".env",
+        {
+            "PORT": str(state["api_port"]),
+            "DATABASE_URL": LOCAL_URL + state["database"],
+            "DATABASE_URL_UNPOOLED": LOCAL_URL + state["database"],
+            "DATABASE_REQUIRE_SSL": "false",
+            "RAILWAY_ENVIRONMENT_NAME": "",
+        },
+        omit_on_copy=("OPENROUTER_API_KEY",),
+    )
+    update_env(
+        None if use_reader or web else checkout.main / WEB_DIR / ".env",
         checkout.root / WEB_DIR / ".env",
         {"BACKEND_PORT": str(state["api_port"]), "VITE_PORT": str(state["web_port"])},
     )
@@ -457,19 +471,7 @@ def provision(path: Path, *, once: bool = False) -> None:
             f"Provisioning {checkout.root}\nAPI: http://localhost:{state['api_port']}\nWeb: http://localhost:{state['web_port']}",
             flush=True,
         )
-        update_env(
-            checkout.main / ".env",
-            checkout.root / ".env",
-            {
-                "PORT": str(state["api_port"]),
-                "DATABASE_URL": LOCAL_URL + state["database"],
-                "DATABASE_URL_UNPOOLED": LOCAL_URL + state["database"],
-                "DATABASE_REQUIRE_SSL": "false",
-                "RAILWAY_ENVIRONMENT_NAME": "",
-            },
-            omit_on_copy=("OPENROUTER_API_KEY",),
-        )
-        configure_web_ports(checkout, state)
+        configure_local_files(checkout, state)
         trust_check = ["apps/sernia_mcp/trust/check_python_trust.py", "--require-uv"]
         print("Checking Python and uv trust…", flush=True)
         run_logged(checkout, [sys.executable, *trust_check])

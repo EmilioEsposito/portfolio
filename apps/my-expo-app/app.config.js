@@ -1,15 +1,40 @@
-require('dotenv').config({ path: '../../.env' }); // Load .env from root
+const fs = require('node:fs');
+const path = require('node:path');
 
-// Load and validate Clerk key
-const clerkPublishableKey = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY;
-if (!clerkPublishableKey) {
-  throw new Error('Missing EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY. Ensure it is set in .env file and loaded in app.config.js');
+// Only two public values belong in the Expo configuration. Never populate the
+// bundler's environment with the API's credentials.
+function mobileSettings() {
+  if (process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY && process.env.CUSTOM_RAILWAY_BACKEND_URL) return {};
+  if (process.env.DEV_CONFIG_SOURCE === '1password') {
+    const common = require('node:child_process').execFileSync(
+      'git', ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+      { cwd: __dirname, encoding: 'utf8' },
+    ).trim();
+    const settings = path.resolve(common, '../.local/dev-settings.json');
+    if (!fs.existsSync(settings)) return {};
+    try {
+      return JSON.parse(fs.readFileSync(settings, 'utf8')).expo ?? {};
+    } catch {
+      throw new Error('Cannot read local Expo settings.');
+    }
+  }
+  const file = path.resolve(__dirname, '../../.env');
+  return fs.existsSync(file) ? require('dotenv').parse(fs.readFileSync(file)) : {};
 }
 
+const settings = mobileSettings();
+
+// Load and validate Clerk key
+const clerkPublishableKey = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY || settings.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY;
+if (!clerkPublishableKey) {
+  throw new Error('Missing EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY in Expo settings.');
+}
+if (!/^pk_(test|live)_/.test(clerkPublishableKey)) throw new Error('Expected a Clerk publishable key.');
+
 // Load and validate the backend URL
-const customRailwayBackendUrl = process.env.CUSTOM_RAILWAY_BACKEND_URL;
+const customRailwayBackendUrl = process.env.CUSTOM_RAILWAY_BACKEND_URL || settings.CUSTOM_RAILWAY_BACKEND_URL;
 if (!customRailwayBackendUrl) {
-  throw new Error('Missing CUSTOM_RAILWAY_BACKEND_URL. Ensure it is set in .env file and loaded in app.config.js');
+  throw new Error('Missing CUSTOM_RAILWAY_BACKEND_URL in Expo settings.');
 }
 
 module.exports = {

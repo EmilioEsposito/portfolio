@@ -80,7 +80,7 @@ class WorktreeTests(unittest.TestCase):
             for name in ("pilot-a", "pilot-b"):
                 checkout = self.checkout(name)
                 state = wt.allocate(checkout)
-                wt.configure_web_ports(checkout, state)
+                wt.configure_local_files(checkout, state)
                 settings = wt.env_settings(checkout.root / wt.WEB_DIR / ".env")
                 self.assertEqual(
                     settings,
@@ -92,6 +92,21 @@ class WorktreeTests(unittest.TestCase):
                 ports.update(settings.values())
         self.assertEqual(len(ports), 4)
         self.assertEqual(source.read_text(), "CLERK_SECRET_KEY=synthetic\n")
+
+    def test_managed_worktree_skips_both_credential_files(self) -> None:
+        checkout = self.checkout("managed")
+        state = wt.allocate(checkout)
+        for directory in [self.main, self.main / wt.WEB_DIR]:
+            directory.mkdir(exist_ok=True, parents=True)
+            (directory / ".env").write_text("CLERK_SECRET_KEY=never-copy\n")
+        with patch.dict(os.environ, DEV_CONFIG_SOURCE="1password"):
+            wt.configure_local_files(checkout, state)
+        api = wt.env_settings(checkout.root / ".env")
+        web = wt.env_settings(checkout.root / wt.WEB_DIR / ".env")
+        self.assertNotIn("CLERK_SECRET_KEY", api)
+        self.assertNotIn("CLERK_SECRET_KEY", web)
+        self.assertEqual(api["DATABASE_URL"], wt.LOCAL_URL + state["database"])
+        self.assertEqual(api["PORT"], web["BACKEND_PORT"])
 
     def test_allocation_avoids_existing_legacy_and_listening_ports(self) -> None:
         legacy = self.checkout("legacy")
