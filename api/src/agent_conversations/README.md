@@ -12,7 +12,7 @@ Sernia team; public demos keep their own routes and user-scoped access.
 | `schemas.py` | Existing approval request payloads |
 | `hitl.py` | PydanticAI approval extraction, argument overrides, and continuation |
 | `history.py` | Existing Quo enrichment for SMS history; imports the SMS adapter only when needed |
-| `relay.py` | Sernia Relay message display and the sender and question shown in team history |
+| `relay.py` | Sernia Relay question links, answers on sent receipts and incoming message previews |
 | `run_state.py` | Stored run status, expiry interpretation, admission locks, and active-run checks |
 | `errors.py` | Existing provider-error HTTP status and message mapping |
 | `delivery.py` | Automatic-send reservations in `auto_approved_sends` |
@@ -43,8 +43,9 @@ the general-agent chat it was handed to
 
 General chat, cancellation, context inspection, and general-agent settings remain
 in `sernia_ai/routes.py` under `/api/sernia-ai`. Web Push keeps its existing
-`/api/sernia-ai/push` mount. No table, stored identifier, migration, or client
-cutover is required.
+`/api/sernia-ai/push` mount. Migration `0056_relay_threads` adds a link for each
+new Relay question. Answers are joined to the originating tool's output so an
+incoming delivery cannot replace a running turn or change a pending approval.
 
 ## Approval ownership
 

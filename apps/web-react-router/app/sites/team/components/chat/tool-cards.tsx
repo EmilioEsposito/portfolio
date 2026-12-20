@@ -736,15 +736,29 @@ function ToolDetailBox({
   );
 }
 
-function relayResultLabel(result: string): string {
-  let state: string;
+interface RelayAnswer {
+  id: string;
+  sender: string;
+  text: string;
+  sent?: string;
+}
+
+function relayResult(result: string): { label: string; reply?: RelayAnswer } {
   try {
-    state = JSON.parse(result)?.state;
+    const value = JSON.parse(result);
+    const reply = value?.untrusted_reply;
+    if (reply?.id && typeof reply.sender === "string" && typeof reply.text === "string") {
+      return { label: "Reply received", reply };
+    }
+    return { label: relayResultLabel(value?.state) };
   } catch {
-    if (result === "Waiting for owner review in Sernia Relay.") return "Awaiting Relay review";
-    if (result.startsWith("Reply submitted.")) return "Submitted to Relay";
-    return "Check Relay";
+    if (result === "Waiting for owner review in Sernia Relay.") return { label: "Awaiting Relay review" };
+    if (result.startsWith("Reply submitted.")) return { label: "Submitted to Relay" };
+    return { label: "Check Relay" };
   }
+}
+
+function relayResultLabel(state: string): string {
   switch (state) {
     case "review": return "Awaiting Relay review";
     case "queued": return "Wake-up queued";
@@ -787,8 +801,10 @@ export function ToolResultCard({
         result === "The tool call was denied." ||
         result.startsWith("Denied:")));
 
-  const relay = toolName === "agent_share" && !isDenied && !failed
-    ? relayResultLabel(result) : undefined;
+  const share = toolName === "agent_share" && !isDenied && !failed
+    ? relayResult(result) : undefined;
+  const relay = share?.label;
+  const answer = share?.reply;
   const isError = isDenied || failed || relay === "Check Relay";
   const held = relay === "Awaiting Relay review";
   const isTruncated = result.length > RESULT_TRUNCATE_LIMIT;
@@ -802,7 +818,7 @@ export function ToolResultCard({
       : JSON.stringify(args, null, 2)
     : "(no input)";
 
-  return (
+  const card = (
     <div
       className={cn(
         "rounded-lg border text-sm overflow-hidden",
@@ -850,6 +866,32 @@ export function ToolResultCard({
         </div>
       )}
     </div>
+  );
+  if (!answer) return card;
+  return (
+    <>
+      {card}
+      <div
+        role="status"
+        className="bg-muted/50 rounded-2xl px-4 py-3 space-y-1 min-w-0 [overflow-wrap:anywhere]"
+      >
+        <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground" title={answer.sender}>
+            Reply from {answer.sender.replace(/ \([^()]+@[^()]+\)$/, "")}
+          </span>
+          <span>Sernia Relay</span>
+          {answer.sent && (
+            <time dateTime={answer.sent}>
+              {new Date(answer.sent).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+            </time>
+          )}
+        </div>
+        {typeof args?.text === "string" && (
+          <p className="text-xs text-muted-foreground border-l-2 pl-2 line-clamp-2">You asked · {args.text}</p>
+        )}
+        <p className="text-sm whitespace-pre-wrap">{answer.text}</p>
+      </div>
+    </>
   );
 }
 

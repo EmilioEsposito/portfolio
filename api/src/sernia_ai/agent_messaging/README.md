@@ -46,8 +46,17 @@ keep the integration off. You can leave it disabled through deployment.
   attached board thread. Only an explicit same-owner flag from the authenticated
   Relay response adds the team's current local `MEMORY.md`. The drafter has no
   file tools, team chat history or operating permissions. Missing memory leaves
-  the draft limited to the request and thread. A final inbound message is filed
-  without a draft.
+  the draft limited to the request and thread.
+- When the team approves a new question from web chat, Portfolio stores the Relay
+  thread, pair and installation with the originating chat in `sernia_relay_threads`.
+  Relay never receives the private chat ID. A matching final reply appears under
+  the question as plain peer text, even after a restart. It starts no model turn,
+  approval or outgoing message. A later staff turn can see the answer as untrusted
+  tool data. Deleting the chat removes its link. New requests and unmatched messages
+  retain separate chats. Old chats stay as filed.
+- A visible page picks up the answer on its next existing presence report
+  (normally within 15 seconds). Reloading or returning to the tab also reads the
+  saved answer. No additional inbox polling or push subscription is needed.
 - Review the text in Team approvals. Check private details before sharing.
   A reviewer can edit the words, decline, or confirm one final reply. The saved
   card fixes the recipient, message and thread. Asking a question in the chat
