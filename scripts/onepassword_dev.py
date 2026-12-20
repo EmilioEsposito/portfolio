@@ -190,13 +190,15 @@ def checkout_settings(service: str, checkout: worktree.Checkout) -> dict[str, st
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
+    if len(sys.argv) < 3:
         return 2
-    service, action = sys.argv[1:]
+    service, action, *python_args = sys.argv[1:]
     if (
         service not in ENVIRONMENT
-        or action not in ("check", "start", "migrate")
-        or (action == "migrate" and service != "api")
+        or action not in ("check", "start", "migrate", "python")
+        or (action in ("migrate", "python") and service != "api")
+        or (action == "python") != bool(python_args)
+        or dev_config.hosted(dict(os.environ))
     ):
         return 2
     try:
@@ -215,7 +217,7 @@ def main() -> int:
             }
         else:
             env = dev_config.environment(service, {**values, **local}, host, "1password")
-        return dev_config.launch(service, action, env, values)
+        return dev_config.launch(service, action, env, values, *python_args)
     except (ConfigError, dev_config.ConfigError) as exc:
         print(str(exc), file=sys.stderr)
     except Exception:

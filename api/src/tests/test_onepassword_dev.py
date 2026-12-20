@@ -73,7 +73,8 @@ def test_cloud_cannot_request_local_keychain(marker, monkeypatch):
     assert dev_config.main(["web", "check"]) == 1
 
 
-def test_mixed_check_does_not_give_bootstrap_credentials_to_uv(monkeypatch):
+def test_mixed_check_does_not_give_bootstrap_credentials_to_uv(monkeypatch, tmp_path):
+    monkeypatch.setattr(dev_config, "ROOT", tmp_path)
     monkeypatch.setattr(
         dev_config.os,
         "environ",
@@ -402,3 +403,55 @@ def test_share_locked_launcher_but_not_host_credentials(monkeypatch, service):
     command = run.call_args.args[0]
     assert command[-3:] == [str(dev_config.ROOT / "scripts/onepassword_dev.py"), service, "check"]
     assert run.call_args.kwargs["env"] == {"PATH": "/usr/bin"}
+
+
+@pytest.mark.parametrize("service", ["web", "api", "mcp"])
+def test_saved_source_is_used_without_environment_variables(monkeypatch, tmp_path, service):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(dev_config, "ROOT", tmp_path)
+    monkeypatch.setattr(dev_config.os, "environ", {})
+    git = Mock(return_value=SimpleNamespace(returncode=0, stdout="1password\n"))
+    monkeypatch.setattr(dev_config.subprocess, "run", git)
+    monkeypatch.setattr(dev_config, "resolve", Mock(side_effect=AssertionError("no fallback")))
+    reader = Mock(return_value=1)
+    monkeypatch.setattr(dev_config, "onepassword", reader)
+    assert dev_config.main([service, "check"]) == 1
+    reader.assert_called_once_with(service, "check", {})
+    assert "--local" in git.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        {"CODEX_ENVIRONMENT_ID": "cloud"},
+        {"CODEX_CLOUD": "1"},
+        {"CLAUDE_CODE_REMOTE": "true"},
+        {"RAILWAY_SERVICE_ID": "hosted"},
+        {"CI": "true"},
+    ],
+)
+def test_nonlocal_launch_skips_repository_preference(monkeypatch, tmp_path, host):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(dev_config.subprocess, "run", Mock(side_effect=AssertionError))
+    assert not dev_config.uses_onepassword(tmp_path, "auto", host)
+
+
+def test_python_runner_passes_module_arguments_after_separator(monkeypatch):
+    handoff = Mock(return_value=0)
+    monkeypatch.setattr(dev_config, "onepassword", handoff)
+    monkeypatch.setattr(dev_config.os, "environ", {"DEV_CONFIG_SOURCE": "1password"})
+    args = ["-m", "scripts.eval_escalation_context", "--output", "private path"]
+    assert dev_config.main(["api", "python", "--", *args]) == 0
+    handoff.assert_called_once_with("api", "python", dict(dev_config.os.environ), *args)
+
+
+def test_python_runner_uses_api_virtualenv_and_filtered_settings(monkeypatch):
+    run = Mock(return_value=0)
+    monkeypatch.setattr(dev_config, "run", run)
+    values = dict.fromkeys(dev_config.REQUIRED["api"], "configured")
+    env = dev_config.environment("api", values, {"OP_SERVICE_ACCOUNT_TOKEN": "private"}, "local")
+    assert dev_config.launch("api", "python", env, values, "-m", "example", "--help") == 0
+    cmd, cwd, child, _ = run.call_args.args
+    assert cmd == [str(dev_config.ROOT / ".venv/bin/python"), "-m", "example", "--help"]
+    assert cwd == dev_config.ROOT and child["PYTHON_DOTENV_DISABLED"] == "1"
+    assert "OP_SERVICE_ACCOUNT_TOKEN" not in child
