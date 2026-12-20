@@ -14,6 +14,20 @@ export interface MessageEdit {
 
 type Args = Record<string, unknown> | null | undefined;
 
+/** Keep the team queue and the final review card explicit about the destination. */
+export function relayAction(args: Args): string {
+  const recipient = typeof args?.recipient_name === "string" ? args.recipient_name.trim() : "";
+  if (!recipient) return "Review Sernia Relay action";
+  switch (args?.action) {
+    case "send": return `Message to ${recipient}`;
+    case "reply": return `Final reply to ${recipient}`;
+    case "post": return `Board post with ${recipient}`;
+    case "comment": return `Board comment with ${recipient}`;
+    case "task": return `Shared task with ${recipient}`;
+    default: return `Share with ${recipient}`;
+  }
+}
+
 /** The message in a tool call's arguments, and which argument holds it. */
 export function messageFromArgs(args: Args): { key: string; value: string } {
   if (typeof args?.recipient_name === "string" && typeof args.text === "string")

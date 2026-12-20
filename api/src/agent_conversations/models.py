@@ -18,6 +18,7 @@ from sqlalchemy import JSON, DateTime, Float, Index, Integer, String, bindparam,
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from api.src.agent_conversations.relay import relay_preview
 from api.src.database.database import Base, provide_session
 from api.src.utils.llm_cost_breakdown import gateway_billed_cost
 from api.src.zillow_leads.identity import is_lead_conversation
@@ -600,7 +601,9 @@ async def list_user_conversations(
     async with provide_session(session) as s:
         # Use raw SQL to extract preview at DB level - avoids loading full messages JSON.
         # Preview rule: SMS conversations show the LAST message (the live, ongoing
-        # thread is what's interesting); everything else (web chat, email triggers)
+        # thread is what's interesting). Relay starts with a fixed review instruction.
+        # Read enough of the first response for the sender header and message preview.
+        # Everything else (web chat, email triggers)
         # shows the FIRST message (the prompt or trigger that started the run, which
         # acts like the conversation title). Each branch falls back to other parts
         # of the messages array when parts[0] has no `content` (e.g. pure tool
@@ -621,6 +624,8 @@ async def list_user_conversations(
                 run_count,
                 contact_identifier,
                 CASE
+                    WHEN metadata_ ->> 'trigger_source' = 'agent_messaging' THEN
+                        LEFT(messages -> 1 -> 'parts' -> 0 ->> 'content', 384)
                     WHEN modality = 'sms' THEN COALESCE(
                         NULLIF(LEFT(messages -> (json_array_length(messages) - 1) -> 'parts' -> 0 ->> 'content', 100), ''),
                         NULLIF(LEFT(messages -> (json_array_length(messages) - 2) -> 'parts' -> 0 ->> 'content', 100), ''),
@@ -691,6 +696,8 @@ async def list_user_conversations(
                 label = run_label(metadata)
                 title = participant = label.title
                 preview = label.email or label.title
+            elif metadata.get("trigger_source") == "agent_messaging":
+                participant, preview = relay_preview(preview)
 
             conv_list.append(
                 {

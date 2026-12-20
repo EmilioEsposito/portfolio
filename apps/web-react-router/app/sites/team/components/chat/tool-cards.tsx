@@ -15,6 +15,7 @@ import {
   htmlFromArgs,
   messageFromArgs,
   overrideArgs,
+  relayAction,
   type MessageEdit,
 } from "~/sites/team/lib/approval-edits";
 import { browserEmailHtml } from "~/sites/team/lib/email-html";
@@ -116,15 +117,7 @@ export async function submitApprovalDecisions(params: {
 
 /** Get a short summary for a tool call (e.g., recipient for emails/sms) */
 function getToolSummary(p: PendingApproval): string {
-  if (p.toolName === "agent_share") {
-    const action = p.args?.action;
-    const destination = p.args?.recipient_name;
-    const titles: Record<string, string> = {
-      send: "Message", reply: "Final reply to", post: "Board post with",
-      comment: "Board comment with", task: "Shared task with",
-    };
-    return `${titles[action] || "Share with"} ${destination}`;
-  }
+  if (p.toolName === "agent_share") return relayAction(p.args);
   // For email tools, show recipient
   if (p.args?.to) {
     const to = Array.isArray(p.args.to) ? p.args.to.join(", ") : p.args.to;
