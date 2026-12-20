@@ -1,7 +1,7 @@
 """Email-body cleanup helpers used by ``read_email_thread_core``.
 
-Vendored from ``api/src/sernia_ai/tools/google_tools.py`` minus the
-LLM-summarizer fallback (the MCP server has no LLM dep). Three concerns:
+Shared with Sernia AI and Zillow mail processing. The caller selects
+which messages qualify for cleanup and how to limit large results.
 
   1. **HTML → Markdown** — strip layout tables and convert remaining HTML
      to readable markdown so Zillow / Gmail HTML emails don't render as

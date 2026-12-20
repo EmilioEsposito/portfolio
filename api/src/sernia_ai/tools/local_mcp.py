@@ -56,7 +56,28 @@ THREAD_READS = frozenset({"quo_get_thread_messages", "quo_list_active_sms_thread
 CLICKUP_WRITES = frozenset(
     {"clickup_create_task", "clickup_update_task", "clickup_set_task_custom_field"}
 )
-ALLOWED = READS | TASK_WRITES | THREAD_READS | CLICKUP_WRITES | {"quo_create_contact"}
+GOOGLE_READS = frozenset(
+    {
+        "google_search_drive",
+        "google_search_emails",
+        "google_read_email",
+        "google_read_email_thread",
+        "google_read_doc",
+        "google_read_sheet",
+        "google_read_pdf",
+        "google_list_calendar_events",
+    }
+)
+GOOGLE_WRITES = frozenset({"google_save_email_draft", "google_send_email"})
+ALLOWED = (
+    GOOGLE_WRITES
+    | GOOGLE_READS
+    | READS
+    | TASK_WRITES
+    | THREAD_READS
+    | CLICKUP_WRITES
+    | {"quo_create_contact"}
+)
 
 
 def configured_tools(value: str) -> frozenset[str]:
@@ -137,6 +158,19 @@ def require_run(ctx: RunContext[SerniaDeps]) -> SerniaDeps:
     return deps
 
 
+def require_if_selected(ctx: RunContext[SerniaDeps], name: str) -> None:
+    """Check before a caller performs a preflight such as a reply-header lookup."""
+    if name in ENABLED:
+        require_run(ctx)
+
+
+@cache
+def _result_adapter(definition: Callable[..., Awaitable[Any]]) -> TypeAdapter:
+    # FastMCP returns a JSON value. Restore the Python contract callers rely
+    # on, including nested models, typed tuples and explicit nulls.
+    return TypeAdapter(get_type_hints(definition, include_extras=True)["return"])
+
+
 async def call_tool(
     ctx: RunContext[SerniaDeps],
     tool: Callable[..., Awaitable[T]],
@@ -149,7 +183,9 @@ async def call_tool(
     if name not in ENABLED:
         return await tool(**arguments)
     require_run(ctx)
-    server = _server(getattr(tool, "__func__", tool))
+    definition = getattr(tool, "__func__", tool)
+    server = _server(definition)
+    returns = _result_adapter(definition)
     payload = _arguments.dump_python(arguments, mode="json", exclude_unset=True)
     call = _Invocation(tool)
     token = _invocation.set(call)
@@ -158,7 +194,7 @@ async def call_tool(
         if result.is_error or result.structured_content is None:
             raise ToolError("Missing local Sernia result")
         logfire.info("Sernia local MCP completed {tool_name}", tool_name=name)
-        return result.structured_content["value"]
+        return returns.validate_python(result.structured_content["value"])
     except ToolError:
         if call.error is not None:
             raise call.error from None
