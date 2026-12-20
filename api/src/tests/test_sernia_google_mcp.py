@@ -185,7 +185,10 @@ async def test_google_drive_calendar_and_agent_only_export(actor, dispatches, mo
 
     monkeypatch.setattr(drive, "build", build)
 
+    loop = asyncio.get_running_loop()
+
     def export(conversation, name, *, headers, rows):
+        assert asyncio.get_running_loop() is loop
         records.append((conversation, name, headers, rows))
         return None, len(rows)
 

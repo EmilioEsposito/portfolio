@@ -50,7 +50,28 @@ class DriveReads:
         self, file_id: str, sheet_name: str | None = None, range: str | None = None
     ) -> str:
         """Read a sheet or A1 range and report available tabs on invalid ranges."""
-        return await asyncio.to_thread(self._sheet, file_id, sheet_name, range)
+        rows = await asyncio.to_thread(self._sheet, file_id, sheet_name, range)
+        if isinstance(rows, str):
+            return rows
+
+        # Only the agent exports data. Keep that side effect on the caller's
+        # task so cancelling a pending Google read cannot publish a late CSV.
+        extra = self.export(sheet_name, rows) if self.export and len(rows) > 5 else ""
+        headers = rows[0]
+        lines = [
+            " | ".join(str(h) for h in headers),
+            "-" * len(" | ".join(str(h) for h in headers)),
+        ]
+        for row in rows[1:101]:
+            padded = list(row) + [""] * (len(headers) - len(row))
+            lines.append(" | ".join(str(v) for v in padded))
+        if len(rows) > 101:
+            lines.append(f"...(showing 100 of {len(rows) - 1} data rows)")
+
+        text = "\n".join(lines)
+        if len(text) > _CONTENT_CAP:
+            text = text[:_CONTENT_CAP] + "\n...(truncated)"
+        return extra + text
 
     async def google_read_doc(self, file_id: str) -> str:
         """Read a Google document."""
@@ -96,7 +117,7 @@ class DriveReads:
             )
         return "\n".join(lines)
 
-    def _sheet(self, file_id: str, sheet_name: str | None, range: str | None) -> str:
+    def _sheet(self, file_id: str, sheet_name: str | None, range: str | None) -> list | str:
         service = self._service("sheets", "v4")
 
         if range and sheet_name:
@@ -142,22 +163,7 @@ class DriveReads:
         if not rows:
             return "Sheet is empty."
 
-        extra = self.export(sheet_name, rows) if self.export and len(rows) > 5 else ""
-        headers = rows[0]
-        lines = [
-            " | ".join(str(h) for h in headers),
-            "-" * len(" | ".join(str(h) for h in headers)),
-        ]
-        for row in rows[1:101]:
-            padded = list(row) + [""] * (len(headers) - len(row))
-            lines.append(" | ".join(str(v) for v in padded))
-        if len(rows) > 101:
-            lines.append(f"...(showing 100 of {len(rows) - 1} data rows)")
-
-        text = "\n".join(lines)
-        if len(text) > _CONTENT_CAP:
-            text = text[:_CONTENT_CAP] + "\n...(truncated)"
-        return extra + text
+        return rows
 
     def _doc(self, file_id: str) -> str:
         service = self._service("docs", "v1")

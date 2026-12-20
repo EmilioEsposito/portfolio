@@ -11,7 +11,6 @@ for the doorway tool's skill listing — full content goes through the
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -162,7 +161,9 @@ class Knowledge:
 
     async def read_resource(self, uri: str) -> str:
         """Return memory or one skill. Never accept a filesystem path."""
-        return await asyncio.to_thread(self.text, uri)
+        # Like edits, read these small local files without yielding halfway
+        # through another connector call's read/modify/write.
+        return self.text(uri)
 
     def text(self, uri: str) -> str:
         """Synchronous read for a read-modify-write in the same event loop turn."""
