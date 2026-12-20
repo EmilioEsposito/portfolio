@@ -329,10 +329,19 @@ def launch(service: str, action: str, env: dict[str, str], values: dict[str, str
         ]
         cwd = ROOT
     else:
-        command = ["pnpm", "dev", "--host", "127.0.0.1"]
-        if env["PORTFOLIO_CONFIG_SOURCE"] == "1password":
-            command.append("--strictPort")
         cwd = ROOT / "apps/web-react-router"
+        if env["PORTFOLIO_CONFIG_SOURCE"] == "1password":
+            # Skip the second pnpm startup and React Router's Node relaunch.
+            env = {**env, "NODE_OPTIONS": "--conditions=development"}
+            command = [
+                "./node_modules/.bin/react-router",
+                "dev",
+                "--host",
+                "127.0.0.1",
+                "--strictPort",
+            ]
+        else:
+            command = ["pnpm", "dev", "--host", "127.0.0.1"]
     private = private_values(
         {**values, **env, "RAILWAY_MCP_TOKEN": os.getenv("RAILWAY_MCP_TOKEN", "")}
     )

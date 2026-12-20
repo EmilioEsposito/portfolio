@@ -205,13 +205,22 @@ def test_token_is_read_only_from_matching_keychain_item(monkeypatch, secret):
     assert run.call_args.kwargs["stderr"] == pilot.subprocess.DEVNULL
 
 
-def test_web_pilot_pins_port_and_cannot_change_api(monkeypatch):
+def test_web_pilot_pins_port_and_starts_router_without_relaunch(monkeypatch):
     run = Mock(return_value=0)
     monkeypatch.setattr(dev_config, "run", run)
     for source in ("1password", "local"):
         env = dev_config.environment("web", PAIR, {}, source)
         assert dev_config.launch("web", "start", env, PAIR) == 0
-        assert ("--strictPort" in run.call_args.args[0]) == (source == "1password")
+        command, cwd, child, _ = run.call_args.args
+        assert cwd == dev_config.ROOT / "apps/web-react-router"
+        assert "NODE_OPTIONS" not in env
+        if source == "1password":
+            assert command[:2] == ["./node_modules/.bin/react-router", "dev"]
+            assert "--strictPort" in command
+            assert child["NODE_OPTIONS"] == "--conditions=development"
+        else:
+            assert command == ["pnpm", "dev", "--host", "127.0.0.1"]
+            assert "NODE_OPTIONS" not in child
 
 
 def test_pilot_rolls_back_only_explicitly(monkeypatch, tmp_path):

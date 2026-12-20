@@ -64,7 +64,11 @@ On macOS, [the pilot](https://github.com/EmilioEsposito/portfolio/issues/496)
 reads the two development Clerk settings through an isolated [SDK script](onepassword_web.py).
 The Keychain entry must contain a read-only token scoped to that one Environment
 with no vault grants. The script checks the Environment name and discovers its ID.
-Keep the token out of shell history, environment files and chat.
+Use the [service account wizard](https://www.1password.dev/service-accounts/get-started)
+to grant access. Save a recovery copy in an owner-only vault outside the account's
+grants. Use the SDK script's service and account names for the Keychain entry.
+Keep the token out of shell history, environment files and chat. Only run trusted
+code on this Mac. Other processes under the same login may also access Keychain.
 
 ```sh
 PORTFOLIO_WEB_CONFIG_SOURCE=1password pnpm config:check web
