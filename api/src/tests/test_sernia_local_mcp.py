@@ -73,8 +73,10 @@ async def test_allowlist_rejects_unreviewed_tools_and_approval_callbacks():
     for name in (
         "*",
         "_confirm_showing_book",
-        "quo_delete_task",
-        "send_templated_message",
+        "_confirm_delete_quo_task",
+        "_confirm_create_quo_contact",
+        "_confirm_send_sms",
+        "mass_text_tenants",
         "unknown",
     ):
         with pytest.raises(ValueError, match="unsupported"):

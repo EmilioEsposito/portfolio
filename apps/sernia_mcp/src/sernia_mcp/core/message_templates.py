@@ -6,10 +6,13 @@ workspace files, tool arguments, contact fields, or model output.
 
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+import httpx
+import logfire
 from pydantic import BaseModel, ConfigDict, Field
 
 REMINDER_DAYS = 21
@@ -175,3 +178,37 @@ async def deliver_template(
         contact_id=request.contact_id,
         results=results,
     )
+
+
+@dataclass(frozen=True)
+class TemplateDelivery:
+    """Fixed-message transport. The caller owns both outbound identities."""
+
+    client: httpx.AsyncClient
+    from_phone_id: str
+    email: Callable[[str, str, str], Awaitable[str | None]]
+
+    async def send_templated_message(
+        self, template_id: TemplateId, contact_id: str, delivery: Delivery
+    ) -> TemplateSendResult:
+        """Validate one fixed reminder against a fresh Quo contact before delivery."""
+        request = TemplateRequest(template_id=template_id, contact_id=contact_id, delivery=delivery)
+        response = await self.client.get(f"/v1/contacts/{request.contact_id}")
+        response.raise_for_status()
+        return await self.for_contact(request, response.json()["data"])
+
+    async def for_contact(self, request: TemplateRequest, contact: dict) -> TemplateSendResult:
+        """The scheduler separately reserves and checks history before this step."""
+        result = await deliver_template(request, contact, self._sms, self.email)
+        logfire.info(
+            "templated external message result", channels=[r.status for r in result.results]
+        )
+        return result
+
+    async def _sms(self, recipient: str, body: str) -> str | None:
+        result = await self.client.post(
+            "/v1/messages",
+            json={"to": [recipient], "from": self.from_phone_id, "content": body},
+        )
+        result.raise_for_status()
+        return result.json().get("data", {}).get("id")

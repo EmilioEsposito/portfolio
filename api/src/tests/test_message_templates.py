@@ -42,7 +42,7 @@ def test_agent_scheduler_and_connector_use_one_policy():
     from api.src.sernia_ai.tools import templated_message_tools
 
     assert templated_message_tools.list_templates is team_reads.list_templates
-    assert templated_message_tools.deliver_template is message_templates.deliver_template
+    assert templated_message_tools.TemplateDelivery is message_templates.TemplateDelivery
     assert lease_reminders.prepare_destinations is message_templates.prepare_destinations
     assert lease_reminders.TemplateRequest is templated_message_tools.TemplateRequest
 

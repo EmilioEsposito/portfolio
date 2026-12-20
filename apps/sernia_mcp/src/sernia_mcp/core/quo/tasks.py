@@ -140,3 +140,7 @@ class TaskTools:
     async def quo_update_task(self, task_id: TaskId, change: TaskChange) -> dict:
         """Update one aspect of a Quo task on this caller's client."""
         return await update_task(self.client, task_id, change)
+
+    async def quo_delete_task(self, task_id: TaskId) -> str:
+        """Delete one task after the caller's approval gate."""
+        return await delete_task(self.client, task_id)

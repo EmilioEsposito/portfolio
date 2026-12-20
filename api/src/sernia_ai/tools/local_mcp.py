@@ -49,9 +49,8 @@ READS = frozenset(
 )
 
 
-# Task creation and edits have the same eligibility and provider requests.
-# Deletion stays behind each client's approval flow.
-TASK_WRITES = frozenset({"quo_create_task", "quo_update_task"})
+# Deletion dispatches only after the client has consumed an approval.
+TASK_WRITES = frozenset({"quo_create_task", "quo_update_task", "quo_delete_task"})
 THREAD_READS = frozenset({"quo_get_thread_messages", "quo_list_active_sms_threads"})
 CLICKUP_WRITES = frozenset(
     {"clickup_create_task", "clickup_update_task", "clickup_set_task_custom_field"}
@@ -76,7 +75,7 @@ ALLOWED = (
     | TASK_WRITES
     | THREAD_READS
     | CLICKUP_WRITES
-    | {"quo_create_contact", "read_resource"}
+    | {"quo_create_contact", "read_resource", "send_templated_message"}
 )
 
 

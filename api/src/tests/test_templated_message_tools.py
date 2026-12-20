@@ -13,7 +13,14 @@ from api.src.tests.test_message_templates import contact
 
 
 @pytest.mark.asyncio
-async def test_agent_tool_simulcast(monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_agent_tool_simulcast(monkeypatch, tmp_path, enabled):
+    from types import SimpleNamespace
+
+    from api.src.tests.test_rental_listing_tools import _deps
+
+    monkeypatch.setattr(mod.local_mcp, "ENABLED", {"send_templated_message"} if enabled else set())
+    ctx = SimpleNamespace(deps=_deps(tmp_path))
     calls = []
 
     def handler(req):
@@ -34,7 +41,7 @@ async def test_agent_tool_simulcast(monkeypatch):
     monkeypatch.setattr(mod, "get_delegated_credentials", creds)
     email = AsyncMock(return_value={"id": "email-id"})
     monkeypatch.setattr(mod, "send_email", email)
-    result = await mod.send_templated_message("lease_end_mail_forwarding", "CT_test", "both")
+    result = await mod.send_templated_message(ctx, "lease_end_mail_forwarding", "CT_test", "both")
     assert [r.status for r in result.results] == ["accepted", "accepted"]
     body = mod.list_templates()[0].body
     assert json.loads(calls[1].content) == {

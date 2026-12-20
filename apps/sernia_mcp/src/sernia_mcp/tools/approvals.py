@@ -506,7 +506,7 @@ async def _confirm_delete_quo_task(pending_id: str, decision: str) -> str:
     if decision != "approve":
         return "Quo task deletion cancelled."
     async with task_client() as client:
-        return await tasks.delete_task(client, request["task_id"])
+        return await tasks.TaskTools(client).quo_delete_task(request["task_id"])
 
 
 @approvals_app.ui()

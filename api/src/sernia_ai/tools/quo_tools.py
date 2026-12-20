@@ -925,10 +925,10 @@ def _build_quo_toolset():
         """
         return await call_tool(ctx, task_tools.quo_update_task, task_id=task_id, change=change)
 
-    @custom_toolset.tool_plain(requires_approval=True)
-    async def delete_task(task_id: tasks.TaskId) -> str:
+    @custom_toolset.tool(requires_approval=True)
+    async def delete_task(ctx: RunContext[SerniaDeps], task_id: tasks.TaskId) -> str:
         """Delete a Quo task by its TK ID after human approval."""
-        return await tasks.delete_task(client, task_id)
+        return await call_tool(ctx, task_tools.quo_delete_task, task_id=task_id)
 
     @custom_toolset.tool
     async def search_contacts(

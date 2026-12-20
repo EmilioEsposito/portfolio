@@ -1,16 +1,13 @@
 """Fixed-template sends under the standard MCP authentication middleware."""
 
-import logfire
-
 from sernia_mcp.clients.quo import build_quo_client
 from sernia_mcp.config import QUO_SHARED_EXTERNAL_PHONE_ID
 from sernia_mcp.core.google.gmail import send_email_core
 from sernia_mcp.core.message_templates import (
     Delivery,
+    TemplateDelivery,
     TemplateId,
-    TemplateRequest,
     TemplateSendResult,
-    deliver_template,
 )
 from sernia_mcp.core.message_templates import (
     list_templates as list_templates,
@@ -39,23 +36,7 @@ async def send_templated_message(
     Never automatically retry accepted/unknown channels. No custom content,
     subject, sender, attachments, or reply headers are accepted.
     """
-    request = TemplateRequest(template_id=template_id, contact_id=contact_id, delivery=delivery)
     async with build_quo_client() as client:
-        response = await client.get(f"/v1/contacts/{request.contact_id}")
-        response.raise_for_status()
-        contact = response.json()["data"]
-
-        async def sms(recipient: str, body: str) -> str | None:
-            result = await client.post(
-                "/v1/messages",
-                json={
-                    "to": [recipient],
-                    "from": QUO_SHARED_EXTERNAL_PHONE_ID,
-                    "content": body,
-                },
-            )
-            result.raise_for_status()
-            return result.json().get("data", {}).get("id")
 
         async def email(recipient: str, subject: str, body: str) -> str | None:
             result = await send_email_core(
@@ -67,6 +48,6 @@ async def send_templated_message(
             )
             return result.message_id
 
-        result = await deliver_template(request, contact, sms, email)
-    logfire.info("templated external message result", result=result.model_dump())
-    return result
+        return await TemplateDelivery(
+            client, QUO_SHARED_EXTERNAL_PHONE_ID, email
+        ).send_templated_message(template_id, contact_id, delivery)
