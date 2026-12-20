@@ -42,6 +42,7 @@ from api.src.agent_conversations.run_state import (
 from api.src.database.app_settings import AppSetting
 from api.src.database.database import DBSession
 from api.src.sernia_ai import lead_hand_off
+from api.src.sernia_ai.agent_messaging.routes import team as agent_messaging_team
 from api.src.sernia_ai.chat_runs import (
     ChatRun,
     cancel_run,
@@ -759,5 +760,6 @@ async def update_admin_settings(
 # Sub-routers
 # =============================================================================
 
+router.include_router(agent_messaging_team)
 router.include_router(push_router)
 router.include_router(zillow_leads_router)

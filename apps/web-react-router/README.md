@@ -19,6 +19,11 @@ pnpm build
 For isolated development, follow [the worktree guide](../../docs/WORKTREES.md).
 The provisioner prints the assigned preview URL and configures the API proxy.
 
+The designated owner can [connect a dedicated team agent](../../api/src/sernia_ai/agent_messaging/README.md)
+under `/team/settings` when enabled. The web API proxy passes the OAuth callback's
+redirect to the browser. Approval cards show who receives an agent message and
+whether it can trigger a wake-up.
+
 ## Layout
 
 One build serves eesposito.com and serniacapital.com, so the code is laid out by

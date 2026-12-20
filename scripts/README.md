@@ -64,6 +64,12 @@ See [custody tooling](credentials/README.md) and [incident adapters](incidents/R
 
 ## Development safeguards
 
+The [Sernia Relay client](../api/src/sernia_ai/agent_messaging/README.md) accepts
+only local installation settings through this launcher. It excludes the five
+`AGENT_MESSAGING_*` settings from Railway imports and web processes. Local API
+access logging is disabled when that client is configured to avoid recording
+OAuth callback queries.
+
 The launcher passes only allowlisted settings plus basic host paths, proxy and
 CA settings. It excludes management tokens and GitHub PATs from both services
 and database credentials from the web server. The API uses `.local/workspace`

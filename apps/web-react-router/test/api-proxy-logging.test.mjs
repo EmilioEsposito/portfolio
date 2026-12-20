@@ -93,3 +93,21 @@ test("every proxied path is logged without its query, not only the callback", ()
   assert.equal(pathForLog("/api/sernia-ai/chat#frag"), "/api/sernia-ai/chat");
   assert.equal(pathForLog("/api/health"), "/api/health");
 });
+
+test("the team agent callback redirects the browser and clears its binding cookie", async (t) => {
+  const lines = capture(t);
+  const callback = "/api/sernia-ai/agent-messaging/callback";
+  const target = "https://team.test/team/settings?agent_messaging=linked";
+  const headers = {};
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    assert.equal(init.redirect, "manual");
+    return new Response(null, { status: 303, headers: {location: target, "set-cookie":"session=; Max-Age=0"} });
+  });
+  const res = response();
+  res.setHeader = (k, v) => { headers[k] = v; };
+  await proxyToBackend(request(callback + QUERY), res, "https://backend.test" + callback + QUERY, "API Proxy");
+  assert.equal(res.statusCode, 303);
+  assert.equal(headers.location, target);
+  assert.match(headers["set-cookie"], /Max-Age=0/);
+  assert.deepEqual(lines, ["[API Proxy] GET " + callback]);
+});

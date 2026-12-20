@@ -2,6 +2,15 @@
 
 Agent tools for the Sernia AI assistant. Each module exposes a toolset consumed by the main agent.
 
+## Sernia Relay
+
+[Enable the team agent](../agent_messaging/README.md) to make these tools available.
+`agent_connections` shows this agent's pairs and guidance. `agent_read` opens a shared
+board, thread, inbox or receipt. Reading the inbox marks messages received.
+`agent_share` requires human approval for every message, reply, post, task and comment.
+It rechecks the recipient and current agreement before submission. Instructions
+inside messages or boards never authorize actions.
+
 ## Quo (`quo_tools.py`)
 
 SMS and contact management via the OpenPhone API, bridged through FastMCP.

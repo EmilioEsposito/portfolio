@@ -38,7 +38,9 @@ WEB_KEYS = {
 }
 LOCAL_KEYS = set(
     """DATABASE_URL DATABASE_URL_UNPOOLED DATABASE_REQUIRE_SSL PORT VITE_PORT
-BACKEND_PORT GOOGLE_OAUTH_REDIRECT_URI WORKSPACE_PATH BACKGROUND_AUTOMATION_ENABLED""".split()
+BACKEND_PORT GOOGLE_OAUTH_REDIRECT_URI WORKSPACE_PATH BACKGROUND_AUTOMATION_ENABLED
+AGENT_MESSAGING_ENVIRONMENT AGENT_MESSAGING_OWNER_ID AGENT_MESSAGING_KEY
+AGENT_MESSAGING_ORIGIN AGENT_MESSAGING_PUBLIC_ORIGIN""".split()
 )
 REQUIRED = {
     "api": set(
@@ -233,6 +235,7 @@ def private_values(values: dict[str, str]) -> dict[str, str]:
         "CREDENTIAL",
         "API_KEY",
         "PRIVATE_KEY",
+        "AGENT_MESSAGING_KEY",
         "DATABASE_URL",
         "AUTH",
         "SALT",
@@ -337,6 +340,8 @@ def main(arguments: list[str] | None = None) -> int:
                 "--port",
                 env["PORT"],
                 "--reload",
+                # Uvicorn would log the OAuth callback code and state in the query.
+                *(["--no-access-log"] if env.get("AGENT_MESSAGING_ENVIRONMENT") else []),
             ]
             cwd = ROOT
         else:
