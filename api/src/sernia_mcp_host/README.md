@@ -40,9 +40,11 @@ and the synthetic test below work without registering a callback.
 
 Run `./scripts/worktree-test.sh -q api/src/tests/test_sernia_mcp_*.py`.
 The rolling restart test enables the host in two fresh workers, signs in a
-synthetic client, reads the local database, leaves a card pending, restarts,
-rotates the grant, rejects the card and checks both replay attempts.
-The Clerk and email boundaries are fakes. No live business data is required.
+synthetic client and checks the in-process selection against the HTTP catalog.
+It writes test memory through HTTP and edits it through the team agent. It also
+leaves email and internal contact cards pending, restarts, rotates the grant,
+rejects both cards and checks replay attempts. Clerk and outbound providers
+are simulated. No live business data is required.
 
 ## Hosted configuration
 

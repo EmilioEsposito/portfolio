@@ -1,7 +1,7 @@
 """OAuth and MCP across two independent API workers against disposable Postgres.
 
-Run the deployed entry point in clean interpreters. Only the identity provider
-and outbound email are fakes. A second worker must be able to reuse the first
+Run the deployed entry point in clean interpreters. The identity provider and
+outbound writes are fakes. A second worker must be able to reuse the first
 worker's registration, grant and unclicked approval after a rolling restart.
 """
 
@@ -202,7 +202,12 @@ def _mock_providers():
         users=SimpleNamespace(get_async=AsyncMock(return_value=person)),
     )
     approvals.send_email_core = AsyncMock(side_effect=AssertionError("unexpected send"))
-    return clerk.clerk_client.users.get_async, approvals.send_email_core
+    approvals.create_contact_core = AsyncMock(side_effect=AssertionError("unexpected contact"))
+    return (
+        clerk.clerk_client.users.get_async,
+        approvals.send_email_core,
+        approvals.create_contact_core,
+    )
 
 
 async def _shared_memory(client, access):
@@ -248,10 +253,11 @@ async def _worker(previous):
         from api.index import app
 
     from api.src.database.database import engine
+    from api.src.sernia_ai.tools import local_mcp
     from api.src.sernia_mcp_host.storage_models import MCPState
 
     origin = os.environ["SERNIA_MCP_BASE_URL"]
-    lookup, send = _mock_providers()
+    lookup, send, create = _mock_providers()
     async with (
         app.app.router.lifespan_context(app.app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client,
@@ -265,7 +271,10 @@ async def _worker(previous):
             client_id, token = await _sign_in(client)
             access = token["access_token"]
             tools = (await _rpc(client, access))["tools"]
-            assert "rental_listings_read" in {tool["name"] for tool in tools}
+            names = {tool["name"] for tool in tools}
+            assert local_mcp.ALLOWED <= names
+            assert "_confirm_create_quo_contact" in names
+            assert all(not name.startswith("_confirm_") for name in local_mcp.ALLOWED)
             result = await _rpc(client, access, "rental_listings_read")
             assert not result.get("isError"), result["content"][0]["text"][:120]
             lookup.assert_awaited_once()
@@ -281,9 +290,25 @@ async def _worker(previous):
             args = next(
                 args for args in _buttons(card["structuredContent"]) if args["decision"] == "reject"
             )
-            print("FIXTURE=" + json.dumps([client_id, token, args]))
+            contact = await _rpc(
+                client,
+                access,
+                "quo_create_contact",
+                first_name="Sandbox",
+                last_name="Review",
+                company="Sernia Capital LLC",
+                phone_numbers=[{"value": "+14125550110"}],
+                custom_fields=[{"key": "a" * 24, "value": None}],
+            )
+            assert "Sernia AI by SMS" in json.dumps(contact["structuredContent"])
+            contact_args = next(
+                button
+                for button in _buttons(contact["structuredContent"])
+                if button["decision"] == "reject"
+            )
+            print("FIXTURE=" + json.dumps([client_id, token, args, contact_args]))
         else:
-            client_id, token, args = previous
+            client_id, token, args, contact_args = previous
             assert (await _rpc(client, token["access_token"]))["tools"]
             data = {
                 "grant_type": "refresh_token",
@@ -301,9 +326,19 @@ async def _worker(previous):
                 client, access, "_confirm_send_email", **{**args, "decision": "approve"}
             )
             assert replay["isError"]
+            rejected = await _rpc(client, access, "_confirm_create_quo_contact", **contact_args)
+            assert rejected["content"][0]["text"].startswith("Cancelled")
+            replay = await _rpc(
+                client,
+                access,
+                "_confirm_create_quo_contact",
+                **{**contact_args, "decision": "approve"},
+            )
+            assert replay["isError"]
             async with engine.begin() as connection:
                 await connection.execute(delete(MCPState).where(MCPState.issuer == origin))
         send.assert_not_awaited()
+        create.assert_not_awaited()
     await engine.dispose()
 
 
