@@ -51,6 +51,9 @@ The Clerk and email boundaries are fakes. No live business data is required.
   `/api/health` probe on the API listener.
 - Set `FASTMCP_SERVER_AUTH_CLERK_DOMAIN`, `FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID`
   and `FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET` for the correct application.
+  Clerk requires a bare hostname here. The API preview template may inherit
+  a value starting with `https://` and an outdated `/api/mcp` origin. Override
+  both on the isolated preview before enabling its listener.
   The client ID must equal `SERNIA_MCP_CLERK_OAUTH_CLIENT_ID`. Use a separate
   development Clerk instance and database for previews.
 - Production is pinned to `mcp.serniacapital.com` and
