@@ -2,12 +2,6 @@ import os
 import re  # Added for normalization function
 from typing import Literal
 
-from dotenv import find_dotenv, load_dotenv
-
-from api.src.open_phone.escalation_delivery import DeliveryReport
-
-load_dotenv(find_dotenv(".env"), override=True)
-
 # from twilio.rest import Client # removed to reduce bundle size
 import logfire
 from fastapi import HTTPException
@@ -19,6 +13,7 @@ from api.src.open_phone.escalation_context import (
     event_time,
     fetch_escalation_history,
 )
+from api.src.open_phone.escalation_delivery import DeliveryReport
 from api.src.open_phone.escalation_policy import (
     ESCALATION_QUESTION as ESCALATION_QUESTION,
 )

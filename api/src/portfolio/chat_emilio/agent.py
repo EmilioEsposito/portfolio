@@ -9,13 +9,10 @@ from dataclasses import dataclass
 
 import httpx
 import logfire
-from dotenv import load_dotenv
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import Instrumentation
 
 from api.src.utils.llm import DEMO_MODEL, demo_model_settings
-
-load_dotenv(".env")
 
 
 @dataclass

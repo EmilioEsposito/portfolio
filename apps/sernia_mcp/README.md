@@ -97,22 +97,22 @@ the API records each change under that person's name with the source
 
 ## Quick start (local dev)
 
-For [local 1Password startup](../../scripts/README.md#local-1password-startup),
-install this service's dependencies with `uv sync --locked` here, then run
-`pnpm mcp-dev` from the repository root. The file-based commands below remain available.
+For [1Password startup](../../scripts/README.md#local-1password-startup), run
+these commands from the repository root. The server requires development OAuth.
 
 ```bash
-cd apps/sernia_mcp
-uv sync                                                          # creates .venv and installs deps
-cp .env.example .env                                             # fill in API keys as needed
-uv run pytest -v                                                 # full test suite (no network)
-SERNIA_MCP_DISABLE_AUTH=true uv run uvicorn sernia_mcp.app:app --host 127.0.0.1 --port 8080  # http://localhost:8080/mcp
+uv sync --project apps/sernia_mcp --locked
+pnpm config:check mcp
+pnpm mcp-dev
 ```
+
+For standalone use, supply process variables explicitly as described in
+[config.py](src/sernia_mcp/config.py). Run `uv run pytest -q -m 'not live'`
+from this directory for the offline suite.
 
 `sernia_mcp.app:app` is the ASGI application — uvicorn loads it directly. The module wires a request-logging middleware so every inbound request surfaces in Logfire.
 
-Quo access uses `QUO_API_KEY_PORTFOLIO` in this service's own `.env` or process
-environment. See the [credential migration and recovery steps](../../api/src/open_phone/README.md#quo-credential-configuration); the backend uses the same variable name.
+Quo access uses `QUO_API_KEY_PORTFOLIO` from the service process. See the [credential migration and recovery steps](../../api/src/open_phone/README.md#quo-credential-configuration); the backend uses the same variable name.
 
 ### Showings
 
@@ -402,7 +402,6 @@ The old `/api/mcp` mount on the FastAPI monorepo (`api/src/sernia_mcp/` + `api/s
 apps/sernia_mcp/
 ├── pyproject.toml               # uv project (own venv, own deps)
 ├── railway_sernia_mcp.json      # Railway deploy config (start command, healthcheck)
-├── .env.example
 ├── src/sernia_mcp/
 │   ├── app.py                   # ASGI entrypoint (uvicorn loads this); wires git_sync lifespan + request-log middleware
 │   ├── server.py                # FastMCP instance + Clerk auth + email-domain authz + Logfire config + /health + /icon.png

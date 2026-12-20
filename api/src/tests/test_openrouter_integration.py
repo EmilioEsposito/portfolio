@@ -3,7 +3,7 @@
 These hit the real OpenRouter API. They require a development `PORTFOLIO_OPENROUTER_API_KEY` and skip otherwise.
 
 Run with:
-    pytest -m live api/src/tests/test_openrouter_integration.py -v -s
+    pnpm api:python -m pytest -m live api/src/tests/test_openrouter_integration.py -v -s
 
 What they pin down — each is something the offline tests can only assert about
 our *request*, not about what OpenRouter actually accepts:
@@ -25,9 +25,6 @@ import os
 import re
 
 import pytest
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=False)
 
 from api.src.sernia_ai.config import WEB_SEARCH_ALLOWED_DOMAINS  # noqa: E402
 from api.src.sernia_ai.model_config import build_run_kwargs  # noqa: E402

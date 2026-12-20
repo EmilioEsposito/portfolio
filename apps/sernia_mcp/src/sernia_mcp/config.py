@@ -1,8 +1,8 @@
 """Environment-driven config for the Sernia MCP server.
 
-Loads ``.env`` once on import. All constants are read from env with sensible
-defaults; unauthenticated local development requires an explicit opt-in. See ``.env.example``
-for the full set of variables.
+The server snapshots process settings at import. Local development uses the
+repository launcher or explicit environment variables. Authentication is required
+unless an isolated local harness explicitly opts out.
 """
 
 from __future__ import annotations
@@ -10,16 +10,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
-
-from dotenv import load_dotenv
-
-# Load .env from CWD only — never walk parent directories. python-dotenv's
-# default ``find_dotenv()`` walks up, which would pick up the monorepo's
-# root `.env` and break the self-contained model. Specifying an explicit
-# path keeps us pinned to ``./.env``; in production (Railway) env vars are
-# set on the service directly and no .env file exists.
-if "SERNIA_MCP_HOSTNAME" not in os.environ:
-    load_dotenv(dotenv_path=".env", override=False)
 
 # ---- Public service URL ----------------------------------------------------
 # What Claude/ChatGPT connect to. Used to construct OAuth redirect URIs.

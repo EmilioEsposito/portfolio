@@ -4,7 +4,7 @@ Live agent tests moved from their service modules under ``api/src/portfolio/``.
 These tests hit real LLM APIs (and, for the graph tests, real downstream
 tools), so they are marked ``live`` and only run when explicitly requested:
 
-    pytest -m live api/src/tests/test_ai_demos_agents.py -v -s
+    pnpm api:python -m pytest -m live api/src/tests/test_ai_demos_agents.py -v -s
 """
 
 import json

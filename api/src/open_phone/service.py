@@ -1,9 +1,5 @@
 import os
 import time
-
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=True)
 from typing import Any
 
 import httpx

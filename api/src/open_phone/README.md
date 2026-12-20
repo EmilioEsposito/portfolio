@@ -142,7 +142,7 @@ so future replays need not reconstruct context from mutable API data.
 
 ```sh
 uv run python -m pytest api/src/tests/test_escalation_assessment.py api/src/tests/test_escalation_context.py api/src/tests/test_jev_escalation.py api/src/tests/test_escalation_tools.py
-uv run python -m pytest api/src/tests/test_jev_escalation.py -m live -x
+pnpm api:python -m pytest api/src/tests/test_jev_escalation.py -m live -x
 ```
 
 The live suite sends 14 synthetic tenant-message examples for assessment only.
@@ -195,7 +195,7 @@ classification, not durable incident-level notification deduplication.
 Run the inference-only comparison (no dispatch, production queries or telemetry):
 
 ```sh
-uv run python -m scripts.eval_escalation_context --output /private/path/fresh-run.json
+pnpm api:python -m scripts.eval_escalation_context --output /private/path/fresh-run.json
 ```
 
 `api/src/tests/eval_data/escalation_history_cases.json` contains 16 synthetic cases
@@ -253,7 +253,7 @@ The previously failing 31-minute case changed from 0/3 to 3/3; the 29- and
 not isolate arithmetic as the sole cause or establish production accuracy.
 
 ```sh
-uv run python -m scripts.eval_escalation_context --model Jev --timing both --repeats 3 --output /private/path/fresh.json
+pnpm api:python -m scripts.eval_escalation_context --model Jev --timing both --repeats 3 --output /private/path/fresh.json
 ```
 
 The runner defaults to computed timing, matching the candidate assessment path.
@@ -471,9 +471,8 @@ For recovery after the rename:
 1. Set `QUO_API_KEY_PORTFOLIO` to the replacement credential in each FastAPI and
    Sernia MCP service environment that will be resumed (production, development,
    and any preview configuration that supplies Quo access).
-2. For local use, set it independently in the root `.env` and
-   `apps/sernia_mcp/.env`, or inject it into each service process. The MCP service
-   does not inherit the root `.env`.
+2. Local API and MCP launchers select the same backend development credential
+   and pass it through their separate allowlists.
 3. Remove `OPEN_PHONE_API_KEY` and `QUO_API_KEY` from those environments once the
    replacement is set. Do not restore revoked values under the new name.
 4. Restart the affected services only when incident recovery is authorized so
@@ -483,7 +482,7 @@ For recovery after the rename:
 Webhook verification uses `QUO_WEBHOOK_SECRET`. Before resuming each FastAPI
 backend, set that variable to its Quo endpoint signing secret, remove
 `OPEN_PHONE_WEBHOOK_SECRET`, and restart when recovery is authorized. Apply the
-same rename in the local root `.env` when needed. The old name has no fallback;
+same rename to the development backend setting when needed. The old name has no fallback;
 startup validation and HMAC verification both require the new name. This secret
 is not needed by the standalone MCP service or frontend.
 

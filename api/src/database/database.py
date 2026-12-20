@@ -5,7 +5,6 @@ from typing import Annotated
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import logfire
-from dotenv import find_dotenv, load_dotenv
 from fastapi import Depends
 from sqlalchemy import MetaData, text
 from sqlalchemy import create_engine as create_sync_engine  # Explicit import for clarity
@@ -17,9 +16,6 @@ from starlette.exceptions import HTTPException
 from api.src.database.preview_binding import check_preview_database
 from api.src.utils.logfire_config import ensure_logfire_configured
 
-# Load .env file if present (for local dev, alembic migrations, worktrees)
-# This is idempotent - won't override existing environment variables
-load_dotenv(find_dotenv(), override=False)
 check_preview_database(os.environ)
 
 ensure_logfire_configured(mode="prod", service_name="fastapi")

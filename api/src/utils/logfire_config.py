@@ -5,7 +5,6 @@ import os
 import warnings
 
 import logfire
-from dotenv import find_dotenv, load_dotenv
 from logfire import LogfireLoggingHandler
 from logfire.sampling import TailSamplingSpanInfo
 from opentelemetry import trace as otel_trace
@@ -39,16 +38,6 @@ class _RuleBasedLoggingHandler(LogfireLoggingHandler):
                 record.levelname = logging.getLevelName(level)
                 break  # First match wins
         super().emit(record)
-
-
-def _load_local_env_if_possible() -> None:
-    # Load local development variables (does not impact preview/production)
-    try:
-        load_dotenv(find_dotenv(".env"), override=True)
-    except PermissionError:
-        # In some sandboxed environments the `.env` file is intentionally not readable.
-        # Production/preview rely on real environment variables, so it's safe to skip.
-        pass
 
 
 def _drop_dbos_sqlalchemy_sys_traces(span_info: TailSamplingSpanInfo) -> float:
@@ -120,8 +109,6 @@ def ensure_logfire_configured(
     _noise_filter = _DropEndedSpanNoise()
     logging.getLogger().addFilter(_noise_filter)
     logging.getLogger("opentelemetry.sdk.trace").addFilter(_noise_filter)
-
-    _load_local_env_if_possible()
 
     env_name = resolve_environment(environment)
 

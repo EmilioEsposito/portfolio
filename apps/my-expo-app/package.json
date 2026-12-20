@@ -3,11 +3,11 @@
   "main": "expo-router/entry",
   "version": "1.0.0",
   "scripts": {
-    "start": "expo start",
+    "start": "EXPO_NO_DOTENV=1 expo start",
     "reset-project": "node ./scripts/reset-project.js",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
-    "web": "expo start --web",
+    "android": "EXPO_NO_DOTENV=1 expo start --android",
+    "ios": "EXPO_NO_DOTENV=1 expo start --ios",
+    "web": "EXPO_NO_DOTENV=1 expo start --web",
     "lint": "expo lint"
   },
   "dependencies": {
@@ -51,7 +51,6 @@
   "devDependencies": {
     "@babel/core": "^7.29.0",
     "@types/react": "~19.0.14",
-    "dotenv": "^16.6.1",
     "eslint": "^9.39.4",
     "eslint-config-expo": "~9.2.0",
     "typescript": "~5.8.3"
