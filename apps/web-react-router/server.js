@@ -142,6 +142,8 @@ export async function proxyToBackend(req, res, targetUrl, logTag) {
     delete headers.host;
 
     const response = await fetch(targetUrl, {
+      // The browser must return to team settings and drop its one-use OAuth cookie.
+      ...(pathname === "/api/sernia-ai/agent-messaging/callback" ? { redirect: "manual" } : {}),
       method: req.method,
       headers,
       body: ["GET", "HEAD"].includes(req.method) ? undefined : req,

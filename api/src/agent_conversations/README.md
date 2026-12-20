@@ -53,6 +53,11 @@ cannot select an agent. Conversations marked `zillow_lead_agent` call
 conversations retain the general continuation path in
 [`sernia_ai/conversation_handler.py`](../sernia_ai/conversation_handler.py).
 
+An incoming [Sernia Relay](../sernia_ai/agent_messaging/README.md) draft has
+a dedicated decision handler. It records the review, limits edits to the text
+and submits at most one final reply to the saved destination. The operations
+agent stays out of that decision. Staff-initiated sharing uses normal approvals.
+
 Zillow approval sends only the approved text to the stored route, or records a
 rejection, or an escalation marked handled, without sending. Its row lock still serializes decisions
 across both URL mounts. It never resumes a model with general tools.

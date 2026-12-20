@@ -35,6 +35,8 @@ class NoAction(BaseModel):
 
 
 from api.src.agent_conversations.identity import AGENT_NAME
+from api.src.sernia_ai.agent_messaging import client as messaging_client
+from api.src.sernia_ai.agent_messaging import tools as messaging_tools
 from api.src.sernia_ai.config import MAIN_AGENT_MODEL, WEB_SEARCH_ALLOWED_DOMAINS, WORKSPACE_PATH
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.instructions import (
@@ -169,13 +171,20 @@ rental_listing_capability = rental_listing_tools()
 # same code the Booking settings tab uses. See tools/showing_tools.py.
 showing_capability = showing_tools()
 
+# No network discovery or extra tools on unconfigured deployments.
+_messaging = messaging_client.configured() is not None
+
 sernia_agent = Agent(
     # `resolve_model` turns the `openrouter:` string into the SerniaOpenRouterModel
     # subclass that records the billed cost, so the fallback default (when the DB
     # lookup is bypassed) is costed like any other run.
     resolve_model(MAIN_AGENT_MODEL),
     deps_type=SerniaDeps,
-    instructions=[STATIC_INSTRUCTIONS, *DYNAMIC_INSTRUCTIONS],
+    instructions=[
+        STATIC_INSTRUCTIONS,
+        *DYNAMIC_INSTRUCTIONS,
+        *([messaging_tools.GUIDE] if _messaging else []),
+    ],
     output_type=[str, NoAction, DeferredToolRequests],  # HITL foundation + silent triggers
     # When the model returns `NoAction` and calls tools in the same response,
     # end the run without running those tools: a silent trigger run must not
@@ -190,6 +199,11 @@ sernia_agent = Agent(
     # adds model requests, never side effects. Output validation keeps 1.
     retries={"tools": 3, "output": 1},
     toolsets=[
+        *(
+            [ErrorLoggingToolset(messaging_tools.toolset, name="agent_messaging")]
+            if _messaging
+            else []
+        ),
         ErrorLoggingToolset(quo_toolset.prefixed("quo"), name="quo"),
         ErrorLoggingToolset(google_toolset.prefixed("google"), name="google"),
         ErrorLoggingToolset(clickup_toolset.prefixed("clickup"), name="clickup"),
