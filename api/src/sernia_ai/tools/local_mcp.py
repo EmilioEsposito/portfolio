@@ -53,7 +53,10 @@ READS = frozenset(
 # Deletion stays behind each client's approval flow.
 TASK_WRITES = frozenset({"quo_create_task", "quo_update_task"})
 THREAD_READS = frozenset({"quo_get_thread_messages", "quo_list_active_sms_threads"})
-ALLOWED = READS | TASK_WRITES | THREAD_READS | {"quo_create_contact"}
+CLICKUP_WRITES = frozenset(
+    {"clickup_create_task", "clickup_update_task", "clickup_set_task_custom_field"}
+)
+ALLOWED = READS | TASK_WRITES | THREAD_READS | CLICKUP_WRITES | {"quo_create_contact"}
 
 
 def configured_tools(value: str) -> frozenset[str]:

@@ -15,6 +15,7 @@ import httpx
 from pydantic_ai import FunctionToolset, RunContext
 from sernia_mcp.core.clickup import format_assignees as _format_assignees
 from sernia_mcp.core.clickup.catalog import ClickUpReads, MaintenanceFields, format_custom_fields
+from sernia_mcp.core.clickup.writes import ClickUpWrites
 
 from api.src.sernia_ai.config import (
     CLICKUP_MAINTENANCE_LIST_ID,
@@ -338,8 +339,42 @@ def _unknown_field_ids_message(unknown: list[str], valid: dict[str, str]) -> str
 
 
 # ---------------------------------------------------------------------------
-# Write tools (require approval)
+# Task writes. Deletion requires approval.
 # ---------------------------------------------------------------------------
+
+
+async def _check_fields(list_id: str, custom_fields: list[dict]) -> str | None:
+    valid = await _list_field_names_by_id(list_id)
+    if valid is not None:
+        unknown = [str(f.get("id")) for f in custom_fields if str(f.get("id")) not in valid]
+        if unknown:
+            return _unknown_field_ids_message(unknown, valid)
+    return None
+
+
+async def _check_task(task_id: str, field_id: str) -> str | None:
+    try:
+        task_resp: httpx.Response | None = await _clickup_request("GET", f"/task/{task_id}")
+    except httpx.HTTPError:
+        task_resp = None
+    if task_resp is not None and task_resp.status_code == 200:
+        list_id = (task_resp.json().get("list") or {}).get("id")
+        valid = await _list_field_names_by_id(str(list_id)) if list_id else None
+        if valid is not None and field_id not in valid:
+            return _unknown_field_ids_message([field_id], valid)
+
+    return None
+
+
+def _writes() -> ClickUpWrites:
+    return ClickUpWrites(
+        request=_clickup_request,
+        error=lambda resp: f"ClickUp API error (HTTP {resp.status_code}): {resp.text[:300]}",
+        invalid=str,
+        due_ms=lambda value: int(datetime.fromisoformat(value).timestamp() * 1000),
+        check_fields=_check_fields,
+        check_task=_check_task,
+    )
 
 
 @clickup_toolset.tool
@@ -369,36 +404,17 @@ async def create_task(
             ``{"id": "<field_uuid>", "value": ...}``. For drop_down fields the
             value must be the option UUID (use get_maintenance_field_options).
     """
-    body: dict = {"name": name}
-    if description is not None:
-        body["description"] = description
-    if status is not None:
-        body["status"] = status
-    if priority is not None:
-        body["priority"] = priority
-    if due_date is not None:
-        # ClickUp expects millisecond Unix timestamp
-        dt = datetime.fromisoformat(due_date)
-        body["due_date"] = int(dt.timestamp() * 1000)
-    if assignee_ids:
-        body["assignees"] = assignee_ids
-    if custom_fields is not None:
-        valid = await _list_field_names_by_id(list_id)
-        if valid is not None:
-            unknown = [str(f.get("id")) for f in custom_fields if str(f.get("id")) not in valid]
-            if unknown:
-                return _unknown_field_ids_message(unknown, valid)
-        body["custom_fields"] = custom_fields
-
-    resp = await _clickup_request("POST", f"/list/{list_id}/task", json=body)
-    if resp.status_code not in (200, 201):
-        return f"ClickUp API error (HTTP {resp.status_code}): {resp.text[:300]}"
-
-    data = resp.json()
-    return (
-        f"Task created: {data.get('name')} (id: {data.get('id')})\n"
-        f"Assignees: {_format_assignees(data)}\n"
-        f"URL: {data.get('url', 'N/A')}"
+    return await call_tool(
+        ctx,
+        _writes().clickup_create_task,
+        list_id=list_id,
+        name=name,
+        description=description,
+        status=status,
+        priority=priority,
+        due_date=due_date,
+        custom_fields=custom_fields,
+        assignee_ids=assignee_ids,
     )
 
 
@@ -426,41 +442,17 @@ async def update_task(
         remove_assignee_ids: ClickUp user IDs to remove. Other assignees are preserved.
         due_date: New due date as ISO string, or empty string to clear.
     """
-    body: dict = {}
-    if name is not None:
-        body["name"] = name
-    if description is not None:
-        body["description"] = description
-    if status is not None:
-        body["status"] = status
-    if priority is not None:
-        body["priority"] = priority
-    if due_date is not None:
-        if due_date == "":
-            body["due_date"] = None
-        else:
-            dt = datetime.fromisoformat(due_date)
-            body["due_date"] = int(dt.timestamp() * 1000)
-
-    if add_assignee_ids or remove_assignee_ids:
-        add = add_assignee_ids or []
-        remove = remove_assignee_ids or []
-        if set(add).intersection(remove):
-            return "The same ClickUp user cannot be both added and removed."
-        body["assignees"] = {"add": add, "rem": remove}
-
-    if not body:
-        return "No fields to update."
-
-    resp = await _clickup_request("PUT", f"/task/{task_id}", json=body)
-    if resp.status_code != 200:
-        return f"ClickUp API error (HTTP {resp.status_code}): {resp.text[:300]}"
-
-    data = resp.json()
-    return (
-        f"Task updated: {data.get('name')} (id: {data.get('id')})\n"
-        f"Assignees: {_format_assignees(data)}\n"
-        f"URL: {data.get('url', 'N/A')}"
+    return await call_tool(
+        ctx,
+        _writes().clickup_update_task,
+        task_id=task_id,
+        name=name,
+        description=description,
+        status=status,
+        priority=priority,
+        due_date=due_date,
+        add_assignee_ids=add_assignee_ids,
+        remove_assignee_ids=remove_assignee_ids,
     )
 
 
@@ -478,22 +470,13 @@ async def set_task_custom_field(
         field_id: The custom field UUID.
         value: The value to set. For drop_down fields use the option UUID.
     """
-    try:
-        task_resp: httpx.Response | None = await _clickup_request("GET", f"/task/{task_id}")
-    except httpx.HTTPError:
-        task_resp = None
-    if task_resp is not None and task_resp.status_code == 200:
-        list_id = (task_resp.json().get("list") or {}).get("id")
-        valid = await _list_field_names_by_id(str(list_id)) if list_id else None
-        if valid is not None and field_id not in valid:
-            return _unknown_field_ids_message([field_id], valid)
-
-    resp = await _clickup_request(
-        "POST", f"/task/{task_id}/field/{field_id}", json={"value": value}
+    return await call_tool(
+        ctx,
+        _writes().clickup_set_task_custom_field,
+        task_id=task_id,
+        field_id=field_id,
+        value=value,
     )
-    if resp.status_code != 200:
-        return f"ClickUp API error (HTTP {resp.status_code}): {resp.text[:300]}"
-    return f"Custom field {field_id} set on task {task_id}."
 
 
 @clickup_toolset.tool(requires_approval=True)

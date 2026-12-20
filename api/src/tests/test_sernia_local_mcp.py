@@ -726,3 +726,63 @@ async def test_thread_reads_group_mismatch_inbox_and_fallback(deps, calls, monke
     assert "STALE" in in_memory[3] and "Dana" in in_memory[3]
     assert events.await_count == 2
     events.assert_awaited_with("CNgroup", max_results=20)
+
+
+async def test_clickup_writes_preserve_field_checks_and_unassigned_tasks(deps, calls, monkeypatch):
+    seen = []
+    ctx = SimpleNamespace(deps=deps)
+
+    async def request(method, path, **kwargs):
+        seen.append((method, path, kwargs.get("json")))
+        if path == "/task/T1" and method == "GET":
+            return httpx.Response(200, json={"list": {"id": "L1"}})
+        if path.endswith("/field"):
+            return httpx.Response(200, json={"fields": [{"id": "CF1", "name": "Unit"}]})
+        return httpx.Response(200, json={"id": "T1", "name": "Fix sink"})
+
+    monkeypatch.setattr(clickup, "_clickup_request", request)
+    monkeypatch.setattr(clickup, "_list_field_ids_cache", {})
+
+    async def run(selection):
+        monkeypatch.setattr(local_mcp, "ENABLED", selection)
+        clickup._list_field_ids_cache.clear()
+        seen.clear()
+        responses = [
+            await clickup.create_task(ctx, "L1", "Fix sink"),
+            await clickup.create_task(ctx, "L1", "Fix sink", custom_fields=[{"id": "typo"}]),
+            await clickup.create_task(
+                ctx,
+                "L1",
+                "Fix sink",
+                custom_fields=[{"id": "CF1", "value": "Café"}],
+                assignee_ids=[8],
+                due_date="2027-02-01T14:00:00-05:00",
+            ),
+            await clickup.update_task(
+                ctx,
+                "T1",
+                name="Fix sink",
+                due_date="",
+                add_assignee_ids=[1],
+                remove_assignee_ids=[7],
+            ),
+            await clickup.update_task(ctx, "T1", add_assignee_ids=[2], remove_assignee_ids=[2]),
+            await clickup.set_task_custom_field(ctx, "T1", "typo", "no"),
+        ]
+        for value in [False, 0, 1.25, "0", None, {"add": [2]}, ["a"]]:
+            responses.append(await clickup.set_task_custom_field(ctx, "T1", "CF1", value))
+        return responses, json.dumps(seen, ensure_ascii=False)
+
+    direct = await run(frozenset())
+    assert not calls
+    assert await run(local_mcp.CLICKUP_WRITES) == direct
+    assert set(calls) == local_mcp.CLICKUP_WRITES
+    assert seen[0] == ("POST", "/list/L1/task", {"name": "Fix sink"})
+    assert "unknown custom field" in direct[0][1] and "unknown custom field" in direct[0][5]
+    assert "both added and removed" in direct[0][4]
+    writes = [row for row in seen if row[0] in {"POST", "PUT"}]
+    assert len(writes) == 10
+    assert writes[2][2]["due_date"] is None
+    assert writes[2][2]["assignees"] == {"add": [1], "rem": [7]}
+    assert writes[3][2]["value"] is False and type(writes[4][2]["value"]) is int
+    assert writes[7][2]["value"] is None
