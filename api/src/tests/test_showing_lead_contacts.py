@@ -499,7 +499,7 @@ async def test_the_writer_says_when_trying_later_may_work(monkeypatch, answer, r
 
 @pytest.mark.asyncio
 async def test_the_writer_looks_a_number_up_afresh(monkeypatch):
-    from api.src.open_phone import service
+    from sernia_mcp.clients import quo as service
 
     held = contact("Quinn Example", PHONE, prop="324", unit="11", role="Lead")
     quo = Quo(

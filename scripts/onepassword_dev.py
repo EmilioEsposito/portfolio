@@ -63,6 +63,17 @@ SECRETS = {
 }
 
 
+# The local integrated listener receives only the development OAuth client
+# from the backend reader. Never forward the standalone internal bearer.
+MCP_OAUTH_KEYS = {
+    name for name in dev_config.MCP_KEYS if name.startswith("FASTMCP_SERVER_AUTH_CLERK_")
+}
+
+
+def embed_mcp(service: str, cloud: bool) -> bool:
+    return service == "api" and not cloud and os.getenv("PORTFOLIO_EMBED_MCP") == "1"
+
+
 class ConfigError(Exception):
     """Only fixed diagnostics can reach the terminal."""
 
@@ -116,7 +127,12 @@ async def read_settings(client: Client, service: str, *, cloud: bool = False) ->
         raise ConfigError(
             "Unexpected or duplicate development setting. Check the service allowlist."
         )
-    values = {e.name: e.value for e in entries if e.name in SECRETS[service]}
+    selected = SECRETS[service]
+    if embed_mcp(service, cloud):
+        selected = selected | MCP_OAUTH_KEYS
+        if not MCP_OAUTH_KEYS <= names:
+            raise ConfigError("Missing development MCP OAuth settings.")
+    values = {e.name: e.value for e in entries if e.name in selected}
     if cloud:
         values.pop("AGENT_MESSAGING_KEY", None)
     if any(not v.strip(" *=\n\t") or "\0" in v for v in values.values()):
@@ -129,7 +145,7 @@ async def read_settings(client: Client, service: str, *, cloud: bool = False) ->
         r"pk_test_[A-Za-z0-9_+-]+={0,2}", values.get("VITE_CLERK_PUBLISHABLE_KEY", "")
     ):
         raise ConfigError("Expected a development Clerk publishable key.")
-    if service == "mcp" and not re.fullmatch(
+    if (service == "mcp" or embed_mcp(service, cloud)) and not re.fullmatch(
         r"[a-z0-9.-]+\.clerk\.accounts\.dev", values.get("FASTMCP_SERVER_AUTH_CLERK_DOMAIN", "")
     ):
         raise ConfigError("Expected a development Clerk OAuth domain.")
@@ -259,6 +275,13 @@ def main() -> int:
             }
         else:
             env = dev_config.environment(service, {**values, **local}, host, "1password")
+        if embed_mcp(service, cloud):
+            env.update({key: values[key] for key in MCP_OAUTH_KEYS})
+            env.update(
+                SERNIA_MCP_HOSTNAME="localhost",
+                SERNIA_MCP_BASE_URL=f"http://localhost:{env['PORT']}",
+                SERNIA_MCP_CLERK_OAUTH_CLIENT_ID=values["FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID"],
+            )
         return dev_config.launch(service, action, env, values, *python_args)
     except (ConfigError, dev_config.ConfigError) as exc:
         print(str(exc), file=sys.stderr)

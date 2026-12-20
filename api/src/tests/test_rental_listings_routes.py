@@ -29,7 +29,11 @@ PERSON = SimpleNamespace(
     id="user_test",
     first_name="Pat",
     last_name="Example",
-    email_addresses=[SimpleNamespace(email_address="pat@serniacapital.com")],
+    email_addresses=[
+        SimpleNamespace(
+            email_address="pat@serniacapital.com", verification=SimpleNamespace(status="verified")
+        )
+    ],
 )
 WHO = "Pat Example <pat@serniacapital.com>"
 

@@ -3,11 +3,11 @@
 How a card works:
 
   1. The model calls an entry tool (``quo_send_sms``). The tool checks the
-     request, keeps it in ``_PENDING`` under a random single-use id, and
+     request, stores it under a random single-use id, and
      answers with a card. Nothing has been sent.
   2. The person clicks Approve or Reject. The card calls a confirm tool
      (``_confirm_send_sms``) with that id and the decision.
-  3. The confirm tool takes the request out of ``_PENDING`` and carries out
+  3. The confirm tool claims the request and carries out
      the decision, once.
 
 What keeps the model away from the confirm tools is the client. They are
@@ -41,9 +41,8 @@ out of ``tools/list`` for every client. That also hid them from the client
 that had to forward the click, so no Approve reached this server. A test now
 asserts that every button on a card calls a listed tool.
 
-``_PENDING`` is in memory: a restart loses what is waiting, and the card then
-says the request is unknown. A request older than ``_PENDING_TTL_SECONDS`` is
-refused.
+The API host persists pending requests across restarts. The standalone
+fallback keeps them in memory. Both refuse expired requests.
 """
 
 from __future__ import annotations
@@ -75,6 +74,7 @@ from prefab_ui.components import (
 )
 from prefab_ui.rx import Rx
 
+from sernia_mcp import persistence
 from sernia_mcp.config import INTERNAL_EMAIL_DOMAIN, local_auth_bypass_enabled
 from sernia_mcp.core.errors import CoreError, NotFoundError, ValidationError
 from sernia_mcp.core.google.gmail import send_email_core
@@ -137,39 +137,67 @@ def _require_cards(doing: str) -> None:
 
 
 def _signed_in_user() -> str:
-    """Who is asking or deciding: their email, or "local" with auth switched off for development."""
+    """Bind durable cards to both the Clerk account and its signed-in email."""
     token = get_access_token()
-    if token is None and local_auth_bypass_enabled():
+    if token is None and persistence.approval_store is None and local_auth_bypass_enabled():
         return "local"
-    if token and (email := (token.claims or {}).get("email")):
-        return str(email).strip().lower()
+    claims = (token.claims or {}) if token else {}
+    email = claims.get("email")
+    if isinstance(email, str) and email.strip():
+        address = email.strip().lower()
+        if persistence.approval_store is None:
+            return address
+        subject = claims.get("sub")
+        if isinstance(subject, str) and subject.strip():
+            return f"{subject}:{address}"
     raise ToolError("Sign in to ask for or decide an approval.")
 
 
-def _queue(kind: str, **request: object) -> str:
+async def _queue(kind: str, **request: object) -> str:
     """Keep a request, under the user who asked, until they decide it. Returns its single-use id."""
     pending_id = uuid.uuid4().hex
-    _PENDING[pending_id] = {
+    record = {
         "type": kind,
         "owner": _signed_in_user(),
         "created_at": time.time(),
         **request,
     }
+    if persistence.approval_store is None:
+        _PENDING[pending_id] = record
+    else:
+        try:
+            await persistence.approval_store.put(pending_id, record, ttl=_PENDING_TTL_SECONDS)
+        except Exception as error:
+            logfire.error("Approval storage write failed ({error})", error=type(error).__name__)
+            raise ToolError("Could not save the approval request. Try again later.") from None
     return pending_id
 
 
-def _take(pending_id: str, kind: str, what: str) -> dict:
+async def _take(pending_id: str, kind: str, what: str) -> dict:
     """The request a decision is for, taken out so it is decided once.
 
     Raises when there is none for this user to decide: unknown, decided
     already, another user's (left in place for its owner), or expired.
     """
-    record = _PENDING.get(pending_id)
+    owner = _signed_in_user()
+    if persistence.approval_store is None:
+        record = _PENDING.get(pending_id)
+        if record and record["type"] == kind and record["owner"] == owner:
+            del _PENDING[pending_id]
+    else:
+        try:
+            record = await persistence.approval_store.take(pending_id, kind=kind, owner=owner)
+        except persistence.ApprovalNotOwned:
+            raise ToolError(f"This {what} was requested by another user.") from None
+        except persistence.ApprovalExpired:
+            raise ToolError(f"This {what} expired. Ask for a new card.") from None
+        except Exception as error:
+            logfire.error("Approval storage claim failed ({error})", error=type(error).__name__)
+            raise ToolError("Could not verify the approval. No action taken.") from None
     if not record or record["type"] != kind:
         raise ToolError(f"This {what} is unknown or already decided. Ask for a new card.")
-    if record["owner"] != _signed_in_user():
+    if record["owner"] != owner:
         raise ToolError(f"This {what} was requested by another user.")
-    del _PENDING[pending_id]
     age = time.time() - record["created_at"]
     if age > _PENDING_TTL_SECONDS:
         raise ToolError(
@@ -275,7 +303,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             raise ToolError(str(e)) from e
         except CoreError as e:
             raise ToolError(f"quo_send_sms failed: {e}") from e
-        pending_id = _queue(
+        pending_id = await _queue(
             "sms",
             group=True,
             to_phones=group.phones,
@@ -296,7 +324,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             raise ToolError(str(e)) from e
         except CoreError as e:
             raise ToolError(f"quo_send_sms failed: {e}") from e
-        pending_id = _queue(
+        pending_id = await _queue(
             "sms",
             to_phone=to_phone,
             message=message,
@@ -330,7 +358,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
 @approvals_app.tool()
 async def _confirm_send_sms(pending_id: str, decision: str) -> str:
     """Called only by the SMS card's buttons. Raises unless the decision was carried out."""
-    request = _take(pending_id, "sms", "text message")
+    request = await _take(pending_id, "sms", "text message")
     is_group = request.get("group", False)
     recipient = request.get("contact_name") or (
         ", ".join(request["to_phones"]) if is_group else request["to_phone"]
@@ -386,7 +414,9 @@ async def google_send_email(to: list[str], subject: str, body: str) -> PrefabApp
         raise ToolError("to[] is empty")
 
     all_internal = all(addr.strip().lower().endswith(f"@{INTERNAL_EMAIL_DOMAIN}") for addr in to)
-    pending_id = _queue("email", to=list(to), subject=subject, body=body, all_internal=all_internal)
+    pending_id = await _queue(
+        "email", to=list(to), subject=subject, body=body, all_internal=all_internal
+    )
 
     audience = f"INTERNAL (all @{INTERNAL_EMAIL_DOMAIN})" if all_internal else "EXTERNAL"
     with Card(css_class="max-w-xl") as view:
@@ -412,7 +442,7 @@ async def google_send_email(to: list[str], subject: str, body: str) -> PrefabApp
 @approvals_app.tool()
 async def _confirm_send_email(pending_id: str, decision: str) -> str:
     """Called only by the email card's buttons. Raises unless the decision was carried out."""
-    request = _take(pending_id, "email", "email")
+    request = await _take(pending_id, "email", "email")
     if decision != "approve":
         return f"Cancelled email {request['subject']!r} (decision={decision!r})."
     try:
@@ -439,7 +469,7 @@ async def quo_delete_task(task_id: tasks.TaskId) -> PrefabApp:
     _signed_in_user()  # refused before the task is looked up
     async with task_client() as client:
         task = await tasks.get_task(client, task_id)
-    pending_id = _queue("quo_delete_task", task_id=task_id)
+    pending_id = await _queue("quo_delete_task", task_id=task_id)
     with Card(css_class="max-w-xl") as view:
         with CardHeader():
             CardTitle("Delete this Quo task?")
@@ -464,7 +494,7 @@ async def quo_delete_task(task_id: tasks.TaskId) -> PrefabApp:
 @approvals_app.tool()
 async def _confirm_delete_quo_task(pending_id: str, decision: str) -> str:
     """Called only by the deletion card's buttons. Applies the decision once."""
-    request = _take(pending_id, "quo_delete_task", "task deletion")
+    request = await _take(pending_id, "quo_delete_task", "task deletion")
     if decision != "approve":
         return "Quo task deletion cancelled."
     async with task_client() as client:

@@ -33,7 +33,7 @@ production telemetry.
 | --- | --- |
 | [`apps/web-react-router/`](apps/web-react-router/README.md) | React Router web app: the portfolio and demos (eesposito.com), Sernia's public pages, and the team's signed-in pages at serniacapital.com/team. |
 | [`api/`](api/README.md) | FastAPI backend, integrations, agents, and scheduled jobs. |
-| [`apps/sernia_mcp/`](apps/sernia_mcp/README.md) | Independent MCP service with Clerk OAuth and its own dependencies. |
+| [`apps/sernia_mcp/`](apps/sernia_mcp/README.md) | Private Clerk OAuth server with a standalone deployment and [optional API host](api/src/sernia_mcp_host/README.md). |
 | [`apps/my-expo-app/`](apps/my-expo-app/README.md) | Expo / React Native client. |
 | [`packages/`](packages/) | Shared pnpm workspace packages. |
 | [`scripts/`](scripts/README.md) | Development configuration and worktree tooling. |

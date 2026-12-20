@@ -1,21 +1,17 @@
-"""OpenPhone (Quo) HTTP client + minimal contact helpers.
-
-Vendored from api/src/open_phone/service.py and api/src/tool_core/quo/_client.py.
-Drops the DB-backed sync helpers and the upsert path the monorepo uses — we
-only need read + send for MCP tools.
-"""
+"""Shared Quo contact cache and standalone client. The API supplies its own client factory."""
 
 from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 
 import httpx
 import logfire
 
 _CONTACT_CACHE_TTL = 300  # 5 minutes
 _contact_cache: list[dict] = []
-_cache_ts: float = 0.0
+_cache_ts: float = float("-inf")
 
 
 def build_quo_client() -> httpx.AsyncClient:
@@ -38,7 +34,11 @@ def build_quo_client() -> httpx.AsyncClient:
     )
 
 
-async def get_all_contacts(client: httpx.AsyncClient | None = None) -> list[dict]:
+async def get_all_contacts(
+    client: httpx.AsyncClient | None = None,
+    *,
+    client_factory: Callable[[], httpx.AsyncClient] | None = None,
+) -> list[dict]:
     """Return all OpenPhone contacts, cached for ``_CONTACT_CACHE_TTL`` seconds."""
     global _contact_cache, _cache_ts
 
@@ -64,7 +64,7 @@ async def get_all_contacts(client: httpx.AsyncClient | None = None) -> list[dict
     if client is not None:
         all_contacts = await _fetch(client)
     else:
-        async with build_quo_client() as c:
+        async with (client_factory or build_quo_client)() as c:
             all_contacts = await _fetch(c)
 
     _contact_cache = all_contacts
@@ -76,7 +76,7 @@ async def get_all_contacts(client: httpx.AsyncClient | None = None) -> list[dict
 def invalidate_contact_cache() -> None:
     """Force a refresh on next access. Call after any contact mutation."""
     global _cache_ts
-    _cache_ts = 0
+    _cache_ts = float("-inf")
 
 
 async def find_contacts_by_phone(

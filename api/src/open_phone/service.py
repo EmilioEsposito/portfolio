@@ -10,21 +10,14 @@ import httpx
 import logfire
 import requests
 from fastapi import HTTPException
+from sernia_mcp.clients import quo as contacts
+from sernia_mcp.clients.quo import invalidate_contact_cache as invalidate_contact_cache
 from sqlalchemy import select
 
 from api.src.contact.models import Contact
 from api.src.contact.service import ContactCreate, create_contact, get_contact_by_slug
 from api.src.database.database import AsyncSessionFactory
 from api.src.google.sheets import get_sheet_as_json
-
-# ---------------------------------------------------------------------------
-# TTL-cached contact store (central — used by tools + triggers)
-# ---------------------------------------------------------------------------
-
-_CONTACT_CACHE_TTL = 300  # 5 minutes
-_contact_cache: list[dict] = []
-_cache_ts: float = 0.0
-
 
 # The AI line's actual phone number (E.164), looked up once via the API and
 # cached for the process lifetime. Used by the webhook circular-trigger guard
@@ -98,45 +91,7 @@ async def get_all_contacts(client: httpx.AsyncClient | None = None) -> list[dict
 
     If *client* is None, a temporary client is created for the request.
     """
-    global _contact_cache, _cache_ts
-
-    if _contact_cache and (time.monotonic() - _cache_ts) < _CONTACT_CACHE_TTL:
-        return _contact_cache
-
-    async def _fetch(c: httpx.AsyncClient) -> list[dict]:
-        contacts: list[dict] = []
-        page_token: str | None = None
-        while True:
-            params: dict = {"maxResults": 50}
-            if page_token:
-                params["pageToken"] = page_token
-            resp = await c.get("/v1/contacts", params=params)
-            resp.raise_for_status()
-            data = resp.json()
-            contacts.extend(data.get("data", []))
-            page_token = data.get("nextPageToken")
-            if not page_token:
-                break
-        return contacts
-
-    if client is not None:
-        all_contacts = await _fetch(client)
-    else:
-        async with _openphone_client() as c:
-            all_contacts = await _fetch(c)
-
-    _contact_cache = all_contacts
-    _cache_ts = time.monotonic()
-    logfire.info("openphone contact cache refreshed", count=len(all_contacts))
-    return all_contacts
-
-
-def invalidate_contact_cache() -> None:
-    """Force a cache refresh on next access (e.g. after contact create/update)."""
-    global _cache_ts
-    # Not 0: ``time.monotonic()`` counts from boot, so on a machine up for less
-    # than the TTL a timestamp of 0 still reads as fresh.
-    _cache_ts = float("-inf")
+    return await contacts.get_all_contacts(client, client_factory=_openphone_client)
 
 
 async def find_contacts_by_phone(

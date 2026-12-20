@@ -44,7 +44,7 @@ from mcp.types import Icon
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse
 
-from sernia_mcp import __version__
+from sernia_mcp import __version__, persistence
 from sernia_mcp.auth import SerniaAuthMiddleware, require_allowed_email_domain
 from sernia_mcp.bearer import (
     BearerOnlyProvider,
@@ -52,7 +52,6 @@ from sernia_mcp.bearer import (
     internal_bearer_configured,
 )
 from sernia_mcp.config import (
-    PRODUCTION_BASE_URL,
     SERNIA_MCP_BASE_URL,
     SERNIA_MCP_DISABLE_AUTH,
     clerk_oauth_configured,
@@ -64,20 +63,15 @@ from sernia_mcp.config import (
 
 _ICON_PATH = Path(__file__).parent / "static" / "icon.png"
 
-# Configure Logfire once at module import. With LOGFIRE_TOKEN set this ships
-# traces to the `sernia-mcp` service in the Logfire portfolio project; without
-# it the call is a no-op (no warning, no telemetry).
-logfire.configure(
-    service_name="sernia-mcp",
-    environment=os.environ.get("RAILWAY_ENVIRONMENT_NAME") or "local",
-    send_to_logfire="if-token-present",
-)
-# httpx instrumentation covers upstream calls (Quo, ClickUp, Google, Clerk).
-logfire.instrument_httpx()
-# Capture stdlib logging — FastMCP, Starlette, mcp-python-sdk all use it. This
-# is the only way to see internal auth-flow errors (e.g. token validation,
-# audience mismatch) since those don't go through httpx.
-logging.getLogger().addHandler(LogfireLoggingHandler(level=logging.INFO))
+# The embedded listener inherits the API's logging and tracing setup.
+if persistence.clerk_provider is None:
+    logfire.configure(
+        service_name="sernia-mcp",
+        environment=os.environ.get("RAILWAY_ENVIRONMENT_NAME") or "local",
+        send_to_logfire="if-token-present",
+    )
+    logfire.instrument_httpx()
+    logging.getLogger().addHandler(LogfireLoggingHandler(level=logging.INFO))
 
 
 def _build_auth_provider(*, base_url: str | None = None):
@@ -90,7 +84,6 @@ def _build_auth_provider(*, base_url: str | None = None):
       - ``BearerOnlyProvider`` (bearer only): no OAuth UI; service-to-service.
       - Missing or incomplete configuration raises before an HTTP app is built.
     """
-    from fastmcp.server.auth.jwt_issuer import derive_jwt_key
     from fastmcp.server.auth.providers.clerk import ClerkProvider
 
     validate_clerk_configuration()
@@ -119,36 +112,16 @@ def _build_auth_provider(*, base_url: str | None = None):
     client_secret = os.environ["FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET"]
     base_url = base_url or os.environ["SERNIA_MCP_BASE_URL"]
 
-    if not bearer_on:
-        # FastMCP selects its encrypted OAuth store from the signing key.
-        # Leave the Railway key untouched. Give the new issuer independent
-        # registrations, authorization codes and refresh tokens on the same volume.
-        signing_key = None
-        if base_url.rstrip("/") == PRODUCTION_BASE_URL:
-            signing_key = derive_jwt_key(
-                high_entropy_material=client_secret,
-                salt=f"fastmcp-jwt-signing-key:{PRODUCTION_BASE_URL}",
-            )
-        return ClerkProvider(
-            jwt_signing_key=signing_key,
-            domain=domain,
-            client_id=client_id,
-            client_secret=client_secret,
-            base_url=base_url,
-            enable_cimd=True,
-        )
-
-    # Clerk + bearer: subclass at runtime to keep all of ClerkProvider's
-    # OAuth-proxy machinery (DCR, callbacks, metadata) and only intercept
-    # ``verify_token`` so the bearer path is checked first.
     class BearerClerkProvider(BearerTokenMixin, ClerkProvider):
-        pass
+        """Development-only bearer fallback alongside Clerk."""
 
-    return BearerClerkProvider(
+    provider = BearerClerkProvider if bearer_on else persistence.clerk_provider or ClerkProvider
+    return provider(
         domain=domain,
         client_id=client_id,
         client_secret=client_secret,
         base_url=base_url,
+        jwt_signing_key=persistence.signing_key(base_url=base_url, client_secret=client_secret),
         enable_cimd=True,
     )
 

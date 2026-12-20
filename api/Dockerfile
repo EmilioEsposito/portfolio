@@ -29,6 +29,8 @@ ENV PATH="$VENV_PATH/bin:$PATH"
 
 # Copy project files
 COPY pyproject.toml uv.lock README.md ./
+COPY apps/sernia_mcp/pyproject.toml apps/sernia_mcp/README.md ./apps/sernia_mcp/
+COPY apps/sernia_mcp/src/ ./apps/sernia_mcp/src/
 COPY api/ ./api/
 COPY alembic.ini ./
 
