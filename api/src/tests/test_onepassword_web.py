@@ -106,6 +106,27 @@ def test_mixed_check_does_not_give_bootstrap_credentials_to_uv(monkeypatch):
     assert run.call_args.kwargs["env"] == {"PATH": "/fake"}
 
 
+def test_web_opt_in_preserves_api_oauth_log_protection(monkeypatch, tmp_path):
+    monkeypatch.setattr(dev_config, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        dev_config.os,
+        "environ",
+        {
+            "PORTFOLIO_WEB_CONFIG_SOURCE": "1password",
+            "AGENT_MESSAGING_ENVIRONMENT": "local",
+            **dict.fromkeys(dev_config.REQUIRED["api"], "configured"),
+        },
+    )
+    run = Mock(return_value=0)
+    monkeypatch.setattr(dev_config, "run", run)
+    monkeypatch.setattr(dev_config, "web_pilot", Mock(side_effect=AssertionError))
+    assert dev_config.main(["api", "start"]) == 0
+    command, _, child, _ = run.call_args.args
+    assert "uvicorn" in command and "--no-access-log" in command
+    assert child["PORTFOLIO_CONFIG_SOURCE"] == "local"
+    assert "PORTFOLIO_WEB_CONFIG_SOURCE" not in child
+
+
 def configure_pilot(monkeypatch):
     monkeypatch.setitem(sys.modules, "dev_config", dev_config)
     monkeypatch.setitem(sys.modules, "worktree", worktree)
