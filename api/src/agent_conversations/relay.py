@@ -60,9 +60,11 @@ async def include_relay_replies(
 def hide_answered_receipts(messages: list[dict]) -> None:
     """Hide only a generated, now-stale delivery status directly after its answered tool."""
     receipt = None
+    visible = []
     for message in messages:
         if message["role"] != "assistant":
             receipt = None
+            visible.append(message)
             continue
         kept = []
         for part in message["parts"]:
@@ -74,7 +76,12 @@ def hide_answered_receipts(messages: list[dict]) -> None:
             if part["type"] == "tool-agent_share" and isinstance(out := part.get("output"), dict):
                 if out.get("untrusted_reply"):
                     receipt = out.get("receipt")
-        message["parts"] = kept
+        # The adapter can put the receipt in a separate assistant turn. Do not
+        # leave an empty avatar when the reply replaces that entire turn.
+        if kept or not message["parts"]:
+            message["parts"] = kept
+            visible.append(message)
+    messages[:] = visible
 
 
 _PREFIX = "Incoming agent message from "

@@ -549,6 +549,7 @@ async def test_answers_follow_approved_questions_across_restarts_and_retries(api
                 assert [p["tool_call_id"] for p in displayed["pending"]] == (
                     ["pending"] if chat == chats[0] else []
                 )
+                assert all(m["parts"] for m in displayed["messages"])
                 parts = [p for m in displayed["messages"] for p in m["parts"]]
                 results = [p["output"] for p in parts if p.get("type") == "tool-agent_share"]
                 assert [item["untrusted_reply"]["text"] for item in results] == expected
