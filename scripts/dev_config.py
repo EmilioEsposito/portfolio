@@ -49,6 +49,18 @@ BACKEND_PORT GOOGLE_OAUTH_REDIRECT_URI WORKSPACE_PATH BACKGROUND_AUTOMATION_ENAB
 AGENT_MESSAGING_ENVIRONMENT AGENT_MESSAGING_OWNER_ID AGENT_MESSAGING_KEY
 AGENT_MESSAGING_ORIGIN AGENT_MESSAGING_PUBLIC_ORIGIN SERNIA_AI_LOCAL_MCP_TOOLS""".split()
 )
+# Optional operator-provided inputs for one-off local scripts and explicitly live
+# tests. Never pass these to servers, web, MCP, or another repository in Cloud.
+SCRIPT_INPUTS = {
+    "TEST_DELEGATION_EMAIL",
+    "TEST_QUO_CALL_THREAD_PHONE",
+    "TEST_QUO_GROUP_THREAD_PHONES",
+    "QUO_LIVE_GROUP_SMS_TEST",
+    "TEST_INTERNAL_SMS_PHONE",
+    "TEST_INTERNAL_SMS_PHONE_2",
+    "SHOWING_TEST_EMAILS",
+    "SHOWING_TEST_PHONES",
+}
 REQUIRED = {
     "api": set(
         """DATABASE_URL DATABASE_URL_UNPOOLED CLERK_SECRET_KEY SESSION_SECRET_KEY
@@ -236,13 +248,22 @@ def resolve(
     if source == "railway":
         values = fetch(service, host)
     else:
-        from dotenv import dotenv_values
-
-        path = ROOT / ".env" if service == "api" else ROOT / "apps/web-react-router/.env"
-        # No shell evaluation or cross-service variable interpolation.
-        values = {k: v for k, v in dotenv_values(path, interpolate=False).items() if v is not None}
+        # Unconfigured clones accept explicit process inputs only.
         allowed = API_KEYS if service == "api" else WEB_KEYS
-        values.update({k: v for k, v in host.items() if k in allowed})
+        values = {k: v for k, v in host.items() if k in allowed}
+    if (ROOT / ".git").is_file() and not (
+        codex_cloud(host) or other_hosted(host) or host.get("CI") in ("1", "true")
+    ):
+        if __package__:
+            from scripts import worktree
+        else:
+            import worktree
+        try:
+            state = worktree.linked_settings(worktree.Checkout.find(ROOT))
+        except worktree.WorktreeError as exc:
+            raise ConfigError(str(exc)) from None
+        if state:
+            host = {**host, **worktree.routing(service, state)}
     return environment(service, values, host, source), values
 
 
@@ -372,6 +393,8 @@ def launch(
     if action == "python":
         if service != "api" or not python_args:
             raise ConfigError("Supply API Python arguments after --.")
+        if not (codex_cloud(dict(os.environ)) or other_hosted(dict(os.environ))):
+            env.update({key: os.environ[key] for key in SCRIPT_INPUTS if key in os.environ})
         command = [str(ROOT / ".venv/bin/python"), *python_args]
         cwd = ROOT
     elif action == "migrate":
@@ -428,6 +451,9 @@ def launch(
     private = private_values(
         {**values, **env, "RAILWAY_MCP_TOKEN": os.getenv("RAILWAY_MCP_TOKEN", "")}
     )
+    private.update(
+        {k: env[k] for k in SCRIPT_INPUTS if k in env and k != "QUO_LIVE_GROUP_SMS_TEST"}
+    )
     return run(command, cwd, env, private)
 
 
@@ -452,6 +478,8 @@ def onepassword(service: str, action: str, host: dict[str, str], *python_args: s
         if k in BASELINE or k in {"VITE_PORT", "BACKEND_PORT", "PORT", "MCP_PORT"}
     }
     if service == "api" and not codex_cloud(host):
+        if action == "python":
+            clean.update({k: host[k] for k in SCRIPT_INPUTS if k in host})
         if host.get("PORTFOLIO_EMBED_MCP") == "1":
             clean["PORTFOLIO_EMBED_MCP"] = "1"
         if host.get("SERNIA_AI_LOCAL_MCP_TOOLS"):

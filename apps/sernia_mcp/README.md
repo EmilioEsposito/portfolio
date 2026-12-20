@@ -2,14 +2,15 @@
 
 HTTP [Model Context Protocol](https://modelcontextprotocol.io/) server exposing a curated subset of Sernia Capital tools to remote AI harnesses (Claude Desktop, Claude.ai custom connectors, ChatGPT, etc.).
 
-Self-contained Python service, deployable as its own Railway service with separate production and development endpoints. Uses [FastMCP](https://gofastmcp.com/) with Clerk OAuth for auth and the [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) extension for human-in-the-loop approvals on destructive sends.
+In ChatGPT and Claude, choose **Sernia Capital**. Both connect to
+`https://mcp.serniacapital.com/mcp`. The [FastAPI host](../../api/src/sernia_mcp_host/README.md)
+runs [FastMCP](https://gofastmcp.com/) with Clerk OAuth and
+[MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) approval
+cards. The development service runs the same Python package standalone.
 
 > **Design intent:** read-mostly with a small, gated surface for writes. What a write needs depends on what a mistake costs. A change that stays inside the team and can be put back (a rental listing, a task, an email draft) is saved at once; whether the person is asked first is the client's setting, not this service's. An action that reaches people outside the team or cannot be undone (an SMS, an email, a deletion) waits for a click on an Approve / Reject card. See [Approval cards](#approval-cards) for what a card does and does not guarantee.
 
-The [optional FastAPI host](../../api/src/sernia_mcp_host/README.md) runs this
-same package on a dedicated hostname with direct listing and showing calls and
-durable encrypted state. The standalone service retains its HTTP adapters and
-volume for the current deployment, older issuers and rollback.
+
 
 ## Tools
 
@@ -49,12 +50,13 @@ The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that 
 
 ### Rental listings
 
-The same five tools and parameter names as the Sernia agent's. Each unit's listing (the next lease on offer, the Zillow ad's description, public facts, internal
-notes) is what the Zillow lead agent answers leads from. The data lives in
-the API's database, which this service does not reach: the tools call
-`/api/rental-listings` with the signed-in user's own Clerk OAuth token, and
-the API records each change under that person's name with the source
-"Sernia MCP".
+The Zillow lead agent draws on each unit’s listing, which includes the next
+lease, ad copy, public facts and internal notes. The five MCP tools use the
+same names and parameters as the Sernia agent’s tools. The API stores the
+data in Postgres. In production, MCP calls the listing handlers directly.
+Standalone development calls `/api/rental-listings` over HTTP. Both paths
+verify the user's Clerk OAuth token and attribute changes to that person
+with the source "Sernia MCP".
 
 | Tool | Kind | Notes |
 |------|------|-------|
@@ -81,10 +83,9 @@ the API records each change under that person's name with the source
 - An off-market date that cancels booked showings is refused: saving it texts
   the people booked, and only the Rental Listings screen collects a person's
   confirmation of that.
-- Configuration: `SERNIA_MCP_API_BASE_URL` on this service (empty turns the
-  tools off), and `SERNIA_MCP_CLERK_OAUTH_CLIENT_ID` on the API, set to this
-  service's `FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID`. Without the second, the
-  API refuses the tools' calls.
+- On the API, `SERNIA_MCP_CLERK_OAUTH_CLIENT_ID` must match the MCP
+  application's `FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID`. Standalone development
+  also needs `SERNIA_MCP_API_BASE_URL` to enable the HTTP adapter.
 
 ### ClickUp
 
@@ -97,30 +98,30 @@ the API records each change under that person's name with the source
 
 ## Quick start (local dev)
 
-For [local 1Password startup](../../scripts/README.md#local-1password-startup),
-install this service's dependencies with `uv sync --locked` here, then run
-`pnpm mcp-dev` from the repository root. The file-based commands below remain available.
+For [1Password startup](../../scripts/README.md#local-1password-startup), run
+these commands from the repository root. The server requires development OAuth.
 
 ```bash
-cd apps/sernia_mcp
-uv sync                                                          # creates .venv and installs deps
-cp .env.example .env                                             # fill in API keys as needed
-uv run pytest -v                                                 # full test suite (no network)
-SERNIA_MCP_DISABLE_AUTH=true uv run uvicorn sernia_mcp.app:app --host 127.0.0.1 --port 8080  # http://localhost:8080/mcp
+uv sync --project apps/sernia_mcp --locked
+pnpm config:check mcp
+pnpm mcp-dev
 ```
+
+For standalone use, supply process variables explicitly as described in
+[config.py](src/sernia_mcp/config.py). Run `uv run pytest -q -m 'not live'`
+from this directory for the offline suite.
 
 `sernia_mcp.app:app` is the ASGI application — uvicorn loads it directly. The module wires a request-logging middleware so every inbound request surfaces in Logfire.
 
-Quo access uses `QUO_API_KEY_PORTFOLIO` in this service's own `.env` or process
-environment. See the [credential migration and recovery steps](../../api/src/open_phone/README.md#quo-credential-configuration); the backend uses the same variable name.
+Quo access uses `QUO_API_KEY_PORTFOLIO` from the service process. See the [credential migration and recovery steps](../../api/src/open_phone/README.md#quo-credential-configuration); the backend uses the same variable name.
 
 ### Showings
 
-The same three tools and parameter names as the Sernia agent's, minus its
-`effect` argument. Tour times and booked showings live in the API's booking
-service: the tools call `/api/showing-bookings/mcp` with the signed-in user's
-Clerk OAuth token, and a booking is recorded as taken by that person "(via
-Sernia MCP)".
+The three MCP tools match the Sernia agent's tools except for the agent's
+`effect` argument. The API booking service stores tour times and reservations.
+Production calls its handlers directly. Standalone development calls
+`/api/showing-bookings/mcp` over HTTP. Both paths record the signed-in user
+as the person who took the booking via Sernia MCP.
 
 | Tool | Kind | Notes |
 |------|------|-------|
@@ -139,8 +140,7 @@ Sernia MCP)".
 - No tool for another host or for who came, in either harness: a person does
   those on the Booking settings tab. To move someone, book the new time, then
   remove them from the old showing.
-- Configuration is the rental listing tools': `SERNIA_MCP_API_BASE_URL` here,
-  `SERNIA_MCP_CLERK_OAUTH_CLIENT_ID` on the API.
+- Use the same client and adapter settings as [rental listings](#rental-listings).
 
 ### Browser-based approval testing
 
@@ -246,18 +246,16 @@ Whitespace-only values count as missing; configured bearer tokens shorter than
 
 ### Local-dev auth bypass
 
-For local exploration with the MCP Inspector or curl, set:
+VS Code’s **Sernia MCP Server** runs `pnpm mcp-dev` with development OAuth.
+The separate **Approval Card Harness** uses mocked sends and local auth bypass.
+To run that harness manually from `apps/sernia_mcp/`, use the
+[browser testing instructions](#browser-based-approval-testing).
 
-```bash
-SERNIA_MCP_DISABLE_AUTH=true
-```
-
-This explicitly enables unauthenticated mode even when Clerk is configured.
+The harness command sets `SERNIA_MCP_DISABLE_AUTH=true` for that process only.
 It requires a loopback `SERNIA_MCP_BASE_URL` (the default is `http://localhost:8080`)
 and no Railway deployment metadata. Any Railway environment, project, service,
 deployment, replica, or domain marker prevents bypass, including empty markers.
 Bind local unauthenticated servers to `127.0.0.1` and do not expose them through a tunnel.
-The VS Code "Sernia MCP Server" launcher sets the flag automatically.
 
 `/health` reports the active authentication mode. If the actual auth provider is
 missing outside explicit local mode, it returns HTTP 503 with `status: error`.
@@ -271,7 +269,6 @@ Source of confusion: the OAuth flow has two redirect URIs in play. Only the firs
 
 ```
 https://mcp.serniacapital.com/auth/callback   # production
-https://sernia-fastmcp-production.up.railway.app/auth/callback  # existing production clients
 https://dev.mcp.sernia.ai/auth/callback       # dev environment
 http://localhost:8080/auth/callback           # local, only if testing the full OAuth flow
 ```
@@ -332,67 +329,46 @@ curl https://mcp.serniacapital.com/.well-known/oauth-protected-resource/mcp | jq
 
 ## Deployment (Railway)
 
-The `sernia-fastmcp` service has separate production and development instances.
-Both build `apps/sernia_mcp/Dockerfile` with root directory `/apps/sernia_mcp`.
-Production follows `main`; development follows `dev`. Health checks use `/health`.
+| Environment | Railway service | Connector URL | Health probe |
+| --- | --- | --- | --- |
+| Production | `fastapi` | `https://mcp.serniacapital.com/mcp` | `/api/health` on the API host and `/health` on the MCP host |
+| Development | `sernia-fastmcp` | `https://dev.mcp.sernia.ai/mcp` | `/health` |
 
-| Environment | Canonical MCP endpoint | Idle behavior |
-| --- | --- | --- |
-| Production | `https://mcp.serniacapital.com/mcp` | Always on |
-| Development | `https://dev.mcp.sernia.ai/mcp` | Railway sleep enabled |
+Production follows `main`. Cloudflare points the dedicated MCP hostname to
+the API service on Railway. That hostname selects the MCP routes and owns
+OAuth discovery. Keep the connector URL on this hostname. The ordinary API
+hostname does not serve MCP discovery. Development follows `dev`, builds
+`apps/sernia_mcp/Dockerfile` and sleeps when idle.
 
-### Production hostname migration
+### Production checks
 
-Railway terminates TLS for `mcp.serniacapital.com` and forwards requests to port 8080.
-Cloudflare holds the DNS-only routing CNAME and Railway ownership TXT record. Set
-`SERNIA_MCP_BASE_URL=https://mcp.serniacapital.com` only after both Clerk
-callbacks are registered and the dual-host release is deployed. In production
-this activates two OAuth providers on one stateless server. The original
-Railway URL retains its issuer, audience, signing key and encrypted store.
-The existing `mcp.sernia.ai` alias still advertises Railway. The new issuer
-uses a distinct, stable FastMCP key derivation salt so registrations, codes
-and refresh tokens stay separate. Preserve this salt when retiring legacy routing.
-
-For each issuer, verify that `POST /mcp` returns a direct 401 without a token,
-that the advertised resource URL ends in `/mcp` on the same host, and that
-the authorization server's issuer includes the trailing slash. Reauthorize
-ChatGPT and Claude against the new URL. Where a client locks the URL, connect
-a replacement before retiring its original entry. Check a read-only tool and
-any saved references to the old connector ID before removing it. Keep both
-callbacks and the existing volume until all dependent clients have migrated.
-Rolling the base URL back to Railway restores the previous single issuer and
-interrupts new connections, so keep the dual-host build for normal rollbacks.
-
-Production is OAuth-only, with a separate confidential Clerk OAuth application in
-the production Clerk instance. Its callback is the canonical base URL plus
-`/auth/callback`; `serniacapital.com` is the exact allowed email domain. Do not deliver
-the backend Clerk admin key or the development internal bearer token to production.
-Use client-managed OAuth for the production URL. Leave Authorization headers unset. Development remains available for
-explicit testing; do not configure background clients to poll it unnecessarily.
-
-A dedicated production volume is mounted at `/data`. Set `FASTMCP_HOME=/data/fastmcp`
-and `SERNIA_MCP_WORKSPACE_PATH=/data/workspace`. The encrypted OAuth store must survive
-redeployments, and must not be copied from development. Its directories are 0700 and
-files are 0600. The production start command sets a private umask before uvicorn:
-
-```sh
-sh -c 'umask 077; exec uvicorn sernia_mcp.app:app --host 0.0.0.0 --port "${PORT:-8080}"'
-```
-
-Keep the Clerk client secret stable across ordinary deployments: FastMCP derives
-its signing and storage keys from it. Deliberate rotation requires a new recovery
-cycle and client reauthorization. Credential capture/delivery belongs in the
-[credential playbook](../../docs/credentials/README.md), not in checked-in values.
-
-### Single source of MCP truth
-
-The old `/api/mcp` mount on the FastAPI monorepo (`api/src/sernia_mcp/` + `api/src/tool_core/`) was removed in the same change that introduced this service — the standalone service is the MCP listener in each environment. The React Router OAuth-metadata proxy hack that supported the nested mount is also gone.
+- Follow the [host guide](../../api/src/sernia_mcp_host/README.md) for the
+  API settings. The production Clerk application accepts only
+  `https://mcp.serniacapital.com/auth/callback`. Use client-managed OAuth and
+  the `serniacapital.com` email allowlist. Leave custom authorization headers
+  unset. Never supply the development bearer token or Clerk backend admin
+  key as an MCP credential.
+- Verify an unsigned `POST /mcp` returns 401 without a redirect. Check that
+  the protected resource is `https://mcp.serniacapital.com/mcp` and the issuer
+  is `https://mcp.serniacapital.com/` including its trailing slash.
+- In both clients, ask **Sernia Capital** to run `rental_listing_history` for
+  a synthetic unit and `list_message_templates`. Confirm both requests reach
+  `fastapi`. The old **Sernia AI** connector and `mcp.sernia.ai` are retired.
+- Keep the Clerk client secret and signing salt stable. The API stores encrypted
+  grants and pending cards in Postgres. Rotating the secret requires client
+  reauthorization. Follow the [rollback guide](../../api/src/sernia_mcp_host/STORAGE.md#production-rollback)
+  and [credential playbook](../../docs/credentials/README.md#production-mcp-routing)
+  for recovery. Never route traffic to an archived issuer or restore its grants.
 
 ## Workspace storage
 
-`MEMORY.md` and `skills/<name>/SKILL.md` live in `SERNIA_MCP_WORKSPACE_PATH`, which is **git-backed** to the private `EmilioEsposito/sernia-knowledge` repo. Both this service AND the Sernia AI agent (in `api/`) clone, pull, and push to the same repo, so edits flow between them transparently.
+`MEMORY.md` and `skills/<name>/SKILL.md` are backed by the private
+`EmilioEsposito/sernia-knowledge` repo. In production the API initializes one
+checkout for MCP and the Sernia AI agent. Both share a Git lock and use
+separate commit identities.
 
-- **At startup** — `app.py` wraps the FastMCP lifespan to call `ensure_repo(WORKSPACE_PATH)`: clones if empty, pulls otherwise. Failures are logged but never crash the server.
+- **Standalone startup** — `app.py` calls `ensure_repo(WORKSPACE_PATH)` for the
+  configured `SERNIA_MCP_WORKSPACE_PATH`. It clones or pulls the checkout.
 - **After every `edit_resource` / `write_resource`** — a fire-and-forget `commit_and_push` task pushes the change. Lock-serialized within the process.
 - **No PAT, no sync** — without `GITHUB_EMILIO_PERSONAL_WRITE_PAT`, both sides no-op. Tests run that way; local dev can too. Production must always have the PAT set or the workspace becomes ephemeral on each Railway redeploy.
 
@@ -402,7 +378,6 @@ The old `/api/mcp` mount on the FastAPI monorepo (`api/src/sernia_mcp/` + `api/s
 apps/sernia_mcp/
 ├── pyproject.toml               # uv project (own venv, own deps)
 ├── railway_sernia_mcp.json      # Railway deploy config (start command, healthcheck)
-├── .env.example
 ├── src/sernia_mcp/
 │   ├── app.py                   # ASGI entrypoint (uvicorn loads this); wires git_sync lifespan + request-log middleware
 │   ├── server.py                # FastMCP instance + Clerk auth + email-domain authz + Logfire config + /health + /icon.png

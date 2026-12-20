@@ -8,7 +8,7 @@ Run unit tests:
     pytest api/src/tests/test_google_tools.py -v -s
 
 Run live tests:
-    pytest -m live api/src/tests/test_google_tools.py -v -s
+    pnpm api:python -m pytest -m live api/src/tests/test_google_tools.py -v -s
 """
 
 import os
@@ -17,9 +17,6 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from dotenv import find_dotenv, load_dotenv
-
-load_dotenv(find_dotenv(".env"), override=False)
 
 from api.src.google.gmail.content import (
     _clean_zillow_email,

@@ -253,7 +253,7 @@ def test_web_pilot_pins_port_and_starts_router_without_relaunch(monkeypatch):
             assert "NODE_OPTIONS" not in child
 
 
-def test_pilot_rolls_back_only_explicitly(monkeypatch, tmp_path):
+def test_neither_reader_failure_nor_explicit_local_mode_reads_old_files(monkeypatch, tmp_path):
     web = tmp_path / "apps/web-react-router"
     web.mkdir(parents=True)
     (web / ".env").write_text("CLERK_SECRET_KEY=legacy\nVITE_CLERK_PUBLISHABLE_KEY=public\n")
@@ -264,6 +264,8 @@ def test_pilot_rolls_back_only_explicitly(monkeypatch, tmp_path):
     assert dev_config.main(["web", "check"]) == 1
     assert dev_config.main(["web", "check", "--source", "railway"]) == 1
     del dev_config.os.environ["PORTFOLIO_WEB_CONFIG_SOURCE"]
+    assert dev_config.main(["web", "check"]) == 1
+    dev_config.os.environ.update(PAIR)
     assert dev_config.main(["web", "check"]) == 0
     run.assert_called_once()
 
@@ -444,6 +446,40 @@ def test_nonlocal_launch_skips_repository_preference(monkeypatch, tmp_path, host
     (tmp_path / ".git").mkdir()
     monkeypatch.setattr(dev_config.subprocess, "run", Mock(side_effect=AssertionError))
     assert not dev_config.uses_onepassword(tmp_path, "auto", host)
+
+
+def test_script_inputs_are_local_only_and_redacted(monkeypatch):
+    operator = {
+        "TEST_DELEGATION_EMAIL": "test@example.test",
+        "TEST_INTERNAL_SMS_PHONE": "+14125550123",
+    }
+    run = Mock(return_value=0)
+    monkeypatch.setattr(dev_config, "run", run)
+    monkeypatch.setattr(dev_config.os, "environ", dict(operator))
+    values = dict.fromkeys(dev_config.REQUIRED["api"], "synthetic")
+    for action in ("python", "start"):
+        env = dev_config.environment("api", values, operator, "local")
+        args = ["-m", "scripts.check_google_credentials"] if action == "python" else []
+        assert dev_config.launch("api", action, env, values, *args) == 0
+        _, _, child, hidden = run.call_args.args
+        if action == "python":
+            assert operator.items() <= child.items()
+            assert operator.items() <= hidden.items()
+        else:
+            assert not (operator.keys() & child.keys())
+
+    handoff = Mock(side_effect=SystemExit)
+    monkeypatch.setattr(dev_config.os, "execvpe", handoff)
+    for cloud in (True, False):
+        host = {**operator, dev_config.CLOUD_TOKEN: "ops_synthetic"}
+        if cloud:
+            host["CODEX_CLOUD"] = "1"
+        with pytest.raises(SystemExit):
+            dev_config.onepassword("api", "python", host, "-m", "scripts.check_google_credentials")
+        child = handoff.call_args.args[2]
+        assert (operator.items() <= child.items()) is not cloud
+        if cloud:
+            assert not (operator.keys() & child.keys())
 
 
 def test_python_runner_passes_module_arguments_after_separator(monkeypatch):

@@ -2,7 +2,6 @@
  * Custom Express server for React Router v8.
  *
  * API Proxy: Forwards /api/* requests to FastAPI backend.
- * - Docker Compose: LOCAL_DOCKER_COMPOSE=true → http://fastapi:8000 (checked first)
  * - Railway: CUSTOM_RAILWAY_BACKEND_URL
  * - Local: http://127.0.0.1:${BACKEND_PORT} (default: 8000)
  *
@@ -15,7 +14,7 @@
  *   SERNIA_PUBLIC_HOSTS - comma-separated hosts that replace the default Sernia hosts
  *   SERNIA_PUBLIC_PAGES_ENABLED - read by the app; see app/sites/site.ts
  *
- * See also: vite.config.ts (dev proxy), README.md, docker-compose.yml
+ * See also: vite.config.ts (dev proxy), README.md
  */
 import { createRequestHandler } from "@react-router/express";
 import express from "express";
@@ -239,11 +238,6 @@ app.all(
 );
 
 function getBackendUrl() {
-  // Docker Compose (set in docker-compose.yml) - check first to override env_file
-  if (process.env.LOCAL_DOCKER_COMPOSE) {
-    return "http://fastapi:8000";
-  }
-
   // Railway
   if (process.env.CUSTOM_RAILWAY_BACKEND_URL) {
     return process.env.CUSTOM_RAILWAY_BACKEND_URL;

@@ -12,10 +12,9 @@ pnpm my-expo-app start
 ```
 
 [`app.config.js`](app.config.js) needs `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY`
-and `CUSTOM_RAILWAY_BACKEND_URL`. Shell values win. The default source is
-the root `.env`. In [1Password mode](../../scripts/README.md#local-1password-startup),
-put both public values under `expo` in the local settings file. Expo never
-needs a service account.
+and `CUSTOM_RAILWAY_BACKEND_URL`. For local [1Password startup](../../scripts/README.md#local-1password-startup),
+put both public values under `expo` in the primary checkout’s local settings file.
+Explicit process variables take precedence. Expo needs no reader token.
 A physical device needs a reachable LAN or tunnel backend URL; `localhost` points
 to the device itself. Cloud builds use the selected EAS environment.
 

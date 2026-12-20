@@ -1,7 +1,9 @@
 # Private MCP state and cutover
 
 The API host uses the existing async Postgres pool and the `sernia_mcp_state`
-table from Alembic revision `0056_sernia_mcp_state`. Applying the migration alone
+table from Alembic revision `0056_sernia_mcp_state`. Revision
+`0057_merge_mcp_and_relay` joins the independent MCP and Relay branches so
+the API can upgrade from either existing database. Applying the migration alone
 leaves the host disabled. No import runs at startup.
 
 The issuer and collection, a SHA-256 lookup digest and the expiry are visible in
@@ -26,11 +28,26 @@ it, check the destination before requesting a replacement. Never automatically
 retry a send. Expiry is checked on read even if idle. The next write for that
 issuer prunes expired rows.
 
-## Move the canonical issuer once
+## Production rollback
 
-Only perform this during an authorized cutover. The original service keeps its
-own encrypted volume and in-memory approvals. Never merge the legacy Railway
-issuer or the `mcp.sernia.ai` alias into the canonical issuer.
+[PR #521](https://github.com/EmilioEsposito/portfolio/pull/521) moved the
+canonical issuer's encrypted state to Postgres. We retired the original
+production service, its DNS alias and its Clerk callback. Keep the detached
+volume protected as an archive. Restoring its grants can invalidate active
+sessions or revive revoked ones.
+
+Roll back to an integrated API image that understands the current database
+revision, including `0057_merge_mcp_and_relay`. Keep the current Postgres
+state and signing configuration. The API runs Alembic on startup and cannot
+resolve an unknown revision. If no compatible build is available, pause MCP
+traffic, retain the table and plan a clean reauthorization after invalidating
+obsolete grants. Removing `SERNIA_MCP_HOSTNAME` disables the listener.
+
+## One-time import reference
+
+The production import is complete. The procedure below documents the original
+file format and supports isolated rehearsals. Never repeat the import against
+live state or combine records from different issuers.
 
 1. Rehearse with synthetic data using
    `./scripts/worktree-test.sh -q api/src/tests/test_sernia_mcp_storage.py`.
@@ -70,11 +87,7 @@ issuer or the `mcp.sernia.ai` alias into the canonical issuer.
    key, lock or count problem is a stop signal. Keep the source authoritative
    and investigate before switching. Never clear or overwrite an established
    destination to make the import pass.
-6. While canonical ingress is still closed, set the standalone service's
-   `SERNIA_MCP_BASE_URL` back to
-   `https://sernia-fastmcp-production.up.railway.app`. This disables #512's
-   second issuer. Keep the legacy callback and volume. Verify the legacy
-   issuer on both old hostnames. Route canonical traffic only to the API.
+6. Route canonical traffic only to the API.
    Start with one active API worker. Explicit OAuth grants and approval claims
    are serialized across workers. FastMCP's transparent upstream refresh during
    access checks still uses process-local locks. Verify discovery,
@@ -82,16 +95,3 @@ issuer or the `mcp.sernia.ai` alias into the canonical issuer.
    client, refresh and a fresh sign-in, a read-only tool in both clients, and
    rejection of a dummy approval. Reauthorize clients if grants have expired.
    Retain a protected backup per the existing retention policy.
-
-Keep an API image that understands migration `0056` available. An older API
-image runs Alembic on startup and cannot resolve a revision it does not know.
-To back out of hosting MCP, disable the hostname on a compatible API image
-and retain the table.
-
-Before the new service accepts any canonical traffic, reverting routing to the
-untouched original service is safe if its state is still current. Once a grant
-has rotated or been revoked, the snapshot is stale. Roll back to a compatible
-integrated build on the same Postgres state. If that is impossible, pause
-traffic and arrange a clean reauthorization with the old state invalidated.
-Dropping the table or restoring stale grants can lose approvals or revive
-revoked sessions.

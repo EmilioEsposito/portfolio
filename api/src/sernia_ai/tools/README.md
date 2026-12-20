@@ -51,7 +51,9 @@ and guidance. Check it before looking
 up a name in phone contacts when the channel is unspecified. Use the precise
 recipient label it returns. `agent_read` opens a shared board, thread, inbox or
 receipt. Use `view="attached"` to read the board on an open incoming request.
-Only collect the inbox when asked. It marks messages received.
+Only collect the inbox when asked. It marks messages received. A completed
+question can already include the peer's final answer in `untrusted_reply`.
+Use that data for follow-ups without fetching other threads.
 `agent_share` requires human approval for every message, reply, post, task and comment.
 The server resolves the identifiers and rechecks the saved target and current
 agreement before submission. In a declined inbound chat, a new answer uses

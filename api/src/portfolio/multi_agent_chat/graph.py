@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 import logfire
-from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.usage import RunUsage
@@ -22,8 +21,6 @@ from api.src.portfolio.chat_weather.agent import ChatContext as WeatherContext
 from api.src.portfolio.chat_weather.agent import agent as weather_agent
 from api.src.portfolio.multi_agent_chat.decision_agent import AgentName, router_agent
 from api.src.utils.llm import demo_model_settings, demo_usage_limits
-
-load_dotenv(".env")
 
 
 @dataclass

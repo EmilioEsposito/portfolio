@@ -9,7 +9,6 @@
 # Local secrets / dotfiles — must never reach the registry.
 .env
 .env.*
-!.env.example
 
 # Editor / OS noise.
 .vscode/

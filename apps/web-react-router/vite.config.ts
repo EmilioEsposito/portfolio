@@ -2,9 +2,9 @@
  * Vite config with API proxy for development.
  *
  * Dev: This proxy handles /api/* requests during `pnpm dev`.
- * Prod: server.js handles /api/* requests in production and docker-compose.yml.
+ * Prod: server.js handles /api/* requests in production.
  *
- * Environment variables (from .env in this directory):
+ * Process environment:
  *   BACKEND_PORT - FastAPI backend port (default: 8000)
  *   VITE_PORT - Vite dev server port (default: 5173)
  *
@@ -12,20 +12,18 @@
  */
 import { reactRouter } from "@react-router/dev/vite";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
 import { isApiProxyAllowed } from "./app/sites/site";
 
-export default defineConfig(({ mode }) => {
-  // Load env from this directory (apps/web-react-router)
-  const managed = Boolean(process.env.PORTFOLIO_CONFIG_SOURCE);
-  const env = managed ? process.env : loadEnv(mode, process.cwd(), "");
+export default defineConfig(() => {
+  const env = process.env;
   const backendPort = env.BACKEND_PORT || "8000";
   const vitePort = env.VITE_PORT ? parseInt(env.VITE_PORT, 10) : 5173;
 
   return {
-    envDir: managed ? false : undefined,
+    envDir: false,
     plugins: [tailwindcss(), reactRouter(), tsconfigPaths()],
     server: {
       port: vitePort,

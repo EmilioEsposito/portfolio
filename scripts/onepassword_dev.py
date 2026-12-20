@@ -216,16 +216,18 @@ def checkout_settings(service: str, checkout: worktree.Checkout | None) -> dict[
         api_port = os.getenv("PORT", "8100")
     else:
         settings = local_settings(checkout.main, service)
-        if checkout.git_dir != checkout.common:
-            state = worktree.read_state(checkout)
-            if not state:
-                raise ConfigError("Provision this worktree before starting the service.")
-        url = worktree.LOCAL_URL + state.get("database", "portfolio")
-        api_port = str(state.get("api_port", os.getenv("PORT", "8000")))
+        try:
+            state = worktree.linked_settings(checkout)
+        except worktree.WorktreeError as exc:
+            raise ConfigError(str(exc)) from None
+        if state and service != "mcp":
+            return {**settings, **worktree.routing(service, state)}
+        url = worktree.LOCAL_URL + "portfolio"
+        api_port = os.getenv("PORT", "8000")
     if service == "web":
         return {
-            "VITE_PORT": str(state.get("web_port", os.getenv("VITE_PORT", "5173"))),
-            "BACKEND_PORT": api_port if state else os.getenv("BACKEND_PORT", api_port),
+            "VITE_PORT": os.getenv("VITE_PORT", "5173"),
+            "BACKEND_PORT": os.getenv("BACKEND_PORT", api_port),
         }
     if service == "mcp":
         root = checkout.root if checkout else dev_config.ROOT

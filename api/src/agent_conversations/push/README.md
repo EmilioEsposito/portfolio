@@ -70,7 +70,7 @@ in [`sernia_ai/notifications.py`](../../sernia_ai/notifications.py).
 
 ## Environment Variables
 
-All three vars go on the **FastAPI service only** (both Railway and local `.env`). The React Router frontend needs **nothing** — it fetches the public key at runtime via `GET /api/sernia-ai/push/vapid-public-key`.
+All three vars go on the **FastAPI service only** (Railway and the local backend Environment). The React Router frontend needs **nothing** — it fetches the public key at runtime via `GET /api/sernia-ai/push/vapid-public-key`.
 
 | Variable | Railway Service | Description |
 |----------|----------------|-------------|
@@ -92,15 +92,9 @@ The send loop treats these like `404`/`410` and deletes the stored row, so a
 rotation produces at most one failed send per stale device instead of a
 recurring `web push send error`.
 
-```bash
-source .venv/bin/activate && python adhoc/create_push_keys.py
-```
-
-Output is in `.env`-ready format — copy directly into local `.env` and Railway FastAPI service env vars.
-
 ### Multi-environment notes
 
-- **Use separate keypairs per environment** during recovery to limit exposure across environments. Keep each private/public pair together and renew browser subscriptions after changing it. For private capture without printing keys, use the [credential recovery playbook](../../../../docs/credentials/README.md); do not run the legacy print-to-terminal generator in an agent session.
+- **Use separate keypairs per environment** during recovery to limit exposure across environments. Keep each private/public pair together and renew browser subscriptions after changing it. For private capture without printing keys, use the [credential recovery playbook](../../../../docs/credentials/README.md).
 - **localhost vs deployed**: Different browser origins = completely separate push subscriptions. Subscribing on localhost won't affect prod.
 - **Duplicate notifications**: You'll only get notified by environments where you turned notifications on. A conversation on prod doesn't exist on dev, so no duplicates.
 
@@ -134,6 +128,12 @@ All under `/api/sernia-ai/push/`, gated by `_sernia_gate` (requires `@serniacapi
 | `/push/devices` | GET | `{"ios_app": bool}`: whether the caller has the Home Screen app of an iPhone or iPad subscribed (their own rows only) |
 
 ## What a team page shows
+
+An open conversation can receive an opaque `X-Conversation-Change` header on
+its existing presence response when a Relay answer arrives. This short-lived
+hint triggers a normal authenticated history refresh. It contains no message
+text and does not create a browser notification. The saved answer survives
+missed reports and API restarts.
 
 The sidebar of every team page has a Notifications row with a word: "On",
 "Off", "Blocked", "App only" (in an iOS browser tab), or "Not available" where the browser

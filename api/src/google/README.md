@@ -17,25 +17,12 @@ This directory contains utilities for interacting with Google APIs, specifically
 
 1. Go to "IAM & Admin" > "Service Accounts"
 2. Create a new service account with a descriptive name (e.g., "Portfolio App Service Account")
-3. Grant necessary roles:
-   - "Editor" role is sufficient for most operations
-   - Additional roles can be added if needed for specific GCP resources
-4. Create and download the JSON key
-5. Prepare the credentials for your `.env` file:
-   ```bash
-   # From the project root
-   python api/google/scripts/prepare_credentials.py path/to/downloaded-service-account.json
-   ```
-   This will output a properly formatted line to add to your `.env` file.
-
-6. Add the generated line to your `.env` file, along with any other needed variables:
-   ```
-   # The script will generate this base64 encoded line for you
-   GOOGLE_SERVICE_ACCOUNT_CREDENTIALS="eyJ0...
-   
-   # Add other variables as needed
-   GOOGLE_SHEETS_SPREADSHEET_ID=your_spreadsheet_id  # Optional: Only if using Sheets
-   ```
+3. Grant access to the resources the integration needs. For delegated Workspace
+   access, configure only the scopes required below.
+4. Store the base64-encoded service account JSON as `GOOGLE_SERVICE_ACCOUNT_CREDENTIALS`
+   in the backend development Environment. Keep the key and its encoded form
+   out of logs and shell history. Run `pnpm api:python -m scripts.check_google_credentials`
+   from the repository root to validate construction offline.
 
 ### Domain-Wide Delegation (for Google Workspace)
 
@@ -52,20 +39,11 @@ If you need to access Workspace resources (like other users' calendars):
      https://www.googleapis.com/auth/gmail.send
      https://www.googleapis.com/auth/spreadsheets
      ```
-4. In your code, when you need to act as a specific user:
-   ```python
-   from api.google.auth import get_service_credentials
-   from googleapiclient.discovery import build
-   # Get credentials and delegate to a user
-   credentials = get_service_credentials()
-   delegated_credentials = credentials.with_subject('emilio@serniacapital.com')
-   
-   # Use these credentials with any Google service
-   calendar_service = build('calendar', 'v3', credentials=delegated_credentials)
-   
-   # Now you can access their calendar
-   events = calendar_service.events().list(calendarId='primary').execute()
-   ```
+4. Use [`get_delegated_credentials`](common/service_account_auth.py) with an
+   authorized mailbox and the minimum scopes the operation requires.
+   To check credential construction without contacting Google, run
+   `pnpm api:python -m scripts.check_google_credentials` with
+   `TEST_DELEGATION_EMAIL` supplied to that command.
 
 ### Resource Sharing
 
@@ -81,85 +59,39 @@ Some APIs (like Gmail for sending from your personal account) require user-level
 
 1. Go to "APIs & Services" > "Credentials"
 2. Create OAuth client ID (Web application)
-3. Add authorized redirect URIs:
-   - Development: `http://localhost:3000/api/google/auth/callback`
-   - Preview: `https://dev.eesposito.com/api/google/auth/callback`
-   - Production: `https://eesposito.com/api/google/auth/callback`
-4. Add to `.env`:
-   ```
-   GOOGLE_OAUTH_CLIENT_ID=your_client_id
-   GOOGLE_OAUTH_CLIENT_SECRET=your_client_secret
-   GOOGLE_OAUTH_REDIRECT_URI=https://eesposito.com/api/google/auth/callback
-   GOOGLE_GMAIL_CREDENTIALS=null # Will be populated after OAuth flow
-   ```
+3. Register the redirect URI for each deployment. Locally the API launcher
+   uses `http://localhost:<api-port>/api/oauth/callback`.
+4. Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in the
+   backend development Environment. Deployed services receive their own
+   process variables from Railway.
 
 ## Usage
 
-### Service Account Authentication
+### Service account authentication
 
-```python
-from api.src.google.common.service_account_auth import get_service_credentials
-from googleapiclient.discovery import build
-from dotenv import load_dotenv
-load_dotenv()
-
-# Get credentials that can be used across Google services
-credentials = get_service_credentials()
-
-# Use with any Google API
-sheets_service = build('sheets', 'v4', credentials=credentials)
-drive_service = build('drive', 'v3', credentials=credentials)
-gmail_service = build('gmail', 'v1', credentials=credentials)
-calendar_service = build('calendar', 'v3', credentials=credentials)
-```
-
-### Google Sheets
+Run trusted scripts with `pnpm api:python -m <module>`. The launcher supplies
+the backend settings. Pass resource IDs explicitly to your script.
 
 ```python
 from api.src.google.sheets import get_sheet_as_json
 
-# Get all contacts
-contacts = get_sheet_as_json(spreadsheet_id=os.getenv('GOOGLE_SHEETS_SPREADSHEET_ID'))
+def read_contacts(spreadsheet_id: str):
+    return get_sheet_as_json(spreadsheet_id=spreadsheet_id)
 ```
 
 ### Gmail
 
-```python
-from api.src.google.gmail.service import send_email
-from api.src.google.common.service_account_auth import get_delegated_credentials
-# For sending from service account
-await send_email(
-        to="espo412@gmail.com",
-        subject="Test email",
-        message_text="This is a test email",
-        credentials=get_delegated_credentials(
-            user_email="emilio@serniacapital.com", scopes=["https://mail.google.com"]
-        ),
-    )
-
-```
-
+Use [`send_email`](gmail/service.py) only for an authorized delivery.
 `save_draft` takes the same message fields and saves the email in the mailbox's
 Drafts instead of sending it. It returns Gmail's draft resource; pass that
 draft's `id` back as `draft_id` to replace it. See
 [the Sernia AI tool](../sernia_ai/tools/README.md#email-drafts-save_email_draft)
 for where a draft is saved.
 
-## API Endpoints
+## API endpoints
 
-Coming soon...
-
-## Directory Structure
-
-```
-api/google/
-├── README.md           # This file
-├── __init__.py        # Package initialization
-├── auth.py            # Shared authentication utilities
-├── routes.py          # FastAPI router and endpoints (coming soon)
-├── gmail.py           # Gmail API utilities
-└── sheets.py          # Google Sheets API utilities
-```
+The [Google router](common/routes.py) mounts [Gmail](gmail/routes.py) and
+[Pub/Sub](pubsub/routes.py) under `/api/google`.
 
 ## Best Practices
 

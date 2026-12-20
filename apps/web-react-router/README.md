@@ -133,7 +133,7 @@ and have no redirects.
 To open the team's pages locally, run `pnpm dev` (or `pnpm dev-with-fastapi`)
 and go to `http://localhost:<web port>/team` or
 `http://serniacapital.localhost:<web port>/team`. Sign-in uses the development
-Clerk instance in `apps/web-react-router/.env`.
+Clerk instance selected by the [launcher](../../scripts/README.md).
 
 ### Listings
 
@@ -359,8 +359,8 @@ In CI they are uploaded as the `browser-test-results` artifact.
 
 ## Configuration and API proxy
 
-Frontend credentials belong in `apps/web-react-router/.env`; backend credentials
-belong in the root `.env`. Never expose inference API keys through `VITE_` variables.
+The [launcher](../../scripts/README.md) supplies web credentials and
+worktree ports through the process environment. Never expose inference API keys through `VITE_` variables.
 Use the repository's provisioning scripts to configure a worktree.
 
 All browser API requests use relative `/api/*` URLs:
@@ -369,7 +369,7 @@ All browser API requests use relative `/api/*` URLs:
 |---|---|---|
 | Development | `vite.config.ts` | Worktree API port, or localhost:8000 |
 | Railway | `server.js` | `CUSTOM_RAILWAY_BACKEND_URL` |
-| Docker Compose | `server.js` | `http://fastapi:8000` |
+| Local build (`pnpm start`) | `server.js` | `CUSTOM_RAILWAY_BACKEND_URL` if set, otherwise the local API port |
 
 Both proxies apply one rule, `isApiProxyAllowed` in `app/sites/site.ts`. Other
 hosts forward every `/api` path. A Sernia host forwards only the public booking

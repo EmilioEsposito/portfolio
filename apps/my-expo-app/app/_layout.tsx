@@ -19,7 +19,7 @@ import { registerForPushNotificationsAsync, sendTokenToBackend } from '@/utils/n
 const clerkPublishableKey = Constants.expoConfig?.extra?.clerkPublishableKey as string;
 
 if (!clerkPublishableKey) {
-  throw new Error('Missing Clerk Publishable Key. Ensure EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY is set in .env file and loaded in app.config.js extra key.');
+  throw new Error('Set EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY in Expo settings.');
 }
 
 function InitialLayout() {

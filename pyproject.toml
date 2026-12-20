@@ -147,7 +147,7 @@ select = [
 ]
 ignore = [
     "B008", # function call in default argument — FastAPI Depends() pattern
-    "E402", # module import not at top — load_dotenv()/env setup before imports is intentional here
+    "E402", # module import not at top — environment setup before imports is intentional here
     "B904", # raise without `from` inside except — not worth the churn
 ]
 

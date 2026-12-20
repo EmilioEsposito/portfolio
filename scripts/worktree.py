@@ -129,57 +129,6 @@ def lock(path: Path) -> Iterator[None]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
-def env_settings(path: Path) -> dict[str, str]:
-    """Read simple managed settings only; never evaluate shell or interpolate secrets."""
-    if not path.exists():
-        return {}
-    result = {}
-    for line in path.read_text().splitlines():
-        match = re.match(r"""^\s*(?:export\s+)?['"]?([A-Z_]+)['"]?\s*=\s*(.*)$""", line)
-        if match:
-            result[match[1]] = re.split(r"\s+#", match[2], maxsplit=1)[0].strip().strip("\"'")
-    return result
-
-
-def update_env(
-    source: Path | None,
-    destination: Path,
-    values: dict[str, str],
-    *,
-    omit_on_copy: tuple[str, ...] = (),
-) -> None:
-    if destination.is_symlink():
-        raise WorktreeError(f"Refusing to rewrite a symlinked environment file: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    content = (
-        destination.read_text()
-        if destination.exists()
-        else (source.read_text() if source is not None and source.exists() else "")
-    )
-    managed = set(values)
-    if not destination.exists():
-        managed.update(omit_on_copy)
-        # Refuse to propagate an ambient key reused as the operations key.
-        if omit_on_copy and source is not None:
-            settings = env_settings(source)
-            candidate = settings.get("PORTFOLIO_OPENROUTER_API_KEY")
-            if candidate and any(candidate == settings.get(name) for name in omit_on_copy):
-                raise WorktreeError(
-                    "PORTFOLIO_OPENROUTER_API_KEY must be a separate development credential"
-                )
-    keys = "|".join(re.escape(key) for key in managed)
-    content = "\n".join(
-        line
-        for line in content.splitlines()
-        if not re.match(rf"^\s*(?:export\s+)?['\"]?(?:{keys})['\"]?\s*=", line)
-    )
-    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as file:
-        file.write(content.rstrip() + "\n\n")
-        file.writelines(f"{key}={value}\n" for key, value in values.items())
-        temporary = Path(file.name)
-    temporary.replace(destination)
-
-
 def port_available(port: int) -> bool:
     for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
         try:
@@ -204,12 +153,6 @@ def allocate(checkout: Checkout) -> dict:
             other = Checkout.find(path)
             recorded = read_state(other)
             used.update(recorded[key] for key in ("api_port", "web_port") if key in recorded)
-            for env_path, keys in (
-                (path / ".env", ("PORT",)),
-                (path / WEB_DIR / ".env", ("VITE_PORT", "BACKEND_PORT")),
-            ):
-                settings = env_settings(env_path)
-                used.update(int(settings[key]) for key in keys if settings.get(key, "").isdigit())
         for slot in range(1, 100):
             api_port, web_port = 8000 + 10 * slot, 5173 + 10 * slot
             if {api_port, web_port} & used or not all(map(port_available, (api_port, web_port))):
@@ -268,6 +211,8 @@ def ensure_postgres(checkout: Checkout) -> None:
             [
                 "docker",
                 "compose",
+                "--env-file",
+                os.devnull,
                 "-f",
                 str(checkout.main / "docker-compose.yml"),
                 "up",
@@ -303,19 +248,21 @@ def run_logged(
 
 def runtime_env(state: dict, *, testing: bool = False) -> dict[str, str]:
     database = state["test_database" if testing else "database"]
+    # Migrations, seed and the offline suite never need the developer's provider
+    # tokens, database overrides, private seed bucket or live-test destinations.
     env = dict(
-        os.environ,
+        {key: value for key, value in os.environ.items() if key in dev_config.BASELINE},
         DATABASE_URL=LOCAL_URL + database,
         DATABASE_URL_UNPOOLED=LOCAL_URL + database,
         DATABASE_REQUIRE_SSL="false",
         RAILWAY_ENVIRONMENT_NAME="",
         PORT=str(state["api_port"]),
+        PYTHON_DOTENV_DISABLED="1",
     )
     if testing:
         # Match credential-free CI: app code distinguishes an absent variable from an empty one.
         env.pop("RAILWAY_ENVIRONMENT_NAME", None)
         env.update(
-            PYTHON_DOTENV_DISABLED="1",
             OPENAI_API_KEY="test-openai-key",
             SERNIA_ANTHROPIC_API_KEY="test-anthropic-key",
             PORTFOLIO_OPENROUTER_API_KEY="test-openrouter-key",
@@ -354,9 +301,7 @@ def source_schema_compatible(checkout: Checkout) -> bool:
     return bool(revisions) and all(revision in known for revision in revisions)
 
 
-def prepare_database(
-    checkout: Checkout, state: dict, *, testing: bool = False, managed: bool = False
-) -> None:
+def prepare_database(checkout: Checkout, state: dict, *, testing: bool = False) -> None:
     database = state["test_database" if testing else "database"]
     exists = sql(f"SELECT 1 FROM pg_database WHERE datname='{database}'") == "1"
     if exists and not owns_database(state, database):
@@ -411,8 +356,6 @@ def prepare_database(
         state[database + "_initialized"] = True
         save_state(checkout, state)
     env = runtime_env(state, testing=testing)
-    if managed:
-        env["PYTHON_DOTENV_DISABLED"] = "1"
     run_logged(checkout, ["uv", "run", "--frozen", "alembic", "upgrade", "head"], env=env)
     run_logged(checkout, ["uv", "run", "--frozen", "python", "api/seed_db.py"], env=env)
 
@@ -427,31 +370,26 @@ def managed_checkout(checkout: Checkout) -> bool:
         raise WorktreeError(str(exc)) from None
 
 
-def configure_local_files(checkout: Checkout, state: dict) -> bool:
-    """Return whether the reader owns setup. Managed services need no dotenv files."""
-    if managed_checkout(checkout):
-        return True
-    web = os.getenv("PORTFOLIO_WEB_CONFIG_SOURCE")
-    if web not in (None, "1password"):
-        raise WorktreeError("Unknown development configuration source.")
-    update_env(
-        checkout.main / ".env",
-        checkout.root / ".env",
-        {
-            "PORT": str(state["api_port"]),
-            "DATABASE_URL": LOCAL_URL + state["database"],
-            "DATABASE_URL_UNPOOLED": LOCAL_URL + state["database"],
-            "DATABASE_REQUIRE_SSL": "false",
-            "RAILWAY_ENVIRONMENT_NAME": "",
-        },
-        omit_on_copy=("OPENROUTER_API_KEY",),
-    )
-    update_env(
-        None if web else checkout.main / WEB_DIR / ".env",
-        checkout.root / WEB_DIR / ".env",
-        {"BACKEND_PORT": str(state["api_port"]), "VITE_PORT": str(state["web_port"])},
-    )
-    return False
+def routing(service: str, state: dict) -> dict[str, str]:
+    """Keep routing local to the checkout and independent of credential selection."""
+    if service == "web":
+        return {"VITE_PORT": str(state["web_port"]), "BACKEND_PORT": str(state["api_port"])}
+    return {
+        "PORT": str(state["api_port"]),
+        "DATABASE_URL": LOCAL_URL + state["database"],
+        "DATABASE_URL_UNPOOLED": LOCAL_URL + state["database"],
+        "DATABASE_REQUIRE_SSL": "false",
+    }
+
+
+def linked_settings(checkout: Checkout) -> dict:
+    """Use Git metadata for every local source, even in old checkouts with stale files."""
+    if checkout.git_dir == checkout.common:
+        return {}
+    state = read_state(checkout)
+    if not state:
+        raise WorktreeError("Provision this worktree before starting the service.")
+    return state
 
 
 def provision(path: Path, *, once: bool = False) -> None:
@@ -491,7 +429,7 @@ def provision(path: Path, *, once: bool = False) -> None:
             f"Provisioning {checkout.root}\nAPI: http://localhost:{state['api_port']}\nWeb: http://localhost:{state['web_port']}",
             flush=True,
         )
-        managed = configure_local_files(checkout, state)
+        managed = managed_checkout(checkout)
         trust_check = ["apps/sernia_mcp/trust/check_python_trust.py", "--require-uv"]
         print("Checking Python and uv trust…", flush=True)
         run_logged(checkout, [sys.executable, *trust_check])
@@ -507,7 +445,7 @@ def provision(path: Path, *, once: bool = False) -> None:
         )
         print("Preparing isolated local database…", flush=True)
         ensure_postgres(checkout)
-        prepare_database(checkout, state, managed=managed)
+        prepare_database(checkout, state)
         state["provisioned"] = True
         save_state(checkout, state)
         print("Ready. Start with pnpm dev-with-fastapi; tests: ./scripts/worktree-test.sh")

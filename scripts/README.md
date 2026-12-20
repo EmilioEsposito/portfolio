@@ -18,10 +18,9 @@ command](dev.py) starts both services this way. Restart the launcher to pick up
 changes. When adding an integration, check `API_KEYS`, `WEB_KEYS`, `LOCAL_KEYS`
 and `REQUIRED` in the launcher.
 
-**Local default.** The launcher reads the [service files](../docs/DEVELOPMENT.md#install-and-configure).
-It reads values literally, without writing files, running shell commands or
-expanding `${...}` references.
-Shell variables override local files for supported service configuration.
+**Local development.** A trusted clone can select [1Password](#local-1password-startup)
+once for all its worktrees. Other clones use explicit process variables filtered by
+the service allowlist (`--source local`). Neither mode reads or copies dotenv files.
 [Worktree provisioning](../docs/WORKTREES.md) assigns ports and a local database
 per checkout. The React Router server can use private keys. Keep secrets out of
 `VITE_*` variables and data returned to the browser.
@@ -77,7 +76,7 @@ selected configurations. The SDK needs the actual token string.
 
 Tasks need `CODEX_ENVIRONMENT_ID` or `CODEX_CLOUD=1`. Either Portfolio
 binding selects 1Password automatically. A failed read never retries with
-Railway or local files. Use the existing checkout and the local `portfolio`
+Railway or inherited application credentials. Use the existing checkout and the local `portfolio`
 Postgres database. Only `PORTFOLIO_DATABASE_URL` can override it, and only
 with a loopback URL. The API defaults to port 8100 in this mode.
 
@@ -134,12 +133,18 @@ Linked checkouts use their assigned ports and local PostgreSQL database.
 The primary checkout uses the local Compose database. Set `MCP_PORT` for a
 specific OAuth callback port. Scheduled work stays off and MCP requires OAuth.
 
-**Recovery.** Restart after rotation. Missing access, unexpected settings or a
-wrong Environment stop startup. To roll back, run
-`git config --local --unset portfolio.devConfigSource` and clear any temporary
-source flags. Existing service files are retained. New managed worktrees
-have no dotenv files, so file-based fallback requires separate setup.
-Direct Compose services still use their own configuration. See [rollout status](https://github.com/EmilioEsposito/portfolio/issues/496).
+**Scripts and editors.** Use `pnpm api:python -m module.name` for approved API
+scripts and evals. Supply optional test destinations only to the command that
+needs them. `SCRIPT_INPUTS` lists the names accepted by local Python runs.
+Default tests, migrations during worktree setup and seeding need no reader.
+VS Code starts the same services as the terminal. To debug a running Python
+service, use **Python: Attach to local API or MCP** and pick its worker.
+
+**Troubleshooting.** Restart after changing settings. A failed reader stops
+startup. Check `pnpm config:check`, the clone preference, and the named Keychain
+entry. To use explicitly supplied process variables instead, choose `--source local`
+or unset the clone preference with `git config --local --unset portfolio.devConfigSource`.
+Rebase older worktrees before retiring any files. [Rollout history](https://github.com/EmilioEsposito/portfolio/issues/496).
 
 ## Development safeguards
 
@@ -179,11 +184,11 @@ Capital email.
 
 Run these explicitly from the repository root with development configuration:
 
-- `python -m scripts.check_google_credentials`: validate credential loading and,
+- `pnpm api:python -m scripts.check_google_credentials`: validate credential loading and,
   if `TEST_DELEGATION_EMAIL` is set, construct delegated credentials.
-- `python -m scripts.inspect_dbos_scheduler`: start DBOS and print its registered
+- `pnpm api:python -m scripts.inspect_dbos_scheduler`: start DBOS and print its registered
   jobs. DBOS remains disabled in the application; this is a manual diagnostic.
-- `uv run python -m scripts.showing_calendar_live_check --account ACCOUNT --guest GUEST`:
+- `pnpm api:python -m scripts.showing_calendar_live_check --account ACCOUNT --guest GUEST`:
   through a connected showing calendar account, read free/busy once, then create and
   cancel one event whose only guest is an address in `SHOWING_TEST_EMAILS` (any other
   guest is refused). See `api/src/showing_bookings/README.md`.

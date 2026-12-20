@@ -12,14 +12,11 @@ pnpm install --frozen-lockfile
 uv sync --frozen -p 3.11
 ```
 
-For [1Password startup](../scripts/README.md#local-1password-startup) on macOS, set the clone preference once before provisioning worktrees. Skip the service files below. The default file-based setup for other clones uses separate local files:
+For macOS, set up [1Password startup](../scripts/README.md#local-1password-startup)
+once in your primary checkout. New worktrees inherit that preference. Other
+clones accept explicitly injected process variables. The [launcher](../scripts/dev_config.py)
+defines each service’s required names. Existing dotenv files are ignored.
 
-| File | Configuration |
-| --- | --- |
-| `.env` | API database URLs, session secret, inference credentials, and integration credentials. Use [`.env.example`](../.env.example) as a starting reference. |
-| `apps/web-react-router/.env` | `CLERK_SECRET_KEY` and `VITE_CLERK_PUBLISHABLE_KEY` from your development Clerk instance. Optional `VITE_PORT` and `BACKEND_PORT` default to 5173 and 8000. |
-
-Create the ignored files for the services you need. The example is partial.
 Run `pnpm config:check` to see missing names without printing values. For web-only
 work, use `pnpm config:check web` and `pnpm dev`. The default backend tests use
 dummy credentials. See [how the launcher selects settings](../scripts/README.md#how-settings-reach-each-service)
@@ -32,16 +29,20 @@ and [Google integration guide](../api/src/google/README.md).
 
 ### Prepare the database and run
 
-For local PostgreSQL, the supplied Compose service uses the development database, username, and password `portfolio`. Configure both API database URLs as `postgresql://portfolio:portfolio@localhost:5432/portfolio` and set `DATABASE_REQUIRE_SSL=false`. For a separate Neon development database, use its pooled/unpooled URLs and `DATABASE_REQUIRE_SSL=true`.
+The 1Password launcher selects the Compose database or the worktree’s isolated copy automatically. For manual local setup, configure both API database URLs as `postgresql://portfolio:portfolio@localhost:5432/portfolio` and set `DATABASE_REQUIRE_SSL=false`. For a separate Neon development database, use its pooled/unpooled URLs and `DATABASE_REQUIRE_SSL=true`.
 
 ```bash
-docker compose up -d postgres
+./scripts/ensure-postgres.sh
 # After API configuration checks pass:
 .venv/bin/python scripts/dev_config.py api migrate
 pnpm dev-with-fastapi
 ```
 
-Compose also references `apps/sernia_mcp/.env`; if it reports a missing file, initialize that ignored file from the [MCP example](../apps/sernia_mcp/.env.example). The MCP service is not needed to run the web app and API.
+`config:check` validates settings without connecting to Postgres. If an older
+local Docker volume is missing the `portfolio` database, verify the target
+with `docker exec portfolio-postgres psql -U portfolio -d postgres -l`.
+Only if absent, create it with `docker exec portfolio-postgres createdb -U portfolio portfolio`
+and repeat the migration above. Leave existing databases and volumes in place.
 
 | Service | Default local URL |
 | --- | --- |
@@ -49,7 +50,7 @@ Compose also references `apps/sernia_mcp/.env`; if it reports a missing file, in
 | API documentation | [localhost:8000/api/docs](http://localhost:8000/api/docs) |
 | API through the web proxy | [localhost:5173/api/docs](http://localhost:5173/api/docs) |
 
-For baseline development data, run `uv run python api/seed_db.py` with the same development database selected; see [seed data](#sanitized-seed-data-dev-environments) below.
+For baseline development data, run `pnpm api:python -m api.seed_db` with your selected development database or let the worktree provisioner seed it automatically. See [seed data](#sanitized-seed-data-dev-environments) below.
 
 `pnpm dev` starts only the web app; `pnpm fastapi-dev` starts only the API. Stop the combined launcher with `Ctrl+C`.
 
@@ -77,7 +78,7 @@ uv run pytest -q
 
 These commands use the selected database, so keep it separate from operational data. The default suite excludes `live` tests; external SMS tests must mock sending. See [`pytest.ini`](../pytest.ini), [`conftest.py`](../conftest.py), and the [CI workflow](../.github/workflows/tests.yml) for the test environment.
 
-This repository is public, so tests and examples use fictional phone numbers (`+1 412 555 01xx`). Live tests that need a real Quo thread or an internal phone read it from the environment and skip when it is unset: `TEST_QUO_CALL_THREAD_PHONE`, `TEST_QUO_GROUP_THREAD_PHONES` (two numbers, comma-separated), `TEST_INTERNAL_SMS_PHONE` and `TEST_INTERNAL_SMS_PHONE_2`. Put them in your local `.env`, never in a tracked file.
+This repository is public, so tests and examples use fictional phone numbers (`+1 412 555 01xx`). Live tests that need a real Quo thread or an internal phone read it from the environment and skip when it is unset: `TEST_QUO_CALL_THREAD_PHONE`, `TEST_QUO_GROUP_THREAD_PHONES` (two numbers, comma-separated), `TEST_INTERNAL_SMS_PHONE` and `TEST_INTERNAL_SMS_PHONE_2`. Supply them only to a deliberately selected `pnpm api:python -m pytest -m live ...` command. Keep real recipients out of Git.
 
 Frontend checks:
 
@@ -89,14 +90,10 @@ pnpm build
 
 ### Docker and mobile
 
-[`docker-compose.yml`](../docker-compose.yml) also defines `fastapi`, `web-react-router`, `my-expo-app`, and `sernia-mcp`. Use it for local container builds with the required environment files present:
-
-```bash
-docker compose up -d --build fastapi web-react-router
-docker compose down
-```
-
-The API container targets the Compose PostgreSQL service; the web container proxies `/api` to `fastapi:8000`. Container configuration differs from the service-scoped development launcher. Keep the default `portfolio` database name unless you also update the API container's database URLs in Compose.
+[Compose](../docker-compose.yml) runs Postgres only. Use the launchers above
+for local applications so each process receives its own settings. For image
+checks use the separate [Docker build commands](PYTHON_TRUST.md). Railway
+builds and deployments continue to use service-specific Dockerfiles.
 
 For Expo, configure `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` and use `pnpm my-expo-app start`. [`app.config.js`](../apps/my-expo-app/app.config.js) reads the public settings from the selected source. A physical device needs `CUSTOM_RAILWAY_BACKEND_URL` set to a reachable LAN or tunnel URL, rather than the device's localhost. The [mobile app directory](../apps/my-expo-app/) contains its EAS build profiles.
 
@@ -106,11 +103,11 @@ For Expo, configure `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` and use `pnpm my-expo-ap
 
 ```bash
 # Maintainer-only: export from an intentionally selected source database.
-uv run python scripts/export_seed_fixture.py --limit 10
+pnpm api:python -m scripts.export_seed_fixture --limit 10
 # Review api/seed_fixtures/agent_conversations.json before uploading.
 uv run python scripts/export_seed_fixture.py --upload-only
 ```
 
 Phone/email redaction and truncation are automatic; names, addresses, and other details in free text still require human review. Keep the fixture out of Git. Avoid the one-step `--upload` option when a review has not occurred.
 
-Seeding can download the fixture in non-production environments when `SEED_BUCKET_ENDPOINT_URL`, `SEED_BUCKET_NAME`, `SEED_BUCKET_ACCESS_KEY_ID`, and `SEED_BUCKET_SECRET_ACCESS_KEY` are configured. Use the bucket's full name from its Credentials tab. Keep these optional values in local secret configuration or the relevant CI/cloud secret store; leave them unset when not using the private fixture.
+Seeding can download the fixture in non-production environments when `SEED_BUCKET_ENDPOINT_URL`, `SEED_BUCKET_NAME`, `SEED_BUCKET_ACCESS_KEY_ID`, and `SEED_BUCKET_SECRET_ACCESS_KEY` are configured. Use the bucket's full name from its Credentials tab. Supply these optional settings explicitly to the seed or upload process or via CI and cloud setup. The development reader has no bucket grant.

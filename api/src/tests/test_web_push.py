@@ -591,8 +591,8 @@ async def test_approval_route_schedules_response_preview_after_persistence(monke
 async def test_send_push_notification():
     """Send a real test push to all subscribed devices.
 
-    Run with: pytest -m live api/src/tests/test_web_push.py::test_send_push_notification -v -s
-    Requires: VAPID keys in .env, at least one subscription in DB.
+    Run with: pnpm api:python -m pytest -m live api/src/tests/test_web_push.py::test_send_push_notification -v -s
+    Requires: VAPID keys in the API environment, at least one subscription in DB.
     """
     from sqlalchemy import func, select
 
@@ -600,7 +600,7 @@ async def test_send_push_notification():
     from api.src.agent_conversations.push.service import _get_vapid, notify_all_sernia_users
     from api.src.database.database import AsyncSessionFactory
 
-    assert _get_vapid(), "VAPID_PRIVATE_KEY not set or failed to load — add to .env"
+    assert _get_vapid(), "VAPID_PRIVATE_KEY not set or failed to load"
 
     async with AsyncSessionFactory() as session:
         count = await session.scalar(select(func.count()).select_from(WebPushSubscription))
@@ -665,6 +665,21 @@ def test_presence_ignores_a_report_that_arrives_late(presence):
     assert presence.readers("conversation-123") == {"user-1"}
 
 
+def test_presence_change_hints_are_scoped_repeatable_and_expire(presence, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(presence.time, "monotonic", lambda: now[0])
+    presence.changed("a")
+    hint = presence.report("user", "phone", "a", 1)
+    assert hint and presence.report("team", "laptop", "a", 1) == hint
+    assert presence.report("user", "phone", "b", 2) is None
+    assert presence.report("user", "phone", "a", 1) is None
+    assert presence.report("user", "phone", "a", 3) == hint
+    presence.changed("a")
+    assert presence.report("user", "phone", "a", 4) != hint
+    now[0] += presence.PRESENCE_TTL_SECONDS
+    assert presence.report("user", "phone", "a", 5) is None
+
+
 @pytest.mark.asyncio
 async def test_presence_route_records_the_signed_in_users_page(presence):
     from api.src.agent_conversations.push import routes
@@ -675,8 +690,12 @@ async def test_presence_route_records_the_signed_in_users_page(presence):
     response = await routes.report_presence(body=body, user=user)
     assert response.status_code == 204
     assert presence.readers("conversation-123") == {"user-456"}
+    assert "X-Conversation-Change" not in response.headers
+    presence.changed(body.conversation_id)
+    response = await routes.report_presence(body=body.model_copy(update={"seq": 2}), user=user)
+    assert response.headers["X-Conversation-Change"]
 
-    away = routes.PresenceReport(client_id="page-1", seq=2)
+    away = routes.PresenceReport(client_id="page-1", seq=3)
     await routes.report_presence(body=away, user=user)
     assert presence.readers("conversation-123") == set()
 

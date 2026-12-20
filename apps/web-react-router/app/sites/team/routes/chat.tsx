@@ -231,7 +231,7 @@ function messagesSignature(msgs: any[]): string {
           p.type === "text"
             ? p.text
             : p.toolCallId
-              ? `${p.toolCallId}:${p.state ?? ""}:${p.input?.relay_delivery ?? ""}:${p.input?.relay_review ?? ""}`
+              ? `${p.toolCallId}:${p.state ?? ""}:${p.input?.relay_delivery ?? ""}:${p.input?.relay_review ?? ""}:${p.output?.untrusted_reply?.id ?? ""}`
               : p.type,
         )
         .join("\u0000");
@@ -802,7 +802,7 @@ function ChatView({
   }, [syncFromServer]);
 
   // No push about this conversation while it is in front of its reader.
-  useConversationPresence(conversationId, getToken);
+  useConversationPresence(conversationId, getToken, syncFromServer);
 
   // When this view is mounted, apply focused completion signals in place so
   // attachments, drafts, scroll state, and the selected admin tab are kept.

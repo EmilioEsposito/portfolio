@@ -19,6 +19,7 @@ from api.src.agent_conversations.push.service import notify_pending_approval
 from api.src.agent_conversations.relay import relay_note
 from api.src.database.database import AsyncSessionFactory
 from api.src.sernia_ai.agent_messaging.client import Client
+from api.src.sernia_ai.agent_messaging.threads import receive_answer
 from api.src.sernia_ai.agent_messaging.tools import recipient, review_details
 from api.src.sernia_ai.config import WORKSPACE_PATH
 from api.src.sernia_ai.instructions import long_term_memory
@@ -74,6 +75,15 @@ async def process_message(
     async with AsyncSessionFactory() as session:
         if await session.get(AgentConversation, chat):
             return
+    who = recipient(conversation)
+    if message["final"] and message.get("thread"):
+        if (
+            not await is_sernia_ai_enabled()
+            or (await api.read()).get("installation") != installation
+        ):
+            return
+        if await receive_answer(installation, pair["id"], who, message):
+            return
     thread = None
     if message.get("board_id") and not message["final"]:
         post = await api.tool(
@@ -86,7 +96,6 @@ async def process_message(
             "post": post["message"].get("text"),
             "replies": [m.get("text") for m in post.get("replies", [])[-5:]],
         }
-    who = recipient(conversation)
     parts = [TextPart(relay_note(who, message["text"]))]
     if message.get("board_url"):
         parts.append(TextPart("Shared thread · " + message["board_url"]))
