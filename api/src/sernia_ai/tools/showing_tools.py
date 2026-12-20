@@ -45,7 +45,7 @@ from sernia_mcp.core.team_reads import ShowingReads
 
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import ErrorLoggingToolset
-from api.src.sernia_ai.tools.local_mcp import call_read
+from api.src.sernia_ai.tools.local_mcp import call_tool
 from api.src.sernia_ai.tools.rental_listing_tools import _UnlessDisabled
 from api.src.showing_bookings import (
     cancelling,
@@ -184,7 +184,7 @@ async def showings_read(
         unit: One unit, e.g. "12-A", for all of its open times. Leave empty for every unit on offer.
         zillow_thread_id: The Gmail thread id of a Zillow lead's email. Adds that thread's own booking link for each unit, which ties a booking to the thread, and the showings the thread has. Reading it saves the thread's link token the first time.
     """
-    return await call_read(ctx, _reads.showings_read, unit=unit, zillow_thread_id=zillow_thread_id)
+    return await call_tool(ctx, _reads.showings_read, unit=unit, zillow_thread_id=zillow_thread_id)
 
 
 # ---------------------------------------------------------------------------

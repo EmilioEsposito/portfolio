@@ -9,23 +9,6 @@ from dataclasses import dataclass
 
 import httpx
 
-from sernia_mcp.core.quo import tasks
-
-
-@dataclass(frozen=True)
-class QuoTaskReads:
-    client: httpx.AsyncClient
-
-    async def quo_list_tasks(
-        self, max_results: tasks.PageSize = 25, page_token: str | None = None
-    ) -> dict:
-        """List one page of Quo tasks, including task IDs and the next page token."""
-        return await tasks.list_tasks(self.client, max_results, page_token)
-
-    async def quo_get_task(self, task_id: tasks.TaskId) -> dict:
-        """Read a Quo task by its TK ID, including current title and description."""
-        return await tasks.get_task(self.client, task_id)
-
 
 def _format_call_timestamp(seconds: float | int | None) -> str:
     """Render dialogue offsets as ``M:SS`` (or ``H:MM:SS`` for long calls)."""

@@ -47,9 +47,10 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.toolsets import CombinedToolset
-from sernia_mcp.core.quo.reads import QuoContactReads, QuoTaskReads
+from sernia_mcp.core.quo import tasks
+from sernia_mcp.core.quo.reads import QuoContactReads
 
-from api.src.open_phone import tasks, tenants
+from api.src.open_phone import tenants
 from api.src.open_phone.service import (
     find_contact_by_phone,
     get_all_contacts,
@@ -65,7 +66,7 @@ from api.src.sernia_ai.config import (
 )
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import log_tool_error
-from api.src.sernia_ai.tools.local_mcp import call_read
+from api.src.sernia_ai.tools.local_mcp import call_tool
 from api.src.utils import team_links
 from api.src.utils.fuzzy_json import fuzzy_filter_json
 
@@ -1750,33 +1751,35 @@ def _build_quo_toolset():
     # --- Custom tools (search_contacts + SMS tools) ---
     custom_toolset = FunctionToolset[SerniaDeps]()
 
-    reads = QuoTaskReads(client)
+    task_tools = tasks.TaskTools(client)
 
     @custom_toolset.tool
     async def list_tasks(
         ctx: RunContext[SerniaDeps], max_results: tasks.PageSize = 25, page_token: str | None = None
     ) -> dict:
         """List one page of Quo tasks, including task IDs and the next page token."""
-        return await call_read(
-            ctx, reads.quo_list_tasks, max_results=max_results, page_token=page_token
+        return await call_tool(
+            ctx, task_tools.quo_list_tasks, max_results=max_results, page_token=page_token
         )
 
     @custom_toolset.tool
     async def get_task(ctx: RunContext[SerniaDeps], task_id: tasks.TaskId) -> dict:
         """Read a Quo task by its TK ID, including current title and description."""
-        return await call_read(ctx, reads.quo_get_task, task_id=task_id)
+        return await call_tool(ctx, task_tools.quo_get_task, task_id=task_id)
 
-    @custom_toolset.tool_plain
-    async def create_task(task: tasks.NewTask) -> dict:
+    @custom_toolset.tool
+    async def create_task(ctx: RunContext[SerniaDeps], task: tasks.NewTask) -> dict:
         """Create a task when the user chooses Quo. Omit link IDs for an organization-wide task."""
-        return await tasks.create_task(client, task)
+        return await call_tool(ctx, task_tools.quo_create_task, task=task)
 
-    @custom_toolset.tool_plain
-    async def update_task(task_id: tasks.TaskId, change: tasks.TaskChange) -> dict:
+    @custom_toolset.tool
+    async def update_task(
+        ctx: RunContext[SerniaDeps], task_id: tasks.TaskId, change: tasks.TaskChange
+    ) -> dict:
         """Update one aspect of a Quo task per call. For text edits supply both title and
         description, reading the task first to preserve whichever field the user wants to keep.
         """
-        return await tasks.update_task(client, task_id, change)
+        return await call_tool(ctx, task_tools.quo_update_task, task_id=task_id, change=change)
 
     @custom_toolset.tool_plain(requires_approval=True)
     async def delete_task(task_id: tasks.TaskId) -> str:
@@ -1796,7 +1799,7 @@ def _build_quo_toolset():
         Args:
             query: Search term — a name, phone number, or company name.
         """
-        return await call_read(ctx, _contact_reads(client).quo_search_contacts, query=query)
+        return await call_tool(ctx, _contact_reads(client).quo_search_contacts, query=query)
 
     # ------------------------------------------------------------------
     # send_sms — unified SMS with conditional approval
@@ -2158,7 +2161,7 @@ def _build_quo_toolset():
                 include (default 4000). Pass a larger value when you need the
                 full transcript of a long call.
         """
-        return await call_read(
+        return await call_tool(
             ctx,
             _contact_reads(client).quo_get_call_details,
             call_id=call_id,

@@ -7,8 +7,8 @@ from typing import Literal, NamedTuple
 
 import httpx
 from pydantic import AwareDatetime, BaseModel, Field
+from sernia_mcp.core.quo import tasks as quo_tasks
 
-from api.src.open_phone import tasks as quo_tasks
 from api.src.sernia_ai.config import CLICKUP_MAINTENANCE_LIST_ID
 
 CLICKUP_LISTS = {

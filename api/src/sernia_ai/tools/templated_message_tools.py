@@ -37,7 +37,7 @@ async def list_message_templates(ctx: RunContext[SerniaDeps]) -> tuple[MessageTe
     if "list_message_templates" not in local_mcp.ENABLED:
         return list_templates()
     # MCP serializes models as JSON. Keep the agent's typed tuple return value.
-    result = await local_mcp.call_read(ctx, team_reads.list_message_templates)
+    result = await local_mcp.call_tool(ctx, team_reads.list_message_templates)
     return TypeAdapter(tuple[MessageTemplate, ...]).validate_python(result)
 
 

@@ -59,7 +59,7 @@ from api.src.rental_listings.checks import RentalDataInvalid, listing_problems, 
 from api.src.rental_listings.schema import PreferredWindow, RentalListing, ResidentPolicy
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import ErrorLoggingToolset
-from api.src.sernia_ai.tools.local_mcp import call_read
+from api.src.sernia_ai.tools.local_mcp import call_tool
 from api.src.sernia_ai.tools.workspace_tools import capability_tools_disabled
 from api.src.showing_bookings import cancelling
 
@@ -287,7 +287,7 @@ async def rental_listings_read(ctx: RunContext[SerniaDeps]) -> str:
     not what the current resident pays or holds. Call it before changing
     anything, and to answer what is on file.
     """
-    return await call_read(ctx, _reads.rental_listings_read)
+    return await call_tool(ctx, _reads.rental_listings_read)
 
 
 @rental_listing_toolset.tool
@@ -482,7 +482,7 @@ async def rental_listing_zillow_ad_read(ctx: RunContext[SerniaDeps], unit: str) 
     Args:
         unit: The unit as it is named on file, e.g. "12-A".
     """
-    return await call_read(ctx, _reads.rental_listing_zillow_ad_read, unit=unit)
+    return await call_tool(ctx, _reads.rental_listing_zillow_ad_read, unit=unit)
 
 
 @rental_listing_toolset.tool
@@ -549,7 +549,7 @@ async def rental_listing_history(
         unit: A unit's name for changes to its listing, "showing_rules" for the showing rules, or leave empty for everything.
         limit: How many changes to return, 1 to 50.
     """
-    return await call_read(ctx, _reads.rental_listing_history, unit=unit, limit=limit)
+    return await call_tool(ctx, _reads.rental_listing_history, unit=unit, limit=limit)
 
 
 class _UnlessDisabled(WrapperToolset[SerniaDeps]):

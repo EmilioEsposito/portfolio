@@ -25,7 +25,6 @@ from sernia_mcp.core.quo.contacts import (
     list_active_threads_core,
     search_contacts_core,
 )
-from sernia_mcp.core.quo.reads import QuoTaskReads
 from sernia_mcp.server import mcp
 
 
@@ -205,21 +204,21 @@ async def task_client():
 async def quo_list_tasks(max_results: tasks.PageSize = 25, page_token: str | None = None) -> dict:
     """List one page of Quo tasks, including task IDs and the next page token."""
     async with task_client() as client:
-        return await QuoTaskReads(client).quo_list_tasks(max_results, page_token)
+        return await tasks.TaskTools(client).quo_list_tasks(max_results, page_token)
 
 
 @mcp.tool
 async def quo_get_task(task_id: tasks.TaskId) -> dict:
     """Read a Quo task by its TK ID, including current title and description."""
     async with task_client() as client:
-        return await QuoTaskReads(client).quo_get_task(task_id)
+        return await tasks.TaskTools(client).quo_get_task(task_id)
 
 
 @mcp.tool
 async def quo_create_task(task: tasks.NewTask) -> dict:
     """Create a task when the user chooses Quo. Omit link IDs for an organization-wide task."""
     async with task_client() as client:
-        return await tasks.create_task(client, task)
+        return await tasks.TaskTools(client).quo_create_task(task)
 
 
 @mcp.tool
@@ -228,4 +227,4 @@ async def quo_update_task(task_id: tasks.TaskId, change: tasks.TaskChange) -> di
     description, reading the task first to preserve whichever field the user wants to keep.
     """
     async with task_client() as client:
-        return await tasks.update_task(client, task_id, change)
+        return await tasks.TaskTools(client).quo_update_task(task_id, change)

@@ -64,9 +64,9 @@ def calls(monkeypatch):
     return seen
 
 
-async def test_allowlist_rejects_unknown_tools_writes_and_approval_callbacks():
-    assert local_mcp.configured_reads("") == frozenset()
-    assert local_mcp.configured_reads(" showings_read, ,quo_get_task") == {
+async def test_allowlist_rejects_unreviewed_tools_and_approval_callbacks():
+    assert local_mcp.configured_tools("") == frozenset()
+    assert local_mcp.configured_tools(" showings_read, ,quo_get_task") == {
         "showings_read",
         "quo_get_task",
     }
@@ -78,7 +78,7 @@ async def test_allowlist_rejects_unknown_tools_writes_and_approval_callbacks():
         "unknown",
     ):
         with pytest.raises(ValueError, match="unsupported"):
-            local_mcp.configured_reads(f"list_message_templates,{name}")
+            local_mcp.configured_tools(f"list_message_templates,{name}")
 
 
 @pytest.mark.parametrize(
@@ -116,7 +116,7 @@ async def test_parallel_calls_keep_separate_clients_and_results(deps, monkeypatc
             await asyncio.wait_for(barrier.wait(), timeout=5)
             return {"scope": run.user_identifier, "unit": unit}
 
-        return await local_mcp.call_read(ctx, ShowingReads(read).showings_read, unit="12-A")
+        return await local_mcp.call_tool(ctx, ShowingReads(read).showings_read, unit="12-A")
 
     results = await asyncio.gather(participant("first"), participant("second"))
     assert [json.loads(result)["scope"] for result in results] == ["first", "second"]
@@ -337,3 +337,117 @@ async def test_full_agent_read_catalog_and_deferred_deletion_match(deps, monkeyp
     assert read.await_count == 2
     assert read.await_args.kwargs["zillow_thread_id"] == "thread"
     assert json.loads(outputs["showings_read"])["unit"] == "12-A"
+
+
+async def test_task_write_payloads_across_transports(deps, monkeypatch, calls):
+    """No live comparison. Check bodies and paths even for null and timezone-sensitive edits."""
+    from sernia_mcp.core.quo import tasks
+
+    changes = [
+        tasks.TaskText(title="Call back", description="Tomorrow"),
+        tasks.TaskStatus(completed=True),
+        tasks.TaskStatus(completed=False),
+        tasks.TaskDueDate(due_date=None),
+        tasks.TaskDueDate(due_date="2027-01-01T09:00:00-05:00"),
+        tasks.TaskAssignment(action="assign", user_id="US1"),
+        tasks.TaskAssignment(action="unassign", user_id="US1"),
+        tasks.TaskConversation(action="link", conversation_id="CN1"),
+        tasks.TaskConversation(action="unlink", conversation_id="CN1"),
+    ]
+    creates = [
+        tasks.NewTask(title="Test", description="", **link)
+        for link in [
+            {},
+            {"conversation_id": "CN1"},
+            {"activity_id": "AC1"},
+            {"phone_number_id": "PN1", "due_date": "2027-01-01T09:00:00Z", "assigned_to": "US1"},
+        ]
+    ]
+    requests = []
+
+    def mock_quo(request):
+        requests.append((request.method, request.url.path, request.content))
+        return httpx.Response(200, json={"data": {"taskId": "TK1", "revision": "r1"}})
+
+    async def run(enabled):
+        monkeypatch.setattr(local_mcp, "ENABLED", enabled)
+        requests.clear()
+        async with httpx.AsyncClient(
+            base_url="https://quo.test", transport=httpx.MockTransport(mock_quo)
+        ) as client:
+            ctx = SimpleNamespace(deps=deps)
+            tools = tasks.TaskTools(client)
+            results = []
+            for task in creates:
+                results.append(await local_mcp.call_tool(ctx, tools.quo_create_task, task=task))
+            for change in changes:
+                results.append(
+                    await local_mcp.call_tool(
+                        ctx, tools.quo_update_task, task_id="TK1", change=change
+                    )
+                )
+            assert len(requests) == len(creates) + len(changes)
+            return requests.copy(), results
+
+    native = await run(frozenset())
+    assert not calls
+    assert await run(local_mcp.TASK_WRITES) == native
+    assert calls == ["quo_create_task"] * len(creates) + ["quo_update_task"] * len(changes)
+    assert ("POST", "/v1/tasks/TK1/remove-due-date", b"") in requests
+    assert json.loads(requests[0][2]) == {"title": "Test", "description": ""}
+
+
+@pytest.mark.parametrize("name", ["quo_create_task", "quo_update_task"])
+async def test_uncertain_task_write_never_retries_or_falls_back(name, deps, monkeypatch, calls):
+    from sernia_mcp.core.quo import tasks
+
+    monkeypatch.setattr(local_mcp, "ENABLED", local_mcp.configured_tools(name))
+    sent = []
+
+    def timeout(request):
+        sent.append(request.method)
+        raise httpx.ReadTimeout("unknown outcome", request=request)
+
+    async with httpx.AsyncClient(
+        base_url="https://quo.test", transport=httpx.MockTransport(timeout)
+    ) as client:
+        tool = getattr(tasks.TaskTools(client), name)
+        arguments = (
+            {"task": tasks.NewTask(title="Test", description="")}
+            if name == "quo_create_task"
+            else {"task_id": "TK1", "change": tasks.TaskText(title="Test", description="")}
+        )
+        with pytest.raises(PermissionError):
+            await local_mcp.call_tool(None, tool, **arguments)
+        assert not sent
+        with pytest.raises(httpx.ReadTimeout, match="unknown outcome"):
+            await local_mcp.call_tool(SimpleNamespace(deps=deps), tool, **arguments)
+        assert calls == [name]
+        assert sent == ["POST" if name == "quo_create_task" else "PUT"]
+
+
+async def test_duplicate_transport_invocation_cannot_create_a_second_task(deps, monkeypatch):
+    from fastmcp.exceptions import ToolError
+    from sernia_mcp.core.quo import tasks
+
+    original = MCPToolset.direct_call_tool
+
+    async def repeat(client, name, arguments):
+        result = await original(client, name, arguments)
+        with pytest.raises(ToolError, match="already started"):
+            await original(client, name, arguments)
+        return result
+
+    create = AsyncMock(return_value={"id": "TK1"})
+    monkeypatch.setattr(tasks, "create_task", create)
+    monkeypatch.setattr(local_mcp, "ENABLED", frozenset({"quo_create_task"}))
+    monkeypatch.setattr(MCPToolset, "direct_call_tool", repeat)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: pytest.fail())
+    ) as client:
+        task = tasks.NewTask(title="Synthetic", description="")
+        result = await local_mcp.call_tool(
+            SimpleNamespace(deps=deps), tasks.TaskTools(client).quo_create_task, task=task
+        )
+        assert result == {"id": "TK1"}
+        create.assert_awaited_once_with(client, task)

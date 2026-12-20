@@ -1,5 +1,6 @@
-"""Quo v1 task requests, vendored from api/src/open_phone/tasks.py."""
+"""Quo v1 task requests for the team API, agent and private connector."""
 
+from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
 import httpx
@@ -116,3 +117,26 @@ async def delete_task(client: httpx.AsyncClient, task_id: TaskId) -> str:
     response = await client.delete(f"/v1/tasks/{task_id}")
     response.raise_for_status()
     return f"Deleted Quo task {task_id}."
+
+
+@dataclass(frozen=True)
+class TaskTools:
+    client: httpx.AsyncClient
+
+    async def quo_list_tasks(
+        self, max_results: PageSize = 25, page_token: str | None = None
+    ) -> dict:
+        """List one page of Quo tasks, including task IDs and the next page token."""
+        return await list_tasks(self.client, max_results, page_token)
+
+    async def quo_get_task(self, task_id: TaskId) -> dict:
+        """Read a Quo task by its TK ID, including current title and description."""
+        return await get_task(self.client, task_id)
+
+    async def quo_create_task(self, task: NewTask) -> dict:
+        """Create one Quo task on this caller's client."""
+        return await create_task(self.client, task)
+
+    async def quo_update_task(self, task_id: TaskId, change: TaskChange) -> dict:
+        """Update one aspect of a Quo task on this caller's client."""
+        return await update_task(self.client, task_id, change)

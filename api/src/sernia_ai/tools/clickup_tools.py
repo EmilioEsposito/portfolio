@@ -22,7 +22,7 @@ from api.src.sernia_ai.config import (
     DEFAULT_CLICKUP_VIEW_ID,
 )
 from api.src.sernia_ai.deps import SerniaDeps
-from api.src.sernia_ai.tools.local_mcp import call_read
+from api.src.sernia_ai.tools.local_mcp import call_tool
 from api.src.utils.fuzzy_json import fuzzy_filter_json
 
 clickup_toolset = FunctionToolset()
@@ -114,7 +114,7 @@ def _catalog() -> ClickUpReads:
 @clickup_toolset.tool
 async def list_members(ctx: RunContext[SerniaDeps]) -> str:
     """Look up Sernia workspace members by name or email for their ClickUp assignee IDs."""
-    return await call_read(ctx, _catalog().clickup_list_members)
+    return await call_tool(ctx, _catalog().clickup_list_members)
 
 
 @clickup_toolset.tool
@@ -124,7 +124,7 @@ async def list_clickup_lists(ctx: RunContext[SerniaDeps]) -> str:
     Returns a formatted hierarchy with list IDs so you can target the right
     list for task creation or browsing.
     """
-    return await call_read(ctx, _catalog().clickup_list_lists)
+    return await call_tool(ctx, _catalog().clickup_list_lists)
 
 
 @clickup_toolset.tool
@@ -156,7 +156,7 @@ async def get_tasks(
             "to use the default Sernia task view."
         )
 
-    return await call_read(ctx, _catalog().clickup_get_tasks, list_or_view_id=target_id)
+    return await call_tool(ctx, _catalog().clickup_get_tasks, list_or_view_id=target_id)
 
 
 # Keep a single task's description bounded so one verbose task can't flood
@@ -273,7 +273,7 @@ async def search_tasks(
         subtasks: Include subtasks in results (default false).
         page: Page number for pagination (0-indexed, 100 tasks per page).
     """
-    return await call_read(
+    return await call_tool(
         ctx,
         _catalog().clickup_search_tasks,
         query=query,
@@ -559,4 +559,4 @@ async def get_maintenance_field_options(ctx: RunContext[SerniaDeps]) -> str:
             f"ClickUp API error (HTTP {response.status_code}): {response.text[:300]}"
         ),
     )
-    return await call_read(ctx, fields.clickup_get_maintenance_field_options)
+    return await call_tool(ctx, fields.clickup_get_maintenance_field_options)

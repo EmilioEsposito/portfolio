@@ -1,4 +1,4 @@
-"""Opt individual general-agent reads into an in-process FastMCP transport.
+"""Opt individual general-agent tools into an in-process FastMCP transport.
 
 The agent keeps its native names, argument validators, descriptions and deferred
 capabilities. Only dispatch changes. Never import the HTTP server here: it has
@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import Any, TypeVar, get_type_hints
 
+from pydantic import BaseModel
 from pydantic_ai import RunContext
 
 from api.src.sernia_ai.deps import SerniaDeps
@@ -40,31 +41,37 @@ READS = frozenset(
 )
 
 
-def configured_reads(value: str) -> frozenset[str]:
+# Task creation and edits have the same eligibility and provider requests.
+# Deletion stays behind each client's approval flow.
+TASK_WRITES = frozenset({"quo_create_task", "quo_update_task"})
+ALLOWED = READS | TASK_WRITES
+
+
+def configured_tools(value: str) -> frozenset[str]:
     selected = frozenset(name.strip() for name in value.split(",") if name.strip())
-    if not selected <= READS:
+    if not selected <= ALLOWED:
         raise ValueError("SERNIA_AI_LOCAL_MCP_TOOLS contains an unsupported tool")
     return selected
 
 
-ENABLED = configured_reads(os.getenv("SERNIA_AI_LOCAL_MCP_TOOLS", ""))
+ENABLED = configured_tools(os.getenv("SERNIA_AI_LOCAL_MCP_TOOLS", ""))
 
 
-async def call_read(
+async def call_tool(
     ctx: RunContext[SerniaDeps],
-    read: Callable[..., Awaitable[T]],
+    tool: Callable[..., Awaitable[T]],
     **arguments: Any,
 ) -> T:
     """Only the selected callable is available on this invocation's private server."""
-    name = read.__name__
-    if name not in READS:
+    name = tool.__name__
+    if name not in ALLOWED:
         raise ValueError("Unsupported local MCP tool")
     if name not in ENABLED:
-        return await read(**arguments)
+        return await tool(**arguments)
 
     # Trusted run deps are set by the authenticated team route or an authorized
     # SMS/automation runner, including on resume. Identity never comes from tool
-    # arguments. Only workspace-wide reads are eligible, no delegated mailboxes.
+    # arguments. Only team operations are eligible, no delegated mailboxes.
     deps = ctx.deps if ctx is not None else None
     if (
         not isinstance(deps, SerniaDeps)
@@ -82,24 +89,36 @@ async def call_read(
     # so the existing error/approval middleware sees the same exception type,
     # and provider details do not appear in a second FastMCP traceback.
     failure: Exception | None = None
+    invoked = False
 
-    @wraps(read)
+    @wraps(tool)
     async def invoke(**kwargs: Any) -> T:
-        nonlocal failure
+        nonlocal failure, invoked
+        # Any transport retry belongs to the same invocation. It must never
+        # recreate a task after an ambiguous upstream response.
+        if invoked:
+            raise ToolError("This Sernia call has already started")
+        invoked = True
         try:
-            return await read(**kwargs)
+            return await tool(**kwargs)
         except Exception as exc:
             failure = exc
-            raise ToolError("Local Sernia read failed") from None
+            raise ToolError("Local Sernia tool failed") from None
 
-    invoke.__annotations__ = get_type_hints(read, include_extras=True)
-    server = FastMCP("sernia-agent-read")
+    invoke.__annotations__ = get_type_hints(tool, include_extras=True)
+    server = FastMCP("sernia-agent-tool")
     server.tool(invoke)
     # A fresh in-memory client never shares another run's caller or tool cache.
     # Surface service errors to ErrorLoggingToolset, without a model retry.
+    # The agent flattens single-model arguments such as NewTask. MCP requires
+    # the named wrapper and explicit null for removing an existing due date.
+    payload = {
+        key: value.model_dump(mode="json") if isinstance(value, BaseModel) else value
+        for key, value in arguments.items()
+    }
     async with MCPToolset(server, tool_error_behavior="error") as local:
         try:
-            return await local.direct_call_tool(name, arguments)
+            return await local.direct_call_tool(name, payload)
         except ToolError:
             if failure is not None:
                 raise failure from None
