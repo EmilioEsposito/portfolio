@@ -404,7 +404,11 @@ def launch(
             env["PORT"],
             "--reload",
             # Uvicorn would log the OAuth callback code and state in the query.
-            *(["--no-access-log"] if env.get("AGENT_MESSAGING_ENVIRONMENT") else []),
+            *(
+                ["--no-access-log"]
+                if env.get("AGENT_MESSAGING_ENVIRONMENT") or env.get("SERNIA_MCP_HOSTNAME")
+                else []
+            ),
         ]
         cwd = ROOT
     else:
@@ -447,6 +451,8 @@ def onepassword(service: str, action: str, host: dict[str, str], *python_args: s
         for k, v in host.items()
         if k in BASELINE or k in {"VITE_PORT", "BACKEND_PORT", "PORT", "MCP_PORT"}
     }
+    if service == "api" and not codex_cloud(host) and host.get("PORTFOLIO_EMBED_MCP") == "1":
+        clean["PORTFOLIO_EMBED_MCP"] = "1"
     if codex_cloud(host):
         if not host.get(CLOUD_TOKEN, "").startswith("ops_"):
             raise ConfigError(f"Missing or invalid {CLOUD_TOKEN} in Codex Cloud.")

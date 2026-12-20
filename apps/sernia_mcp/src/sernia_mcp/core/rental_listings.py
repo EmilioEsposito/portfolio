@@ -1,9 +1,8 @@
-"""Rental listings, through the API's ``/api/rental-listings`` endpoints.
+"""Rental listings, through the API's rental operations.
 
-The listings live in the API's database, which this service does not reach
-(see ``AGENTS.md``). Every call here goes to the API with the signed-in
-user's own Clerk token, so the API checks who it is and records the change
-under their name, the same as an edit made on the Rental Listings screen.
+The API host supplies in-process operations. The standalone service calls
+``/api/rental-listings`` over HTTP. Both use the signed-in user's own Clerk
+token so the API checks who it is and records changes under their name.
 
 A listing is one unit's listing: the next lease on offer and what may be said
 about the unit. It is not the current lease. The fields match
@@ -25,7 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, time
-from typing import Any, Literal
+from typing import Any, Literal, Never, Protocol
 from urllib.parse import quote
 
 import httpx
@@ -92,6 +91,21 @@ class RulesPlan:
     changes: list[str]
 
 
+class ListingOperations(Protocol):
+    """The API host supplies these operations without an HTTP round trip."""
+
+    async def read_rental_data(self, token: str) -> dict[str, Any]: ...
+    async def read_zillow_ad(self, token: str, unit: str) -> dict[str, Any]: ...
+    async def read_history(
+        self, token: str, subject: str | None, limit: int
+    ) -> list[dict[str, Any]]: ...
+    async def save_listing(self, token: str, plan: ListingPlan) -> dict[str, Any]: ...
+    async def save_rules(self, token: str, plan: RulesPlan) -> dict[str, Any]: ...
+
+
+operations: ListingOperations | None = None
+
+
 async def _request(
     method: str,
     path: str,
@@ -125,25 +139,32 @@ async def _request(
         detail = response.json().get("detail")
     except ValueError:
         pass
-    if response.status_code in (409, 422) and isinstance(detail, dict):
+    raise_api_error(response.status_code, detail)
+
+
+def raise_api_error(status_code: int, detail: Any) -> Never:
+    """Same client errors whether raised by the API or returned over HTTP."""
+    if status_code in (409, 422) and isinstance(detail, dict):
         problems = list(detail.get("problems", []))
         if detail.get("code") == _CANCELS_SHOWINGS:
             problems.append(_CONFIRM_ON_SCREEN)
         raise RefusedError(detail.get("message", "Not saved."), problems)
-    if response.status_code in (401, 403):
+    if status_code in (401, 403):
         raise ExternalServiceError(
-            f"The API did not accept this user for rental listings (HTTP {response.status_code})."
+            f"The API did not accept this user for rental listings (HTTP {status_code})."
         )
-    if response.status_code == 404:
+    if status_code == 404:
         raise RefusedError("Not found.", [str(detail or "No such listing.")])
     if isinstance(detail, dict) and detail.get("message"):
         reasons = "; ".join(str(problem) for problem in detail.get("problems", []))
         raise ExternalServiceError(f"{detail['message']} {reasons}".strip())
-    raise ExternalServiceError(f"The API answered HTTP {response.status_code}: {detail}")
+    raise ExternalServiceError(f"The API answered HTTP {status_code}: {detail}")
 
 
 async def read_rental_data(token: str) -> dict[str, Any]:
     """Every listing, and the showing rules: ``{"listings": [...], "showing_rules": {...}}``."""
+    if operations is not None:
+        return await operations.read_rental_data(token)
     return await _request("GET", "", token)
 
 
@@ -152,12 +173,16 @@ async def read_zillow_ad(token: str, unit: str) -> dict[str, Any]:
 
     Raises ``ExternalServiceError`` with the reason when Zillow cannot be read.
     """
+    if operations is not None:
+        return await operations.read_zillow_ad(token, unit.strip())
     return await _request(
         "GET", f"/zillow-ad/{quote(unit.strip(), safe='')}", token, timeout=_ZILLOW_AD_TIMEOUT
     )
 
 
 async def read_history(token: str, subject: str | None, limit: int) -> list[dict[str, Any]]:
+    if operations is not None:
+        return await operations.read_history(token, subject or None, limit)
     params: dict[str, Any] = {"limit": limit}
     if subject:
         params["subject"] = subject
@@ -166,6 +191,8 @@ async def read_history(token: str, subject: str | None, limit: int) -> list[dict
 
 async def save_listing(token: str, plan: ListingPlan) -> dict[str, Any]:
     """Save a planned listing. The API checks it and answers with what it saved."""
+    if operations is not None:
+        return await operations.save_listing(token, plan)
     if plan.based_on is None:
         return await _request("POST", "/listings", token, json={"listing": plan.listing})
     return await _request(
@@ -177,6 +204,8 @@ async def save_listing(token: str, plan: ListingPlan) -> dict[str, Any]:
 
 
 async def save_rules(token: str, plan: RulesPlan) -> dict[str, Any]:
+    if operations is not None:
+        return await operations.save_rules(token, plan)
     return await _request(
         "PUT",
         "/showing-rules",

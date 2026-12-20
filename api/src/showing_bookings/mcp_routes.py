@@ -1,9 +1,9 @@
 """What the Sernia MCP service may do to showings, under ``/api/showing-bookings/mcp``.
 
-The MCP service (``apps/sernia_mcp``) has no database. It holds a signed-in
-team member's Clerk OAuth token and calls here on their behalf, for its
-``showings_read``, ``showing_book`` and ``showing_cancel`` tools, which match
-the Sernia agent's tools of the same names.
+The standalone MCP calls these routes over HTTP. The embedded MCP calls
+the same handlers through ``sernia_mcp_host.operations``, including ``mcp_user``
+on every call. Both act on behalf of the signed-in team member for
+``showings_read``, ``showing_book`` and ``showing_cancel``.
 
 Only that token is accepted: an OAuth access token Clerk issued to the MCP's
 own OAuth client, for a user with a verified @serniacapital.com email

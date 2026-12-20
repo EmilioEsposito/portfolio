@@ -7,6 +7,8 @@
       "railway_fastapi.json",
       "api/**",
       "apps/sernia_mcp/trust/**",
+      "apps/sernia_mcp/src/**",
+      "apps/sernia_mcp/pyproject.toml",
       "alembic.ini",
       "pyproject.toml",
       "uv.lock"

@@ -1,38 +1,29 @@
-# ruff: noqa: RUF059
-"""Git-backed sync for the Sernia knowledge workspace.
+"""Git sync for the knowledge workspace shared by the MCP and Sernia AI.
 
-Vendored from ``api/src/sernia_ai/memory/git_sync.py`` so that the MCP service
-and the existing Sernia AI agent can write to the **same** GitHub repo
-(``EmilioEsposito/sernia-knowledge``). When this service edits MEMORY.md or a
-skill via ``edit_resource``, the change is committed and pushed; the next
-sernia_ai agent run pulls the same change. Same on the way back: edits made
-through the agent flow into the MCP workspace on the next pull.
-
-Backs the configured workspace directory with a private GitHub repo so:
-  - File edits are visible as git commits on GitHub
-  - Knowledge can be edited directly on GitHub
-  - Version history comes for free
-  - Both this MCP service and the sernia_ai agent share state through git
-
-Requires ``GITHUB_EMILIO_PERSONAL_WRITE_PAT`` env var. Without it, the workspace
-operates in local-only mode (no git sync) — useful for tests and dev. When
-the api/ copy of this file changes meaningfully, mirror the change here. The
-contract is small enough that occasional drift is acceptable; document any
-intentional divergence in AGENTS.md.
-
-The ``RUF059`` ruff rule (unused unpacked variables) is suppressed file-wide
-to match the upstream copy in ``api/src/sernia_ai/memory/`` — we keep this
-file as close to upstream as possible to make periodic sync trivial.
+Both callers use one process lock for all Git operations. Each supplies its
+own commit identity, even when the API initialized the checkout for both.
+Without GITHUB_EMILIO_PERSONAL_WRITE_PAT, files remain local.
 """
 
 import asyncio
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import logfire
 
 REPO = "EmilioEsposito/sernia-knowledge"
 _push_lock = asyncio.Lock()
+_EMAIL = "ai-agent@serniacapital.com"
+
+
+@dataclass(frozen=True)
+class WorkspaceAuthor:
+    name: str
+    prefix: str
+
+
+_MCP = WorkspaceAuthor("Sernia MCP", "mcp")
 
 
 class GitSyncPushFailed(Exception):
@@ -63,10 +54,15 @@ async def _run_git(
     *args: str,
     cwd: Path,
     pat: str | None = None,
+    author: WorkspaceAuthor | None = None,
 ) -> tuple[int, str, str]:
     """Run a git command asynchronously. Returns (returncode, stdout, stderr)."""
+    # A shared checkout cannot use one repo-local user.name for both authors.
+    # Scope the identity to each command that can create a commit or a merge.
+    identity = ("-c", f"user.name={author.name}", "-c", f"user.email={_EMAIL}") if author else ()
     proc = await asyncio.create_subprocess_exec(
         "git",
+        *identity,
         *args,
         cwd=str(cwd),
         stdout=asyncio.subprocess.PIPE,
@@ -83,10 +79,10 @@ async def _run_git(
     return proc.returncode, stdout, stderr
 
 
-async def _configure_repo(workspace: Path, pat: str) -> None:
-    """Set repo-local git config for the MCP service's commits."""
-    await _run_git("config", "user.name", "Sernia MCP", cwd=workspace)
-    await _run_git("config", "user.email", "ai-agent@serniacapital.com", cwd=workspace)
+async def _configure_repo(workspace: Path, pat: str, author: WorkspaceAuthor) -> None:
+    """Configure the default identity and the current remote at startup."""
+    await _run_git("config", "user.name", author.name, cwd=workspace)
+    await _run_git("config", "user.email", _EMAIL, cwd=workspace)
     rc, _, _ = await _run_git("remote", "get-url", "origin", cwd=workspace, pat=pat)
     if rc == 0:
         await _run_git("remote", "set-url", "origin", _remote_url(pat), cwd=workspace, pat=pat)
@@ -94,7 +90,7 @@ async def _configure_repo(workspace: Path, pat: str) -> None:
         await _run_git("remote", "add", "origin", _remote_url(pat), cwd=workspace, pat=pat)
 
 
-async def _stage_and_commit_dirty(workspace: Path, commit_msg: str) -> bool:
+async def _stage_and_commit_dirty(workspace: Path, author: WorkspaceAuthor, message: str) -> bool:
     """Stage all changes and commit. Returns True if a commit was created.
 
     Used as the first step of any sync to turn local working-tree changes
@@ -110,7 +106,7 @@ async def _stage_and_commit_dirty(workspace: Path, commit_msg: str) -> bool:
     rc, _, _ = await _run_git("diff", "--cached", "--quiet", cwd=workspace)
     if rc == 0:
         return False  # nothing staged after add (e.g. only .gitignored files)
-    await _run_git("commit", "-m", commit_msg, cwd=workspace)
+    await _run_git("commit", "-m", f"{author.prefix}: {message}", cwd=workspace, author=author)
     return True
 
 
@@ -126,10 +122,10 @@ def _has_unmerged_files(status_out: str) -> bool:
     return False
 
 
-async def _commit_and_push_dirty(workspace: Path, pat: str) -> None:
+async def _commit_and_push_dirty(workspace: Path, pat: str, author: WorkspaceAuthor) -> None:
     """Commit and push any uncommitted workspace changes. Called once at startup."""
     committed = await _stage_and_commit_dirty(
-        workspace, "mcp: commit uncommitted changes from previous run"
+        workspace, author, "commit uncommitted changes from previous run"
     )
     if not committed:
         return
@@ -141,7 +137,7 @@ async def _commit_and_push_dirty(workspace: Path, pat: str) -> None:
         logfire.info("git_sync: startup push succeeded")
 
 
-async def ensure_repo(workspace_path: Path) -> None:
+async def ensure_repo(workspace_path: Path, *, author: WorkspaceAuthor = _MCP) -> None:
     """Ensure ``workspace_path`` is backed by the git repo. Called once at startup.
 
     Scenarios:
@@ -155,20 +151,29 @@ async def ensure_repo(workspace_path: Path) -> None:
         logfire.info("git_sync: No PAT set, workspace will be local-only")
         return
 
+    async with _push_lock:
+        await _initialize_repo(workspace_path, pat, author)
+
+
+async def _initialize_repo(workspace_path: Path, pat: str, author: WorkspaceAuthor) -> None:
     workspace_path.mkdir(parents=True, exist_ok=True)
     git_dir = workspace_path / ".git"
     is_git_repo = git_dir.exists()
 
     if is_git_repo:
         logfire.info("git_sync: Existing repo, pulling latest")
-        await _configure_repo(workspace_path, pat)
+        await _configure_repo(workspace_path, pat, author)
 
-        rc_status, status_out, _ = await _run_git("status", "--porcelain", cwd=workspace_path)
+        _, status_out, _ = await _run_git("status", "--porcelain", cwd=workspace_path)
         if "U " in (status_out or "") or " U" in (status_out or ""):
             logfire.warn("git_sync: found unmerged files on startup, committing as-is to unblock")
             await _run_git("add", "-A", cwd=workspace_path)
             await _run_git(
-                "commit", "-m", "mcp: commit unmerged files on startup", cwd=workspace_path
+                "commit",
+                "-m",
+                f"{author.prefix}: commit unmerged files on startup",
+                cwd=workspace_path,
+                author=author,
             )
 
         rc, stdout, stderr = await _run_git(
@@ -178,6 +183,7 @@ async def ensure_repo(workspace_path: Path) -> None:
             "main",
             cwd=workspace_path,
             pat=pat,
+            author=author,
         )
         if rc != 0 and "unrelated histories" in stderr:
             logfire.warn(
@@ -192,6 +198,7 @@ async def ensure_repo(workspace_path: Path) -> None:
                 "main",
                 cwd=workspace_path,
                 pat=pat,
+                author=author,
             )
             if rc != 0 or "CONFLICT" in (stdout or ""):
                 logfire.warn(
@@ -201,15 +208,16 @@ async def ensure_repo(workspace_path: Path) -> None:
                 await _run_git(
                     "commit",
                     "-m",
-                    "mcp: commit conflicted files from unrelated-histories merge",
+                    f"{author.prefix}: commit conflicted files from unrelated-histories merge",
                     cwd=workspace_path,
+                    author=author,
                 )
                 rc = 0
 
         if rc != 0:
             logfire.error(f"git_sync: pull failed (non-fatal): {stderr}")
 
-        await _commit_and_push_dirty(workspace_path, pat)
+        await _commit_and_push_dirty(workspace_path, pat, author)
         return
 
     has_files = (
@@ -220,7 +228,7 @@ async def ensure_repo(workspace_path: Path) -> None:
 
     if not has_files:
         logfire.info("git_sync: Empty workspace, cloning repo")
-        rc, stdout, stderr = await _run_git(
+        rc, _, stderr = await _run_git(
             "clone",
             _remote_url(pat),
             str(workspace_path),
@@ -230,14 +238,14 @@ async def ensure_repo(workspace_path: Path) -> None:
         if rc != 0:
             logfire.info(f"git_sync: Clone failed ({stderr.strip()}), initializing fresh repo")
             await _run_git("init", cwd=workspace_path)
-            await _configure_repo(workspace_path, pat)
+            await _configure_repo(workspace_path, pat, author)
             await _run_git("checkout", "-b", "main", cwd=workspace_path)
         else:
-            await _configure_repo(workspace_path, pat)
+            await _configure_repo(workspace_path, pat, author)
     else:
         logfire.info("git_sync: Workspace has files, initializing git and connecting to remote")
         await _run_git("init", cwd=workspace_path)
-        await _configure_repo(workspace_path, pat)
+        await _configure_repo(workspace_path, pat, author)
         await _run_git("checkout", "-b", "main", cwd=workspace_path)
         rc, _, _ = await _run_git("fetch", "origin", cwd=workspace_path, pat=pat)
         if rc == 0:
@@ -248,6 +256,7 @@ async def ensure_repo(workspace_path: Path) -> None:
                 "--no-edit",
                 cwd=workspace_path,
                 pat=pat,
+                author=author,
             )
             if rc2 != 0:
                 logfire.warn(f"git_sync: merge failed (will commit local state): {stderr2}")
@@ -255,12 +264,11 @@ async def ensure_repo(workspace_path: Path) -> None:
     logfire.info("git_sync: ensure_repo complete")
 
 
-async def pull_workspace(workspace_path: Path) -> None:
+async def pull_workspace(workspace_path: Path, *, author: WorkspaceAuthor = _MCP) -> None:
     """Pull latest from remote to refresh local state. Drives pre-read freshness.
 
-    Called at the top of ``sernia_context()`` so that direct-on-GitHub edits
-    (and edits made by the ``api/src/sernia_ai`` agent) are visible to the
-    current MCP session before the model reads memory or skills.
+    Called before the agent or the MCP reads memory and skills, to pick up
+    changes made on GitHub or in a separate checkout.
 
     Same commit-before-pull pattern as ``commit_and_push`` so a dirty working
     tree (rare — only happens after an interrupted previous run) doesn't
@@ -290,7 +298,8 @@ async def pull_workspace(workspace_path: Path) -> None:
             if rc == 0 and status_out.strip():
                 await _stage_and_commit_dirty(
                     workspace_path,
-                    "mcp: pre-pull commit (local edits preserved)",
+                    author,
+                    "pre-pull commit (local edits preserved)",
                 )
 
             # Pull.
@@ -302,6 +311,7 @@ async def pull_workspace(workspace_path: Path) -> None:
                 "main",
                 cwd=workspace_path,
                 pat=pat,
+                author=author,
             )
             if rc != 0 and "unrelated histories" in stderr:
                 logfire.warn("git_sync: unrelated histories on pull, retrying")
@@ -314,6 +324,7 @@ async def pull_workspace(workspace_path: Path) -> None:
                     "main",
                     cwd=workspace_path,
                     pat=pat,
+                    author=author,
                 )
             if rc != 0:
                 logfire.warn(
@@ -336,13 +347,14 @@ async def pull_workspace(workspace_path: Path) -> None:
                 )
                 await _stage_and_commit_dirty(
                     workspace_path,
-                    "mcp: commit conflicted files from pull (markers preserved)",
+                    author,
+                    "commit conflicted files from pull (markers preserved)",
                 )
         except Exception:
             logfire.exception("git_sync: pull_workspace error")
 
 
-async def commit_and_push(workspace_path: Path) -> None:
+async def commit_and_push(workspace_path: Path, *, author: WorkspaceAuthor = _MCP) -> None:
     """Stage all changes, commit, pull, and push. Fire-and-forget after each edit.
 
     Order matters:
@@ -404,8 +416,7 @@ async def commit_and_push(workspace_path: Path) -> None:
                 file_summary = ", ".join(changed_files[:5])
                 if len(changed_files) > 5:
                     file_summary += f" (+{len(changed_files) - 5} more)"
-                commit_msg = f"mcp: update {file_summary}"
-                await _stage_and_commit_dirty(workspace_path, commit_msg)
+                await _stage_and_commit_dirty(workspace_path, author, f"update {file_summary}")
 
             # 2. Pull. Local commits + remote commits merge here.
             rc, _, stderr = await _run_git(
@@ -416,6 +427,7 @@ async def commit_and_push(workspace_path: Path) -> None:
                 "main",
                 cwd=workspace_path,
                 pat=pat,
+                author=author,
             )
             if rc != 0 and "unrelated histories" in stderr:
                 logfire.warn("git_sync: unrelated histories, retrying pull")
@@ -428,6 +440,7 @@ async def commit_and_push(workspace_path: Path) -> None:
                     "main",
                     cwd=workspace_path,
                     pat=pat,
+                    author=author,
                 )
             if rc != 0:
                 logfire.error(f"git_sync: pull failed: {stderr}")
@@ -444,7 +457,8 @@ async def commit_and_push(workspace_path: Path) -> None:
                 logfire.warn("git_sync: conflict markers preserved as-is for human/agent review")
                 await _stage_and_commit_dirty(
                     workspace_path,
-                    "mcp: commit conflicted files from merge (markers preserved)",
+                    author,
+                    "commit conflicted files from merge (markers preserved)",
                 )
 
             # 4. Push, but only if we have local commits ahead of remote.

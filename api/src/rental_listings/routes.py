@@ -26,6 +26,10 @@ A write with ``?dry_run=true`` runs every check and answers as it would, but
 saves nothing. Nothing calls it at present: the Sernia MCP service used it
 before an approval card, and now saves at once.
 
+The standalone MCP and browser call the HTTP routes. The embedded MCP
+calls the same handlers through ``sernia_mcp_host.operations``, which checks
+the OAuth token before passing a ``Caller`` to each write.
+
 Two kinds of caller (``rental_listing_caller``):
 
 - A browser session of a Sernia user, from the edit screen.
@@ -89,6 +93,7 @@ router = APIRouter(
 )
 
 SerniaCaller = Annotated[Caller, Depends(rental_listing_caller)]
+HistoryLimit = Annotated[int, Query(ge=1, le=200)]
 DryRun = Annotated[
     bool, Query(description="Run every check and answer as a save would, but save nothing.")
 ]
@@ -127,6 +132,8 @@ def _person(user: User) -> str:
             address.email_address
             for address in user.email_addresses or []
             if address.email_address.endswith("@serniacapital.com")
+            and (verification := getattr(address, "verification", None))
+            and verification.status == "verified"
         ),
         None,
     )
@@ -364,7 +371,7 @@ async def read_history(
         str | None,
         Query(description='A unit\'s name, or "showing_rules". Leave out for everything.'),
     ] = None,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: HistoryLimit = 50,
 ) -> list[Change]:
     """Saved changes, newest first, each with the whole listing or rules as they read after it."""
     return await service.read_history(session, subject, limit=limit)

@@ -80,6 +80,7 @@ from api.src.sernia_ai.config import WORKSPACE_PATH
 from api.src.sernia_ai.memory import initialize_workspace
 from api.src.sernia_ai.tools.code_tools import shutdown_code_sandbox, warm_code_sandbox
 from api.src.sernia_ai.triggers.scheduled_triggers import register_scheduled_triggers
+from api.src.sernia_mcp_host.host import with_mcp_host
 from api.src.showing_bookings.calendar_callback import (
     CALLBACK_URL_PATTERN as SHOWING_CALLBACK_URL_PATTERN,
 )
@@ -335,6 +336,7 @@ app = FastAPI(docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=li
 _untraced_urls = [
     os.getenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS") or os.getenv("OTEL_PYTHON_EXCLUDED_URLS"),
     SHOWING_CALLBACK_URL_PATTERN,
+    r"/(?:authorize|auth/callback|consent|register|token|revoke)(?:[/?]|$)",
     agent_messaging_callbacks.prefix + "/callback",
 ]
 logfire.instrument_fastapi(app, excluded_urls=",".join(url for url in _untraced_urls if url))
@@ -432,6 +434,10 @@ async def error_500_check():
     raise HTTPException(status_code=500, detail="Test error message")
 
 
+# Select the dedicated MCP host outside FastAPI and its request instrumentation.
+app = with_mcp_host(app, WORKSPACE_PATH)
+
+
 # =============================================================================
 # Local Development Entry Point
 # =============================================================================
@@ -447,4 +453,7 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.getenv("PORT", "8000"))
-    uvicorn.run("api.index:app", host="0.0.0.0", port=port, reload=True)
+    if os.getenv("SERNIA_MCP_HOSTNAME"):
+        uvicorn.run(app, host="127.0.0.1", port=port, access_log=False)
+    else:
+        uvicorn.run("api.index:app", host="0.0.0.0", port=port, reload=True)

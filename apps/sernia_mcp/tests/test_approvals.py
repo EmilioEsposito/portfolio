@@ -31,7 +31,9 @@ Sends are mocked; nothing leaves the process.
 
 from __future__ import annotations
 
+import json
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -308,6 +310,58 @@ async def test_a_click_carries_out_its_decision_once(card_client, upstream, kind
     with pytest.raises(ToolError, match="already decided"):
         await card_client.call_tool(action["tool"], action["arguments"])
     assert upstream[kind].await_count == sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(CARDS))
+async def test_injected_storage_handles_rejection_for_every_card(
+    card_client, upstream, monkeypatch, kind
+):
+    """All pending records round-trip through JSON. A rejection consumes the request."""
+    storage = AsyncMock()
+    monkeypatch.setattr(approvals.persistence, "approval_store", storage)
+    token = SimpleNamespace(claims={"sub": "user_1", "email": "Owner@example.test"})
+    monkeypatch.setattr(approvals, "get_access_token", lambda: token)
+    card = await card_client.call_tool(*CARDS[kind])
+    rejected = _action(card, "reject")
+    pending_id, record = storage.put.await_args.args
+    assert pending_id == rejected["arguments"]["pending_id"]
+    assert record["owner"] == "user_1:owner@example.test"
+    assert storage.put.await_args.kwargs == {"ttl": approvals._PENDING_TTL_SECONDS}
+    assert not approvals._PENDING
+    storage.take.side_effect = [json.loads(json.dumps(record)), None]
+    await card_client.call_tool(rejected["tool"], rejected["arguments"])
+    storage.take.assert_awaited_once_with(pending_id, kind=record["type"], owner=record["owner"])
+    replay = _action(card, "approve")
+    with pytest.raises(ToolError, match="already decided"):
+        await card_client.call_tool(replay["tool"], replay["arguments"])
+    if kind == "task":
+        assert upstream["task_methods"] == ["GET"]
+    else:
+        upstream[kind].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_storage_failure_never_falls_back_to_memory(card_client, upstream, monkeypatch):
+    storage = AsyncMock()
+    monkeypatch.setattr(approvals.persistence, "approval_store", storage)
+    token = SimpleNamespace(claims={"email": "owner@example.test"})
+    monkeypatch.setattr(approvals, "get_access_token", lambda: token)
+    with pytest.raises(ToolError, match="Sign in"):
+        await card_client.call_tool(*CARDS["email"])
+    storage.put.assert_not_awaited()
+    token.claims["sub"] = "user_1"
+    storage.put.side_effect = RuntimeError("sensitive detail")
+    with pytest.raises(ToolError, match=r"Could not save.*later[.]$"):
+        await card_client.call_tool(*CARDS["email"])
+    assert not approvals._PENDING
+    storage.put.side_effect = None
+    card = await card_client.call_tool(*CARDS["email"])
+    action = _action(card, "approve")
+    storage.take.side_effect = TimeoutError("sensitive detail")
+    with pytest.raises(ToolError, match=r"Could not verify.*taken[.]$"):
+        await card_client.call_tool(action["tool"], action["arguments"])
+    upstream["email"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
