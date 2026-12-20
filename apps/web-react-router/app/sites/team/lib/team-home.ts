@@ -1,3 +1,4 @@
+import { relayAction } from "~/sites/team/lib/approval-edits";
 import { LEAD_NEEDS_A_PERSON, LEAD_REPLY } from "~/sites/team/lib/lead-hand-off";
 import { leadThreadPath } from "~/sites/team/lib/lead-inbox";
 import type { ConversationSummary, PendingCall } from "~/sites/team/lib/sernia-conversations";
@@ -128,6 +129,8 @@ export function describeCall(call: PendingCall): { action: string; says: string 
   const args = call.args ?? {};
   const does = (action: string, says: unknown = "") => ({ action, says: text(says) });
   switch (call.tool_name) {
+    case "agent_share":
+      return does(relayAction(args), args.text);
     case "send_email":
     case "schedule_email":
       return does(
