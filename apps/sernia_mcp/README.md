@@ -246,18 +246,16 @@ Whitespace-only values count as missing; configured bearer tokens shorter than
 
 ### Local-dev auth bypass
 
-For local exploration with the MCP Inspector or curl, set:
+VS Code’s **Sernia MCP Server** runs `pnpm mcp-dev` with development OAuth.
+The separate **Approval Card Harness** uses mocked sends and local auth bypass.
+To run that harness manually from `apps/sernia_mcp/`, use the
+[browser testing instructions](#browser-based-approval-testing).
 
-```bash
-SERNIA_MCP_DISABLE_AUTH=true
-```
-
-This explicitly enables unauthenticated mode even when Clerk is configured.
+The harness command sets `SERNIA_MCP_DISABLE_AUTH=true` for that process only.
 It requires a loopback `SERNIA_MCP_BASE_URL` (the default is `http://localhost:8080`)
 and no Railway deployment metadata. Any Railway environment, project, service,
 deployment, replica, or domain marker prevents bypass, including empty markers.
 Bind local unauthenticated servers to `127.0.0.1` and do not expose them through a tunnel.
-The VS Code "Sernia MCP Server" launcher sets the flag automatically.
 
 `/health` reports the active authentication mode. If the actual auth provider is
 missing outside explicit local mode, it returns HTTP 503 with `status: error`.

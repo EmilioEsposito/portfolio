@@ -369,7 +369,7 @@ All browser API requests use relative `/api/*` URLs:
 |---|---|---|
 | Development | `vite.config.ts` | Worktree API port, or localhost:8000 |
 | Railway | `server.js` | `CUSTOM_RAILWAY_BACKEND_URL` |
-| Docker Compose | `server.js` | `http://fastapi:8000` |
+| Local build (`pnpm start`) | `server.js` | `CUSTOM_RAILWAY_BACKEND_URL` if set, otherwise the local API port |
 
 Both proxies apply one rule, `isApiProxyAllowed` in `app/sites/site.ts`. Other
 hosts forward every `/api` path. A Sernia host forwards only the public booking
