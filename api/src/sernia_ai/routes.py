@@ -42,6 +42,7 @@ from api.src.agent_conversations.run_state import (
 from api.src.database.app_settings import AppSetting
 from api.src.database.database import DBSession
 from api.src.sernia_ai import lead_hand_off
+from api.src.sernia_ai.agent_messaging.approval import decline_for_chat, reply_context
 from api.src.sernia_ai.agent_messaging.routes import team as agent_messaging_team
 from api.src.sernia_ai.chat_runs import (
     ChatRun,
@@ -97,6 +98,7 @@ async def chat_sernia(
         raise HTTPException(400, "Invalid conversation or request ID")
     # Set by the chat page when this message hands on a Zillow lead conversation
     # (see ``lead_hand_off.py``). It counts only on a conversation's first turn.
+    declined_draft = body.pop("decline_relay_draft", None)
     hand_off_from = body.pop("handoff_from", None)
     if hand_off_from is not None and (
         not isinstance(hand_off_from, str) or not 1 <= len(hand_off_from) <= 200
@@ -154,12 +156,22 @@ async def chat_sernia(
         if handed_off is None:
             raise HTTPException(404, "That lead conversation was not found.")
 
+    prior = (existing.metadata_ or {}) if existing else {}
     history = await get_conversation_messages(
         conversation_id,
         session=session,
-        include_terminal=True,
+        # The Relay card has to be checked and closed explicitly below. Orphan
+        # repair would otherwise synthesize a tool result and hide the card.
+        include_terminal=not prior.get("agent_reply_pending"),
         retries=1,
     )
+    # A private team follow-up replaces an automatic draft. Save the denial and
+    # the real user turn together, before any model or tool can run.
+    decline = {}
+    if declined_draft is not None or prior.get("agent_reply_pending"):
+        if not isinstance(declined_draft, str):
+            raise HTTPException(409, "Review the pending Relay draft before continuing.")
+        decline = decline_for_chat(history, prior, declined_draft, user.id)
     history = _sanitize_tool_calls(await _merge_sms_if_needed(conversation_id, history))
     run = new_run(request_id)
     await save_agent_conversation(
@@ -171,6 +183,7 @@ async def chat_sernia(
         metadata={
             RUN_KEY: run,
             FOLLOW_UPS_KEY: [],
+            **decline,
             **(lead_hand_off.started_from(handed_off) if handed_off else {}),
         },
     )
@@ -197,6 +210,7 @@ async def chat_sernia(
         user_email=_sernia_email(user),
         modality="web_chat",
         workspace_path=WORKSPACE_PATH,
+        relay_request=reply_context({**prior, **decline}),
     )
     execution = ChatRun(adapter, history, deps, run)
     execution.start()

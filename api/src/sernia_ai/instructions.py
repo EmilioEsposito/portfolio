@@ -272,7 +272,12 @@ def inject_memory(ctx: RunContext[SerniaDeps]) -> str:
     """Inject MEMORY.md verbatim. The system prompt is prompt-cached, so a
     larger MEMORY.md is paid for once per cache window — silently truncating
     the agent's long-term memory was a worse tradeoff than the cache bytes."""
-    memory_file = ctx.deps.workspace_path / "MEMORY.md"
+    return long_term_memory(ctx.deps.workspace_path)
+
+
+def long_term_memory(workspace: Path) -> str:
+    """Read the same on-disk memory for chat and eligible, tool-free Relay drafts."""
+    memory_file = workspace / "MEMORY.md"
     if not memory_file.exists():
         return ""
     content = memory_file.read_text(encoding="utf-8")

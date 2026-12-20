@@ -25,6 +25,49 @@ from api.src.sernia_ai.agent_messaging.client import Client, Unavailable, config
 from api.src.sernia_ai.agent_messaging.tools import recipient
 
 
+def reply_context(metadata: dict | None) -> dict | None:
+    """Only an unanswered, declined incoming draft is a shortcut to the original request."""
+    meta = metadata or {}
+    if (
+        meta.get("trigger_source") == "agent_messaging"
+        and (meta.get("agent_reply_decision") or {}).get("approved") is False
+        and meta.get("connection_id")
+        and meta.get("message_id")
+    ):
+        return {key: meta.get(key) for key in ("connection_id", "message_id", "board_id")}
+    return None
+
+
+def decline_for_chat(history, metadata: dict, expected: str, user_id: str) -> dict:
+    """Close only the displayed card under the chat's existing admission lock."""
+    pending = extract_pending_approval_from_messages(history)
+    if (
+        metadata.get("trigger_source") != "agent_messaging"
+        or not metadata.get("agent_reply_pending")
+        or len(pending) != 1
+        or pending[0]["tool_name"] != "agent_share"
+        or pending[0]["tool_call_id"] != expected
+        or expected != "am_" + UUID(metadata["message_id"]).hex
+    ):
+        raise HTTPException(409, "This draft changed. Refresh before continuing.")
+    history.append(
+        ModelRequest(
+            parts=[
+                ToolReturnPart(
+                    "agent_share",
+                    "Draft declined. Nothing was submitted. Staff may request a new draft.",
+                    tool_call_id=expected,
+                    outcome="denied",
+                )
+            ]
+        )
+    )
+    return {
+        "agent_reply_pending": False,
+        "agent_reply_decision": {"by": user_id, "approved": False},
+    }
+
+
 async def decide(
     session: AsyncSession,
     conversation_id: str,
@@ -52,7 +95,7 @@ async def decide(
         raise HTTPException(409, "This agent reply is no longer waiting for approval.")
     args = pending[0]["args"]
     text = (decision.override_args or {}).get("text", args["text"])
-    outcome = "Reply declined. Nothing was sent."
+    outcome = "Reply declined. Nothing was sent. You can ask for a new draft."
     if decision.approved:
         if not isinstance(text, str) or not 0 < len(text.strip()) <= 4000:
             raise HTTPException(422, "Enter 1–4000 characters.")
@@ -105,7 +148,12 @@ async def decide(
         [
             ModelRequest(
                 parts=[
-                    ToolReturnPart("agent_share", outcome, tool_call_id=decision.tool_call_id),
+                    ToolReturnPart(
+                        "agent_share",
+                        outcome,
+                        tool_call_id=decision.tool_call_id,
+                        outcome="success" if decision.approved else "denied",
+                    ),
                     *([UserPromptPart(feedback)] if feedback else []),
                 ]
             ),
