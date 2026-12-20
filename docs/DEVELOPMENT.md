@@ -38,6 +38,12 @@ The 1Password launcher selects the Compose database or the worktree’s isolated
 pnpm dev-with-fastapi
 ```
 
+`config:check` validates settings without connecting to Postgres. If an older
+local Docker volume is missing the `portfolio` database, verify the target
+with `docker exec portfolio-postgres psql -U portfolio -d postgres -l`.
+Only if absent, create it with `docker exec portfolio-postgres createdb -U portfolio portfolio`
+and repeat the migration above. Leave existing databases and volumes in place.
+
 | Service | Default local URL |
 | --- | --- |
 | Web app | [localhost:5173](http://localhost:5173) |
