@@ -316,6 +316,7 @@ def test_redaction_selects_secrets_without_mangling_public_settings():
 
 
 def test_bare_config_check_reports_both_services(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(config.os, "environ", {})
     monkeypatch.setattr(config, "ROOT", tmp_path)
     monkeypatch.setattr(
         config,

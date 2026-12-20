@@ -24,6 +24,17 @@ def allocate_path(path: str) -> dict:
 
 class WorktreeTests(unittest.TestCase):
     def setUp(self) -> None:
+        # These fixtures model local clones even when pytest runs in a Cloud task.
+        runtime = patch.dict(os.environ)
+        runtime.start()
+        self.addCleanup(runtime.stop)
+        for key in (
+            "CODEX_CLOUD",
+            "CODEX_ENVIRONMENT_ID",
+            wt.dev_config.CLOUD_TOKEN,
+            wt.dev_config.CLOUD_SETTINGS,
+        ):
+            os.environ.pop(key, None)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
