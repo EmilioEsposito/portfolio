@@ -25,7 +25,6 @@ Core routing and sending logic (``SmsRouting``, ``resolve_sms_routing``,
 exposed at module level for reuse by scheduling tools.
 """
 
-import json
 import os
 import re
 from dataclasses import dataclass
@@ -36,7 +35,6 @@ import httpx
 import logfire
 from fastmcp import FastMCP
 from fastmcp.server.providers.openapi import MCPType, RouteMap
-from pydantic import BaseModel, Field
 from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
@@ -48,6 +46,14 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.toolsets import CombinedToolset
 from sernia_mcp.core.quo import tasks
+from sernia_mcp.core.quo.contact_writes import (
+    ContactWrites,
+    CustomField,
+    Email,
+    NewContact,
+    PhoneNumber,
+    _build_contact_payload,
+)
 from sernia_mcp.core.quo.reads import QuoContactReads
 
 from api.src.open_phone import tenants
@@ -1473,113 +1479,12 @@ async def _seed_sms_conversation(
 
 
 # ---------------------------------------------------------------------------
-# Contact Pydantic models & helpers
+# Quo contacts
 # ---------------------------------------------------------------------------
 
-# Custom field keys — kept in sync with Quo account settings.
-# Run `GET /v1/contact-custom-fields` to refresh.
-_CF_KEY_PROPERTY = "67a69fc2ea4fe3a7edd09276"
-_CF_KEY_UNIT = "67e1f12cd6d6910515ec7ca2"
-_CF_KEY_TAGS = "6827a195fe60ba0130f30b92"
-_CF_KEY_LEASE_START = "68e3c2314fa9b10d97c5e294"
-_CF_KEY_LEASE_END = "68e3c23f4fa9b10d97c5e296"
-_CF_KEY_EXTERNAL_ID = "67a3fe231c0f12583994d994"
 
-
-class PhoneNumber(BaseModel):
-    """A phone number entry on a Quo contact."""
-
-    name: str = Field(
-        default="Phone Number", description='Label, e.g. "Phone Number", "Work", "mobile".'
-    )
-    value: str = Field(description="Phone number in E.164 format, e.g. +14125551234.")
-
-
-class Email(BaseModel):
-    """An email entry on a Quo contact."""
-
-    name: str = Field(default="Email", description='Label, e.g. "Email", "Work".')
-    value: str = Field(description="Email address.")
-
-
-class CustomField(BaseModel):
-    """A custom field entry. Use getContactCustomFields_v1 to look up keys."""
-
-    key: str = Field(description="The 24-char hex custom field key.")
-    value: str | list[str] | None = Field(
-        description="Value — string for text/date fields, list of strings for multi-select (e.g. Tags)."
-    )
-
-
-def _build_custom_fields(
-    tags: list[str] | None,
-    custom_fields: list[CustomField | dict] | None,
-) -> list[dict]:
-    """Merge first-class tag param with raw custom fields list."""
-    cf_map: dict[str, dict] = {}
-    if custom_fields:
-        for cf in custom_fields:
-            d = cf.model_dump() if isinstance(cf, CustomField) else cf
-            cf_map[d["key"]] = d
-    if tags is not None:
-        cf_map[_CF_KEY_TAGS] = {"key": _CF_KEY_TAGS, "value": tags}
-    return list(cf_map.values())
-
-
-def _build_contact_payload(
-    *,
-    first_name: str | None = None,
-    last_name: str | None = None,
-    company: str | None = None,
-    role: str | None = None,
-    phone_numbers: list[PhoneNumber | dict] | None = None,
-    emails: list[Email | dict] | None = None,
-    tags: list[str] | None = None,
-    custom_fields: list[CustomField | dict] | None = None,
-    existing: dict | None = None,
-) -> dict:
-    """Build an API payload for create or update.
-
-    For create (existing=None): builds from scratch.
-    For update (existing=contact dict): merges only provided fields.
-    """
-    if existing:
-        merged = json.loads(json.dumps(existing))  # deep copy
-    else:
-        merged = {"defaultFields": {}, "customFields": []}
-
-    df = merged.setdefault("defaultFields", {})
-
-    # Scalar defaultFields — set if provided (or always for create)
-    for field_name, value in [
-        ("firstName", first_name),
-        ("lastName", last_name),
-        ("company", company),
-        ("role", role),
-    ]:
-        if value is not None:
-            df[field_name] = value
-
-    # List defaultFields — replace when provided
-    if phone_numbers is not None:
-        df["phoneNumbers"] = [
-            pn.model_dump() if isinstance(pn, PhoneNumber) else pn for pn in phone_numbers
-        ]
-    if emails is not None:
-        df["emails"] = [em.model_dump() if isinstance(em, Email) else em for em in emails]
-
-    # Custom fields — merge by key
-    new_cfs = _build_custom_fields(tags, custom_fields)
-    if new_cfs:
-        existing_cf = {cf["key"]: cf for cf in merged.get("customFields", [])}
-        for cf in new_cfs:
-            existing_cf[cf["key"]] = cf
-        merged["customFields"] = list(existing_cf.values())
-
-    return {
-        "defaultFields": merged["defaultFields"],
-        "customFields": merged.get("customFields", []),
-    }
+def _contact_error(response: httpx.Response) -> str:
+    return f"Failed to create contact (HTTP {response.status_code}): {response.text[:500]}"
 
 
 async def _get_contact_by_id(client: httpx.AsyncClient, contact_id: str) -> dict:
@@ -2223,7 +2128,8 @@ def _build_quo_toolset():
         tags: list[str] | None = None,
         custom_fields: list[CustomField] | None = None,
     ) -> str:
-        """Create a new Quo contact.
+        """Create a new Quo contact. An internal company requires approval because
+        its numbers may gain SMS access to Sernia AI. Use the actual company.
 
         Args:
             first_name: Contact's first name.
@@ -2237,7 +2143,7 @@ def _build_quo_toolset():
                 Use getContactCustomFields_v1 to look up field keys.
         """
 
-        payload = _build_contact_payload(
+        contact = NewContact(
             first_name=first_name,
             last_name=last_name,
             company=company,
@@ -2247,14 +2153,16 @@ def _build_quo_toolset():
             tags=tags,
             custom_fields=custom_fields,
         )
-        resp = await client.post("/v1/contacts", json=payload)
-
-        if resp.status_code in (200, 201):
-            invalidate_contact_cache()
-            created = resp.json().get("data", {})
-            return f"Contact created: {first_name} {last_name} (id: {created.get('id', '?')})"
-
-        return f"Failed to create contact (HTTP {resp.status_code}): {resp.text[:500]}"
+        if contact.needs_review(QUO_INTERNAL_COMPANY) and not ctx.tool_call_approved:
+            raise ApprovalRequired()
+        writer = ContactWrites(
+            client,
+            invalidate_contact_cache,
+            QUO_INTERNAL_COMPANY,
+            ctx.tool_call_approved,
+            _contact_error,
+        )
+        return await call_tool(ctx, writer.quo_create_contact, contact=contact)
 
     # ------------------------------------------------------------------
     # update_contact — safe read-merge-write (replaces MCP updateContactById_v1)

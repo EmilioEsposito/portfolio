@@ -54,6 +54,7 @@ CONFIRM_TOOLS = {
     "_confirm_send_sms",
     "_confirm_send_email",
     "_confirm_delete_quo_task",
+    "_confirm_create_quo_contact",
     "_confirm_showing_book",
     "_confirm_showing_cancel",
 }
@@ -61,6 +62,7 @@ ENTRY_TOOLS = {
     "quo_send_sms",
     "google_send_email",
     "quo_delete_task",
+    "quo_create_contact",
     "showing_book",
     "showing_cancel",
 }
@@ -173,7 +175,9 @@ def upstream(monkeypatch):
         "sms": AsyncMock(return_value=SMS_SENT),
         "group": AsyncMock(return_value=SMS_SENT),
         "email": AsyncMock(return_value=EMAIL_SENT),
+        "contact": AsyncMock(return_value="Contact created"),
     }
+    monkeypatch.setattr(approvals, "create_contact_core", sends["contact"])
     monkeypatch.setattr(approvals, "send_sms_core", sends["sms"])
     monkeypatch.setattr(approvals, "send_group_sms_core", sends["group"])
     monkeypatch.setattr(approvals, "send_email_core", sends["email"])
@@ -220,6 +224,17 @@ CARDS = {
     "email": (
         "google_send_email",
         {"to": ["ok@serniacapital.com"], "subject": "s", "body": "b"},
+    ),
+    "contact": (
+        "quo_create_contact",
+        {
+            "first_name": "Dana",
+            "last_name": "Example",
+            "company": " sErNiA  cApItAl LLC ",
+            "phone_numbers": [{"value": "+15551230000"}, {"value": "+15551230001"}],
+            "tags": ["Test"],
+            "role": "Staff",
+        },
     ),
     "task": ("quo_delete_task", {"task_id": "TKtest"}),
     "booking": (
@@ -279,6 +294,7 @@ async def test_a_card_says_done_only_when_the_confirm_tool_returned(card_client,
         assert failed["message"] in (
             "The send did not complete",
             "The deletion was not confirmed",
+            "Contact creation was not confirmed",
             "The booking did not complete",
             "The cancellation did not complete",
         )
@@ -628,3 +644,52 @@ class TestEntryToolsQueueARequest:
         assert request["type"] == "email"
         assert request["all_internal"] is True
         assert result.structured_content and "$prefab" in result.structured_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject", "expired", "different_user"])
+async def test_internal_contact_grants_are_exact_and_single_use(
+    card_client, upstream, monkeypatch, decision
+):
+    card = await card_client.call_tool(*CARDS["contact"])
+    create = upstream["contact"]
+    create.assert_not_awaited()
+    shown = json.dumps(card.structured_content)
+    assert "Sernia AI by SMS" in shown and "+15551230000" in shown and "+15551230001" in shown
+    action = _action(card, "reject" if decision == "reject" else "approve")
+    pending = action["arguments"]["pending_id"]
+    if decision == "expired":
+        approvals._PENDING[pending]["created_at"] -= 601
+        with pytest.raises(ToolError, match="expired"):
+            await card_client.call_tool(action["tool"], action["arguments"])
+    elif decision == "different_user":
+        with monkeypatch.context() as patcher:
+            patcher.setattr(approvals, "_signed_in_user", lambda: "other")
+            with pytest.raises(ToolError, match="another user"):
+                await card_client.call_tool(action["tool"], action["arguments"])
+        reject = _action(card, "reject")
+        await card_client.call_tool(reject["tool"], reject["arguments"])
+    else:
+        await card_client.call_tool(action["tool"], action["arguments"])
+    with pytest.raises(ToolError, match="already decided"):
+        await card_client.call_tool(action["tool"], action["arguments"])
+    if decision == "approve":
+        create.assert_awaited_once()
+        args = create.await_args.kwargs
+        assert args["approved"] is True and args["company"] == CARDS["contact"][1]["company"]
+        assert args["phone_numbers"] == [
+            {"value": number, "name": "Phone Number"} for number in ("+15551230000", "+15551230001")
+        ]
+        assert args["tags"] == ["Test"] and args["role"] == "Staff"
+    else:
+        create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ordinary_contact_is_created_without_a_card(plain_client, card_client, upstream):
+    args = {"first_name": "Dana", "last_name": "Example", "company": "Vendor"}
+    for client in (plain_client, card_client):
+        result = await client.call_tool("quo_create_contact", args)
+        assert result.content[0].text == "Contact created"
+        assert not approvals._PENDING
+        assert upstream["contact"].await_args.kwargs == args

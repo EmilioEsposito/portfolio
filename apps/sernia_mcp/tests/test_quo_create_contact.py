@@ -157,3 +157,18 @@ async def test_create_contact_http_error_raises_external_service():
 
     # Cache must NOT be invalidated when the create failed.
     invalidate.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "company", ["Sernia Capital LLC", "  sernia CAPITAL LLC ", "Sernia\tCapital LLC"]
+)
+async def test_unreviewed_team_contacts_cannot_reach_provider(company):
+    from sernia_mcp.core.errors import ValidationError
+    from sernia_mcp.core.quo.contact_writes import create_contact_core
+
+    post = AsyncMock()
+    with patch("sernia_mcp.core.quo.contact_writes.build_quo_client", _make_async_client_cm(post)):
+        with pytest.raises(ValidationError, match="requires approval"):
+            await create_contact_core("Dana", "Example", company=company)
+    post.assert_not_awaited()

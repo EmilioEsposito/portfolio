@@ -28,7 +28,14 @@ from api.src.database.database import AsyncSessionFactory
 from api.src.sernia_ai import chat_runs, routes, runs
 
 USER = SimpleNamespace(
-    id="system:chat-test", first_name="Test", last_name="User", email_addresses=[]
+    id="system:chat-test",
+    first_name="Test",
+    last_name="User",
+    email_addresses=[
+        SimpleNamespace(
+            email_address="test@serniacapital.com", verification=SimpleNamespace(status="verified")
+        )
+    ],
 )
 
 

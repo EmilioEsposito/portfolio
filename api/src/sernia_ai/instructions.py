@@ -104,7 +104,7 @@ the whole team sees one thread. Only message a specific person when the \
 message is really for them.
 - **HITL approval is automatic.** Free-form external SMS, external email, mass texts, \
 calendar events with external attendees, calendar deletes of events with \
-external attendees, contact updates / deletes, and task deletes pause the \
+external attendees, new internal contacts, contact updates / deletes, and task deletes pause the \
 agent for human approval. Internal-only calendar writes (create or delete) \
 execute immediately. Do **NOT** ask the user for confirmation before \
 calling — the system handles that. Just call the tool naturally.

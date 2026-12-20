@@ -563,3 +563,77 @@ async def test_same_private_server_interleaves_many_users_without_leaking_errors
             assert json.loads(value) == {"viewer": user.user_email, "unit": str(index)}
 
     await asyncio.wait_for(asyncio.gather(*(request(i) for i in range(40))), timeout=8)
+
+
+@pytest.mark.parametrize("transport", [False, True])
+@pytest.mark.parametrize("approval", [True, False])
+async def test_internal_contact_waits_for_explicit_approval(
+    deps, calls, monkeypatch, transport, approval
+):
+    """An internal status may permit SMS access. Never let tool input supply a decision."""
+    monkeypatch.setattr(
+        local_mcp, "ENABLED", frozenset({"quo_create_contact"}) if transport else frozenset()
+    )
+    posted = []
+    invalidations = []
+
+    def provider(request):
+        assert request.method == "POST" and request.url.path == "/v1/contacts"
+        posted.append(json.loads(request.content))
+        return httpx.Response(201, json={"data": {"id": "synthetic"}})
+
+    monkeypatch.setattr(quo, "invalidate_contact_cache", lambda: invalidations.append(True))
+    monkeypatch.setattr(
+        quo,
+        "_fetch_and_patch_spec",
+        lambda: {"openapi": "3.1.0", "info": {"title": "test", "version": "1"}, "paths": {}},
+    )
+    fields = {
+        "first_name": "Dana",
+        "last_name": "Example",
+        "phone_numbers": [{"value": "+15551230000"}, {"value": "+15551230001"}],
+        "tags": ["Test"],
+        "custom_fields": [{"key": "key", "value": None}],
+    }
+    company = "  " + quo.QUO_INTERNAL_COMPANY.swapcase() + " "
+    operations = iter([dict(fields, company="Vendor"), dict(fields, company=company)])
+
+    def model(messages, info):
+        args = next(operations, None)
+        if args is None:
+            return ModelResponse(parts=[TextPart("done")])
+        definition = next(t for t in info.function_tools if t.name == "quo_create_contact")
+        assert "approved" not in definition.parameters_json_schema["properties"]
+        return ModelResponse(
+            parts=[ToolCallPart("quo_create_contact", args, tool_call_id=args["company"].strip())]
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://quo.test", transport=httpx.MockTransport(provider)
+    ) as client:
+        monkeypatch.setattr(quo, "_build_quo_client", lambda: client)
+        agent = Agent(
+            FunctionModel(model),
+            deps_type=SerniaDeps,
+            toolsets=[quo._build_quo_toolset().prefixed("quo")],
+            output_type=[str, DeferredToolRequests],
+        )
+        pending = await agent.run("Create two contacts", deps=deps)
+        assert isinstance(pending.output, DeferredToolRequests)
+        (item,) = pending.output.approvals
+        assert item.tool_name == "quo_create_contact"
+        assert item.args_as_dict()["company"] == company
+        assert len(posted) == 1 and posted[0]["defaultFields"]["company"] == "Vendor"
+        assert calls == (["quo_create_contact"] if transport else [])
+        result = await agent.run(
+            deps=deps,
+            message_history=pending.all_messages(),
+            deferred_tool_results=DeferredToolResults(approvals={item.tool_call_id: approval}),
+        )
+        assert result.output == "done"
+    assert len(posted) == len(invalidations) == 1 + int(approval)
+    assert calls == (["quo_create_contact"] * len(posted) if transport else [])
+    if approval:
+        external, internal = posted
+        assert internal["defaultFields"] == {**external["defaultFields"], "company": company}
+        assert internal["customFields"] == external["customFields"]

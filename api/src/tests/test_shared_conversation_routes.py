@@ -365,3 +365,19 @@ async def test_general_approval_failure_keeps_status_and_partial_history(
         assert save.await_args.kwargs["llm_error"] == isinstance(error, ModelHTTPError)
     else:
         save.assert_not_called()
+
+
+def test_agent_defaults_to_verified_address_and_never_guesses_a_mailbox():
+    from fastapi import HTTPException
+
+    from api.src.agent_conversations.auth import _sernia_email
+
+    user = person("unverified@serniacapital.com", verified=False)
+    with pytest.raises(HTTPException) as refused:
+        _sernia_email(user)
+    assert refused.value.status_code == 403
+    user.email_addresses.extend(person().email_addresses)
+    assert _sernia_email(user) == "reviewer@serniacapital.com"
+    user.email_addresses.clear()
+    with pytest.raises(HTTPException):
+        _sernia_email(user)

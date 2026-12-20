@@ -19,18 +19,19 @@ from api.src.agent_conversations.hitl import (
     resume_with_approvals,
 )
 from api.src.agent_conversations.models import AgentConversation
+from api.src.agent_conversations.run_state import WEB_APPROVAL_KEY
 from api.src.agent_conversations.schemas import ApprovalRequest
 from api.src.sernia_ai.agent_messaging.approval import receipt_model, reply_context
+from api.src.sernia_ai.approval_claims import (
+    RESUME_TIMEOUT_SECONDS,
+    SMS_APPROVAL_KEY,
+    claim_conversation_decision,
+)
 from api.src.sernia_ai.config import WORKSPACE_PATH
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.general_agent import sernia_agent
 from api.src.sernia_ai.model_config import resolve_active_run_kwargs
 from api.src.sernia_ai.runs import finalize_run, save_failed_run
-from api.src.sernia_ai.sms_approvals import (
-    RESUME_TIMEOUT_SECONDS,
-    STATE_KEY,
-    claim_sms_conversation_decision,
-)
 
 
 async def approve_general_conversation(
@@ -64,13 +65,13 @@ async def approve_general_conversation(
         sms_reply_recipients=([reply_to] if isinstance(reply_to, str) else reply_to or []),
     )
 
-    if reply_to:
-        await claim_sms_conversation_decision(
-            session,
-            conversation_id,
-            [d.tool_call_id for d in decisions],
-            deny_all=all(not d.approved for d in decisions),
-        )
+    await claim_conversation_decision(
+        session,
+        conversation_id,
+        [d.tool_call_id for d in decisions],
+        sms=bool(reply_to),
+        deny_all=all(not d.approved for d in decisions),
+    )
     return await resume_general_decision(
         deps,
         decisions,
@@ -93,7 +94,7 @@ async def resume_general_decision(
     conversation_id = deps.conversation_id
     captured_messages = None
     try:
-        async with asyncio.timeout(RESUME_TIMEOUT_SECONDS if deps.sms_reply_recipients else None):
+        async with asyncio.timeout(RESUME_TIMEOUT_SECONDS):
             # Keep normal validation, idempotency and persistence. Confirm a
             # single Relay action using exactly the receipt returned by the tool.
             if (
@@ -129,7 +130,7 @@ async def resume_general_decision(
             deps=deps,
             clerk_user_id=clerk_user_id,
             notify_user_id=notify_user_id,
-            metadata={STATE_KEY: None} if deps.sms_reply_recipients else None,
+            metadata={SMS_APPROVAL_KEY if deps.sms_reply_recipients else WEB_APPROVAL_KEY: None},
         )
         pending = outcome.pending
         tool_results = extract_tool_results(result)

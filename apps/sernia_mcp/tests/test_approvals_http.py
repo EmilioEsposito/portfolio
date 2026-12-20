@@ -29,6 +29,7 @@ CONFIRM_TOOLS = {
     "_confirm_send_sms",
     "_confirm_send_email",
     "_confirm_delete_quo_task",
+    "_confirm_create_quo_contact",
     "_confirm_showing_book",
     "_confirm_showing_cancel",
 }

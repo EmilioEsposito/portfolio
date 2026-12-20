@@ -554,6 +554,12 @@ function ApprovalItem({
         )}
       </button>
 
+      {item.toolName === "quo_create_contact" && (
+        <p className="px-3 pb-2 text-sm font-medium">
+          Adding an internal Quo contact can give these numbers access to Sernia AI by SMS.
+          Verify every number before approving.
+        </p>
+      )}
       {/* Expanded content */}
       {isExpanded && (
         <div className="px-3 pb-3 pt-2 space-y-2 border-t">

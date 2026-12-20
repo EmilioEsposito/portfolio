@@ -173,7 +173,17 @@ async def test_approval_resumption_restores_sms_reply_owner(monkeypatch, reply_t
     from api.src.agent_conversations.schemas import ApprovalRequest
     from api.src.sernia_ai import conversation_handler
 
-    user = MagicMock(id="user-test", first_name="Test", last_name="User", email_addresses=[])
+    user = MagicMock(
+        id="user-test",
+        first_name="Test",
+        last_name="User",
+        email_addresses=[
+            SimpleNamespace(
+                email_address="test@serniacapital.com",
+                verification=SimpleNamespace(status="verified"),
+            )
+        ],
+    )
     metadata = {"trigger_phone": PHONE}
     if isinstance(reply_to, list):
         metadata["trigger_group_participants"] = reply_to
@@ -181,7 +191,7 @@ async def test_approval_resumption_restores_sms_reply_owner(monkeypatch, reply_t
     result = MagicMock(output="Resumed answer")
     resume = AsyncMock(return_value=result)
     monkeypatch.setattr(routes, "get_agent_conversation", AsyncMock(return_value=conv))
-    monkeypatch.setattr(conversation_handler, "claim_sms_conversation_decision", AsyncMock())
+    monkeypatch.setattr(conversation_handler, "claim_conversation_decision", AsyncMock())
     monkeypatch.setattr(conversation_handler, "resume_with_approvals", resume)
     monkeypatch.setattr(
         conversation_handler, "resolve_active_run_kwargs", AsyncMock(return_value={})

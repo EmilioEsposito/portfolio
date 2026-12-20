@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 FOLLOW_UPS_KEY = "web_chat_follow_ups"
 RUN_KEY = "web_chat_run"
+WEB_APPROVAL_KEY = "web_approval_claim"
 
 
 def public_run(metadata: dict | None) -> dict | None:
@@ -32,6 +33,9 @@ async def lock_conversation(session, conversation_id: str) -> None:
 
 
 def require_idle(metadata: dict | None) -> None:
+    claim = (metadata or {}).get(WEB_APPROVAL_KEY)
+    if claim and datetime.fromisoformat(claim["expires_at"]) >= datetime.now(UTC):
+        raise HTTPException(409, "A decision for this conversation is already in progress.")
     run = public_run(metadata)
     if run and run["status"] == "running":
         raise HTTPException(409, "This conversation is still running. Wait or cancel it first.")

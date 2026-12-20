@@ -52,7 +52,7 @@ READS = frozenset(
 # Task creation and edits have the same eligibility and provider requests.
 # Deletion stays behind each client's approval flow.
 TASK_WRITES = frozenset({"quo_create_task", "quo_update_task"})
-ALLOWED = READS | TASK_WRITES
+ALLOWED = READS | TASK_WRITES | {"quo_create_contact"}
 
 
 def configured_tools(value: str) -> frozenset[str]:

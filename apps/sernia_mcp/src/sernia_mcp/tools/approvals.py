@@ -47,6 +47,7 @@ fallback keeps them in memory. Both refuse expired requests.
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from collections.abc import Sequence
@@ -75,10 +76,17 @@ from prefab_ui.components import (
 from prefab_ui.rx import Rx
 
 from sernia_mcp import persistence
-from sernia_mcp.config import INTERNAL_EMAIL_DOMAIN, local_auth_bypass_enabled
+from sernia_mcp.config import INTERNAL_EMAIL_DOMAIN, QUO_INTERNAL_COMPANY, local_auth_bypass_enabled
 from sernia_mcp.core.errors import CoreError, NotFoundError, ValidationError
 from sernia_mcp.core.google.gmail import send_email_core
 from sernia_mcp.core.quo import tasks
+from sernia_mcp.core.quo.contact_writes import (
+    CustomField,
+    Email,
+    NewContact,
+    PhoneNumber,
+    create_contact_core,
+)
 from sernia_mcp.core.quo.send_sms import (
     SMS_SPLIT_THRESHOLD,
     resolve_group_sms_routing_core,
@@ -499,3 +507,90 @@ async def _confirm_delete_quo_task(pending_id: str, decision: str) -> str:
         return "Quo task deletion cancelled."
     async with task_client() as client:
         return await tasks.delete_task(client, request["task_id"])
+
+
+@approvals_app.ui()
+async def quo_create_contact(
+    first_name: str,
+    last_name: str,
+    company: str | None = None,
+    role: str | None = None,
+    phone_numbers: list[PhoneNumber] | None = None,
+    emails: list[Email] | None = None,
+    tags: list[str] | None = None,
+    custom_fields: list[CustomField] | None = None,
+) -> PrefabApp | str:
+    """Create a new Quo (OpenPhone) contact.
+
+    Use the actual company. Creating a team contact requires a person's
+    approval because its numbers may gain access to Sernia AI by SMS.
+
+    Args:
+        first_name: Contact's first name.
+        last_name: Contact's last name.
+        company: Company name (e.g. "Sernia Capital LLC").
+        role: Role or type (e.g. "Tenant", "Lead", "Vendor").
+        phone_numbers: Phone numbers. Each entry is ``{name, value}`` with
+            ``value`` in E.164 (e.g. ``"+14125551234"``). Default name is
+            ``"Phone Number"``.
+        emails: Email addresses. Each entry is ``{name, value}``.
+        tags: Tags to apply (multi-select; e.g. ``["Insurance", "Vendor"]``).
+        custom_fields: Additional custom fields as ``{key, value}`` entries.
+            ``key`` is the 24-char hex Quo custom-field ID.
+    """
+    contact = NewContact(
+        first_name=first_name,
+        last_name=last_name,
+        company=company,
+        role=role,
+        phone_numbers=phone_numbers,
+        emails=emails,
+        tags=tags,
+        custom_fields=custom_fields,
+    )
+    fields = contact.model_dump(mode="json", exclude_none=True)
+    if not contact.needs_review(QUO_INTERNAL_COMPANY):
+        try:
+            return await create_contact_core(**fields)
+        except CoreError as error:
+            raise ToolError(f"quo_create_contact failed: {error}") from error
+
+    _require_cards("Creating an internal contact")
+    pending_id = await _queue("quo_create_contact", contact=fields)
+    with Card(css_class="max-w-xl") as view:
+        with CardHeader():
+            CardTitle("Add an internal Quo contact?")
+        with CardContent():
+            with Column(gap=2):
+                Text("These numbers may gain access to Sernia AI by SMS. Verify every number.")
+                Text(f"{first_name} {last_name}")
+                Text(company or "")
+                for phone in contact.phone_numbers or []:
+                    Text(phone.value)
+                for email in contact.emails or []:
+                    Text(email.value)
+                details = {k: fields[k] for k in ("role", "tags", "custom_fields") if k in fields}
+                if details:
+                    Text(json.dumps(details, ensure_ascii=False))
+        with CardFooter():
+            _decision_buttons(
+                "_confirm_create_quo_contact",
+                pending_id,
+                approve="Add internal contact",
+                done="Contact created",
+                failed="Contact creation was not confirmed",
+            )
+    return PrefabApp(view=view, state={"decided": False})
+
+
+@approvals_app.tool()
+async def _confirm_create_quo_contact(pending_id: str, decision: str) -> str:
+    """Create the exact internal contact that the same person approved on the card."""
+    request = await _take(pending_id, "quo_create_contact", "internal contact")
+    if decision != "approve":
+        return "Cancelled internal contact creation."
+    contact = NewContact.model_validate(request["contact"])
+    try:
+        return await create_contact_core(**contact.model_dump(), approved=True)
+    except CoreError as error:
+        raise ToolError(f"Contact creation failed: {error}") from error

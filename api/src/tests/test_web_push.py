@@ -466,7 +466,9 @@ async def test_approval_route_skips_push_when_persistence_fails(monkeypatch):
     user.id = "user-456"
     user.first_name = "Test"
     user.last_name = "User"
-    user.email_addresses = []
+    user.email_addresses = [
+        MagicMock(email_address="test@serniacapital.com", verification=MagicMock(status="verified"))
+    ]
 
     result = MagicMock()
     result.output = "Approval follow-up"
@@ -484,6 +486,7 @@ async def test_approval_route_skips_push_when_persistence_fails(monkeypatch):
         coro.close()
         return MagicMock()
 
+    monkeypatch.setattr(conversation_handler, "claim_conversation_decision", AsyncMock())
     monkeypatch.setattr(conversation_handler, "capture_run_messages", FakeCaptureContext)
     monkeypatch.setattr(
         conversation_handler, "resume_with_approvals", AsyncMock(return_value=result)
@@ -529,7 +532,9 @@ async def test_approval_route_schedules_response_preview_after_persistence(monke
     user.id = "user-456"
     user.first_name = "Test"
     user.last_name = "User"
-    user.email_addresses = []
+    user.email_addresses = [
+        MagicMock(email_address="test@serniacapital.com", verification=MagicMock(status="verified"))
+    ]
 
     result = MagicMock()
     result.output = "Approval follow-up"
@@ -556,6 +561,7 @@ async def test_approval_route_schedules_response_preview_after_persistence(monke
 
         return completed()
 
+    monkeypatch.setattr(conversation_handler, "claim_conversation_decision", AsyncMock())
     monkeypatch.setattr(conversation_handler, "capture_run_messages", FakeCaptureContext)
     monkeypatch.setattr(
         conversation_handler, "resume_with_approvals", AsyncMock(return_value=result)

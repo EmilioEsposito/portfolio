@@ -141,11 +141,16 @@ async def _fake_task_client():
         yield client
 
 
+async def _fake_create_contact_core(**fields: object) -> str:
+    return "Contact created in the local preview only."
+
+
 # FastMCP's dev UI draws cards but does not declare the MCP Apps extension, so
 # the check that keeps confirm tools from clients without cards would refuse
 # it. Here every client is the dev UI.
 approvals.client_draws_cards = lambda: True
 approvals.task_client = _fake_task_client
+approvals.create_contact_core = _fake_create_contact_core
 approvals.resolve_sms_routing_core = _fake_resolve_sms_routing_core  # type: ignore[assignment]
 approvals.send_sms_core = _fake_send_sms_core  # type: ignore[assignment]
 # Group texts too: left real, an Approve here would text real people.
