@@ -3,9 +3,11 @@
 Regression coverage for the "Error-level records (non-local)" alert firing on
 fake errors: /api/error is published in the public /api/openapi.json, so
 scanners that walk the schema and replay every path hit it in production and
-trip the alert (observed 2026-10-09 and 2026-10-12). The route must stay
-functional in non-production environments, which is where the alert pipeline
-is exercised on purpose.
+trip the alert (observed 2026-10-09 and 2026-10-12). After production began
+returning 404, the same scanners tripped it from development (2026-12-20), so
+the route is also kept out of the schema. It must stay functional in
+non-production environments, which is where the alert pipeline is exercised
+on purpose.
 """
 
 import os
@@ -39,3 +41,9 @@ class TestErrorCheckRoute:
 
         assert response.status_code == 500
         mock_error.assert_called_once_with("Raising 500 error for testing")
+
+    def test_route_is_not_published_in_openapi_schema(self, client):
+        response = client.get("/api/openapi.json")
+
+        assert response.status_code == 200
+        assert "/api/error" not in response.json()["paths"]

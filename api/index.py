@@ -414,16 +414,17 @@ async def health_check():
     return {"status": "healthy"}
 
 
-@app.get("/api/error")
+@app.get("/api/error", include_in_schema=False)
 async def error_500_check():
     """Deliberately emit an error-level log and a 500, to test error alerting.
 
-    Disabled in production. The route is published in the public
-    /api/openapi.json, so scanners that walk the schema and replay every path
-    hit it and trip the "Error-level records (non-local)" Logfire alert with a
-    fake error (observed 2026-10-09 and 2026-10-12). That alert still covers
-    every other non-local environment, so development and PR previews remain
-    the place to exercise the alert pipeline end to end.
+    Disabled in production and left out of /api/openapi.json. Scanners that
+    walk the public schema and replay every path tripped the "Error-level
+    records (non-local)" Logfire alert with this fake error, first in
+    production (2026-10-09, 2026-10-12) and then in development once
+    production returned 404 (2026-12-20). The route still works by direct
+    request in development and PR previews, which remain the place to exercise
+    the alert pipeline end to end.
     """
     if resolve_environment() == "production":
         raise HTTPException(status_code=404, detail="Not Found")
