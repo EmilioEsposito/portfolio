@@ -193,10 +193,11 @@ export function ToolApprovalCard({
   const pendingList = allPending && allPending.length > 0 ? allPending : [pending];
   const hasMultiple = pendingList.length > 1;
   const agentReview = !hasMultiple && pending.toolName === "agent_share";
+  const internalContact = !hasMultiple && pending.toolName === "quo_create_contact";
   const approvedLabel = agentReview
     ? (pending.args.action === "reply" ? "Confirm reply" :
       pending.args.action === "send" ? "Confirm message" : "Confirm board update")
-    : "Approve";
+    : internalContact ? "Create internal contact" : "Approve";
 
   // Track individual decisions for each pending approval
   const [decisions, setDecisions] = useState<Record<string, ApprovalItemDecision>>(() => {
@@ -299,19 +300,22 @@ export function ToolApprovalCard({
   // denied, so it gets one button, and that button saves at once.
   if (pendingList.every((p) => p.toolName === LEAD_NEEDS_A_PERSON)) {
     return (
-      <LeadNeedsPersonCard
-        items={pendingList}
-        disabled={isDisabled}
-        saving={processing}
-        onHandled={() =>
-          submitDecisions(
-            pendingList.map((p) => ({
-              tool_call_id: p.toolCallId,
-              approved: true,
-            })),
-          )
-        }
-      />
+      <>
+        <LeadNeedsPersonCard
+          items={pendingList}
+          disabled={isDisabled}
+          saving={processing}
+          onHandled={() =>
+            submitDecisions(
+              pendingList.map((p) => ({
+                tool_call_id: p.toolCallId,
+                approved: true,
+              })),
+            )
+          }
+        />
+        {reviewError && <p role="alert" className="text-sm font-medium">{reviewError}</p>}
+      </>
     );
   }
 
@@ -392,7 +396,7 @@ export function ToolApprovalCard({
             {processing ? "Processing..." : hasMultiple ? "Submit Decisions"
               : !allDecided ? "Choose Action"
               : decisions[pending.toolCallId]?.approved ? approvedLabel
-              : agentReview ? "Confirm denial" : "Deny"}
+              : agentReview || internalContact ? "Confirm denial" : "Deny"}
           </Button>
         </div>
       </CardContent>
@@ -561,7 +565,9 @@ function ApprovalItem({
             <>
               <p>Verify every number before approving.</p>
               <ul className="font-mono">
-                {item.args.phone_numbers.map((phone, index) => <li key={index}>{phone.value}</li>)}
+                {item.args.phone_numbers.map((phone, index) => (
+                  <li key={index}>{phone.value}</li>
+                ))}
               </ul>
             </>
           ) : <p>No phone numbers included.</p>}
