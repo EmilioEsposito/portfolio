@@ -7,18 +7,26 @@ a different caller, tool list, approval mechanism and lifetime.
 
 from __future__ import annotations
 
+import inspect
+import logging
 import os
 import re
 from collections.abc import Awaitable, Callable
-from functools import wraps
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import cache
 from typing import Any, TypeVar, get_type_hints
 
-from pydantic import BaseModel
+import logfire
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from pydantic import TypeAdapter
 from pydantic_ai import RunContext
 
 from api.src.sernia_ai.deps import SerniaDeps
 
 T = TypeVar("T")
+_arguments = TypeAdapter(dict[str, Any])
 
 # Names on the MCP side. Only code may opt a tool into this list.
 READS = frozenset(
@@ -57,21 +65,62 @@ def configured_tools(value: str) -> frozenset[str]:
 ENABLED = configured_tools(os.getenv("SERNIA_AI_LOCAL_MCP_TOOLS", ""))
 
 
-async def call_tool(
-    ctx: RunContext[SerniaDeps],
-    tool: Callable[..., Awaitable[T]],
-    **arguments: Any,
-) -> T:
-    """Only the selected callable is available on this invocation's private server."""
-    name = tool.__name__
-    if name not in ALLOWED:
-        raise ValueError("Unsupported local MCP tool")
-    if name not in ENABLED:
-        return await tool(**arguments)
+@dataclass(slots=True)
+class _Invocation:
+    """An operation bound to precisely one caller and one dispatch attempt."""
 
-    # Trusted run deps are set by the authenticated team route or an authorized
-    # SMS/automation runner, including on resume. Identity never comes from tool
-    # arguments. Only team operations are eligible, no delegated mailboxes.
+    operation: Callable[..., Awaitable[Any]]
+    started: bool = False
+    error: Exception | None = None
+
+
+_invocation: ContextVar[_Invocation | None] = ContextVar("sernia_local_mcp", default=None)
+
+
+@cache
+def _server(definition: Callable[..., Awaitable[Any]]) -> FastMCP:
+    """Cache the tool definition, never a bound method, provider client or run.
+
+    FastMCP caches callables and their type adapters. A closure over a bound
+    operation would keep its owner and exception tracebacks alive across runs.
+    Only the public tool arguments enter the MCP schema.
+    """
+    name = definition.__name__
+    if name not in ALLOWED or inspect.ismethod(definition) or "<locals>" in definition.__qualname__:
+        raise ValueError("Expected a static Sernia tool definition")
+    server = FastMCP("sernia-agent-tool")
+
+    async def invoke(**kwargs: Any) -> dict[str, Any]:
+        call = _invocation.get()
+        if call is None or getattr(call.operation, "__func__", call.operation) is not definition:
+            raise ToolError("No matching Sernia invocation")
+        if call.started:
+            raise ToolError("This Sernia call has already started")
+        call.started = True
+        try:
+            # An explicit envelope preserves None, strings that look like JSON,
+            # and provider objects whose only property is itself named result.
+            return {"value": await call.operation(**kwargs)}
+        except Exception as exc:
+            # Do not expose provider errors to a second logger. The original
+            # exception goes back to the agent's approval/error middleware.
+            call.error = exc
+            raise ToolError("Local Sernia tool failed", log_level=logging.DEBUG) from None
+
+    hints = get_type_hints(definition, include_extras=True)
+    parameters = [
+        parameter.replace(annotation=hints[parameter.name])
+        for parameter in inspect.signature(definition).parameters.values()
+        if parameter.name != "self"
+    ]
+    invoke.__signature__ = inspect.Signature(parameters, return_annotation=dict[str, Any])
+    invoke.__annotations__ = {**hints, "return": dict[str, Any]}
+    server.tool(invoke, name=name, description=inspect.getdoc(definition))
+    return server
+
+
+def require_run(ctx: RunContext[SerniaDeps]) -> SerniaDeps:
+    """Only authenticated team routes or authorized automation construct these dependencies."""
     deps = ctx.deps if ctx is not None else None
     if (
         not isinstance(deps, SerniaDeps)
@@ -81,45 +130,35 @@ async def call_tool(
     ):
         raise PermissionError("Local MCP requires an authorized Sernia run")
 
-    from fastmcp import FastMCP
-    from fastmcp.exceptions import ToolError
-    from pydantic_ai.mcp import MCPToolset
+    return deps
 
-    # MCP serializes exceptions to text. Keep the original on this call only,
-    # so the existing error/approval middleware sees the same exception type,
-    # and provider details do not appear in a second FastMCP traceback.
-    failure: Exception | None = None
-    invoked = False
 
-    @wraps(tool)
-    async def invoke(**kwargs: Any) -> T:
-        nonlocal failure, invoked
-        # Any transport retry belongs to the same invocation. It must never
-        # recreate a task after an ambiguous upstream response.
-        if invoked:
-            raise ToolError("This Sernia call has already started")
-        invoked = True
-        try:
-            return await tool(**kwargs)
-        except Exception as exc:
-            failure = exc
-            raise ToolError("Local Sernia tool failed") from None
-
-    invoke.__annotations__ = get_type_hints(tool, include_extras=True)
-    server = FastMCP("sernia-agent-tool")
-    server.tool(invoke)
-    # A fresh in-memory client never shares another run's caller or tool cache.
-    # Surface service errors to ErrorLoggingToolset, without a model retry.
-    # The agent flattens single-model arguments such as NewTask. MCP requires
-    # the named wrapper and explicit null for removing an existing due date.
-    payload = {
-        key: value.model_dump(mode="json") if isinstance(value, BaseModel) else value
-        for key, value in arguments.items()
-    }
-    async with MCPToolset(server, tool_error_behavior="error") as local:
-        try:
-            return await local.direct_call_tool(name, payload)
-        except ToolError:
-            if failure is not None:
-                raise failure from None
-            raise
+async def call_tool(
+    ctx: RunContext[SerniaDeps],
+    tool: Callable[..., Awaitable[T]],
+    **arguments: Any,
+) -> T:
+    """Dispatch to the selected FastMCP server in this task, without HTTP or a session."""
+    name = tool.__name__
+    if name not in ALLOWED:
+        raise ValueError("Unsupported local MCP tool")
+    if name not in ENABLED:
+        return await tool(**arguments)
+    require_run(ctx)
+    server = _server(getattr(tool, "__func__", tool))
+    payload = _arguments.dump_python(arguments, mode="json", exclude_unset=True)
+    call = _Invocation(tool)
+    token = _invocation.set(call)
+    try:
+        result = await server.call_tool(name, payload)
+        if result.is_error or result.structured_content is None:
+            raise ToolError("Missing local Sernia result")
+        logfire.info("Sernia local MCP completed {tool_name}", tool_name=name)
+        return result.structured_content["value"]
+    except ToolError:
+        if call.error is not None:
+            raise call.error from None
+        raise
+    finally:
+        _invocation.reset(token)
+        call.error = None

@@ -9,9 +9,8 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastmcp.client.transports import FastMCPTransport
+from fastmcp import FastMCP
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
-from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from sernia_mcp.core.team_reads import ShowingReads
@@ -46,13 +45,14 @@ def deps(tmp_path):
 def calls(monkeypatch):
     """Record real dispatch. No agent can discover a callback, sibling tool or credential."""
     seen = []
-    direct_call = MCPToolset.direct_call_tool
+    direct_call = FastMCP.call_tool
 
     async def call(self, name, args, **kwargs):
-        assert isinstance(self.client.transport, FastMCPTransport)
+        if self.name != "sernia-agent-tool" or not kwargs.get("run_middleware", True):
+            return await direct_call(self, name, args, **kwargs)
         (tool,) = await self.list_tools()
         assert tool.name == name
-        properties = tool.inputSchema["properties"]
+        properties = tool.parameters["properties"]
         assert set(args) <= set(properties)
         assert not {"ctx", "client", "token", "caller", "user_email", "user_identifier"} & set(
             properties
@@ -60,7 +60,7 @@ def calls(monkeypatch):
         seen.append(name)
         return await direct_call(self, name, args, **kwargs)
 
-    monkeypatch.setattr(MCPToolset, "direct_call_tool", call)
+    monkeypatch.setattr(FastMCP, "call_tool", call)
     return seen
 
 
@@ -430,9 +430,11 @@ async def test_duplicate_transport_invocation_cannot_create_a_second_task(deps, 
     from fastmcp.exceptions import ToolError
     from sernia_mcp.core.quo import tasks
 
-    original = MCPToolset.direct_call_tool
+    original = FastMCP.call_tool
 
-    async def repeat(client, name, arguments):
+    async def repeat(client, name, arguments, **kwargs):
+        if not kwargs.get("run_middleware", True):
+            return await original(client, name, arguments, **kwargs)
         result = await original(client, name, arguments)
         with pytest.raises(ToolError, match="already started"):
             await original(client, name, arguments)
@@ -441,7 +443,7 @@ async def test_duplicate_transport_invocation_cannot_create_a_second_task(deps, 
     create = AsyncMock(return_value={"id": "TK1"})
     monkeypatch.setattr(tasks, "create_task", create)
     monkeypatch.setattr(local_mcp, "ENABLED", frozenset({"quo_create_task"}))
-    monkeypatch.setattr(MCPToolset, "direct_call_tool", repeat)
+    monkeypatch.setattr(FastMCP, "call_tool", repeat)
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _request: pytest.fail())
     ) as client:
@@ -451,3 +453,113 @@ async def test_duplicate_transport_invocation_cannot_create_a_second_task(deps, 
         )
         assert result == {"id": "TK1"}
         create.assert_awaited_once_with(client, task)
+        assert create.await_args.args[1].model_fields_set == {"title", "description"}
+
+
+@pytest.mark.parametrize("outcome", ["complete", "failed", "cancelled"])
+async def test_cached_server_never_retains_a_caller_or_session(outcome, deps, monkeypatch):
+    """Real FastMCP, including level cancellation from an enclosing AnyIO run."""
+    import gc
+    import weakref
+
+    import anyio
+    from fastmcp.exceptions import ToolError
+
+    monkeypatch.setattr(local_mcp, "ENABLED", frozenset({"showings_read"}))
+    started = anyio.Event()
+    finished = []
+    server = local_mcp._server(ShowingReads.showings_read)
+    with pytest.raises(ToolError, match="No matching"):
+        await server.call_tool("showings_read", {})
+    existing = asyncio.all_tasks()
+
+    async def read(unit, thread):
+        try:
+            started.set()
+            if outcome == "cancelled":
+                await anyio.sleep_forever()
+            if outcome == "failed":
+                raise LookupError("synthetic provider failure")
+            return "ready"
+        finally:
+            finished.append(unit)
+
+    async def run():
+        from dataclasses import replace
+
+        caller = replace(deps, conversation_id="another-run")
+        owner = ShowingReads(read)
+        weak = weakref.ref(caller), weakref.ref(owner)
+
+        async def invoke():
+            try:
+                result = await local_mcp.call_tool(
+                    SimpleNamespace(deps=caller), owner.showings_read, unit="A"
+                )
+                assert outcome == "complete" and result == "ready"
+            except LookupError:
+                assert outcome == "failed"
+            finally:
+                assert local_mcp._invocation.get() is None
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(invoke)
+            await started.wait()
+            if outcome == "cancelled":
+                group.cancel_scope.cancel()
+        return weak
+
+    references = await asyncio.wait_for(run(), timeout=3)
+    await asyncio.sleep(0)
+    gc.collect()
+    assert finished == ["A"]
+    assert not [ref for ref in references if ref() is not None]
+    assert asyncio.all_tasks() <= existing
+    assert server is local_mcp._server(ShowingReads.showings_read)
+
+
+@pytest.mark.parametrize("value", [{"result": "preserve me"}, {}, {"null": None, "bool": False}])
+async def test_quo_json_preserves_single_result_property_and_empty_object(value, deps, monkeypatch):
+    from sernia_mcp.core.quo import tasks
+
+    monkeypatch.setattr(local_mcp, "ENABLED", frozenset({"quo_get_task"}))
+    monkeypatch.setattr(tasks, "get_task", AsyncMock(return_value=value))
+    async with httpx.AsyncClient() as client:
+        op = tasks.TaskTools(client)
+        assert (
+            await local_mcp.call_tool(SimpleNamespace(deps=deps), op.quo_get_task, task_id="TK1")
+            == value
+        )
+
+
+async def test_same_private_server_interleaves_many_users_without_leaking_errors(deps, monkeypatch):
+    from dataclasses import replace
+
+    from pydantic_ai.exceptions import ApprovalRequired
+
+    monkeypatch.setattr(local_mcp, "ENABLED", frozenset({"showings_read"}))
+    ready = asyncio.Barrier(40)
+
+    async def request(index):
+        user = replace(
+            deps, conversation_id=str(index), user_email=f"actor{index}@serniacapital.com"
+        )
+        expected = ApprovalRequired(metadata={"request": index})
+
+        async def read(unit, thread):
+            await ready.wait()
+            if index % 2:
+                raise expected
+            return {"viewer": user.user_email, "unit": unit}
+
+        try:
+            value = await local_mcp.call_tool(
+                SimpleNamespace(deps=user), ShowingReads(read).showings_read, unit=str(index)
+            )
+        except ApprovalRequired as err:
+            assert err is expected and index % 2
+        else:
+            assert not index % 2
+            assert json.loads(value) == {"viewer": user.user_email, "unit": str(index)}
+
+    await asyncio.wait_for(asyncio.gather(*(request(i) for i in range(40))), timeout=8)
