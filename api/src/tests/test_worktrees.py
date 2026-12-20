@@ -71,6 +71,43 @@ class WorktreeTests(unittest.TestCase):
         self.assertEqual(len({state["api_port"] for state in states}), 3)
         self.assertEqual(len({state["web_port"] for state in states}), 3)
 
+    def test_web_pilot_only_writes_assigned_ports_in_new_checkouts(self) -> None:
+        source = self.main / wt.WEB_DIR / ".env"
+        source.parent.mkdir(parents=True)
+        source.write_text("CLERK_SECRET_KEY=synthetic\n")
+        ports = set()
+        with patch.dict(os.environ, PORTFOLIO_WEB_CONFIG_SOURCE="1password"):
+            for name in ("pilot-a", "pilot-b"):
+                checkout = self.checkout(name)
+                state = wt.allocate(checkout)
+                wt.configure_local_files(checkout, state)
+                settings = wt.env_settings(checkout.root / wt.WEB_DIR / ".env")
+                self.assertEqual(
+                    settings,
+                    {
+                        "VITE_PORT": str(state["web_port"]),
+                        "BACKEND_PORT": str(state["api_port"]),
+                    },
+                )
+                ports.update(settings.values())
+        self.assertEqual(len(ports), 4)
+        self.assertEqual(source.read_text(), "CLERK_SECRET_KEY=synthetic\n")
+
+    def test_managed_worktree_skips_both_credential_files(self) -> None:
+        checkout = self.checkout("managed")
+        state = wt.allocate(checkout)
+        for directory in [self.main, self.main / wt.WEB_DIR]:
+            directory.mkdir(exist_ok=True, parents=True)
+            (directory / ".env").write_text("CLERK_SECRET_KEY=never-copy\n")
+        with patch.dict(os.environ, DEV_CONFIG_SOURCE="1password"):
+            wt.configure_local_files(checkout, state)
+        api = wt.env_settings(checkout.root / ".env")
+        web = wt.env_settings(checkout.root / wt.WEB_DIR / ".env")
+        self.assertNotIn("CLERK_SECRET_KEY", api)
+        self.assertNotIn("CLERK_SECRET_KEY", web)
+        self.assertEqual(api["DATABASE_URL"], wt.LOCAL_URL + state["database"])
+        self.assertEqual(api["PORT"], web["BACKEND_PORT"])
+
     def test_allocation_avoids_existing_legacy_and_listening_ports(self) -> None:
         legacy = self.checkout("legacy")
         (legacy.root / ".env").write_text("PORT=8010\n")

@@ -12,7 +12,7 @@ and the README nearest the code you are changing.
 - Use `pnpm dev`, `pnpm fastapi-dev`, or `pnpm dev-with-fastapi`. These launchers
   resolve service configuration through `scripts/dev_config.py`; use
   `pnpm config:check api` or `pnpm config:check web` for names/status only.
-- Local configuration belongs in ignored service `.env` files. Do not modify
+- Use [local 1Password startup](scripts/README.md#local-1password-startup) when configured or ignored service `.env` files by default. Do not modify
   existing `.env` files, print credentials, or source secret files. Cloud launchers
   fetch development credentials into child processes; see [scripts](scripts/README.md).
 - Background automation defaults off locally. Enable it only for intentional

@@ -12,7 +12,7 @@ pnpm install --frozen-lockfile
 uv sync --frozen -p 3.11
 ```
 
-The web app and API have separate local configuration files:
+For [1Password startup](../scripts/README.md#local-1password-startup) on macOS, configure the reader before provisioning a worktree. The default file-based setup uses separate local files:
 
 | File | Configuration |
 | --- | --- |
@@ -98,7 +98,7 @@ docker compose down
 
 The API container targets the Compose PostgreSQL service; the web container proxies `/api` to `fastapi:8000`. Container configuration differs from the service-scoped development launcher. Keep the default `portfolio` database name unless you also update the API container's database URLs in Compose.
 
-For Expo, configure `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` and use `pnpm my-expo-app start`. [`app.config.js`](../apps/my-expo-app/app.config.js) reads the root `.env`; a physical device needs `CUSTOM_RAILWAY_BACKEND_URL` set to a reachable LAN or tunnel URL, rather than the device's localhost. The [mobile app directory](../apps/my-expo-app/) contains its EAS build profiles.
+For Expo, configure `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` and use `pnpm my-expo-app start`. [`app.config.js`](../apps/my-expo-app/app.config.js) reads the public settings from the selected source. A physical device needs `CUSTOM_RAILWAY_BACKEND_URL` set to a reachable LAN or tunnel URL, rather than the device's localhost. The [mobile app directory](../apps/my-expo-app/) contains its EAS build profiles.
 
 ## Sanitized Seed Data (dev environments)
 

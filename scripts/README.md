@@ -18,11 +18,7 @@ command](dev.py) starts both services this way. Restart the launcher to pick up
 changes. When adding an integration, check `API_KEYS`, `WEB_KEYS`, `LOCAL_KEYS`
 and `REQUIRED` in the launcher.
 
-The [planned 1Password migration](https://github.com/EmilioEsposito/portfolio/issues/496)
-would change where the launcher gets secrets. Applications would still read
-environment variables. Neither service requires 1Password today.
-
-**Local.** The launcher reads the [service files](../docs/DEVELOPMENT.md#install-and-configure).
+**Local default.** The launcher reads the [service files](../docs/DEVELOPMENT.md#install-and-configure).
 It reads values literally, without writing files, running shell commands or
 expanding `${...}` references.
 Shell variables override local files for supported service configuration.
@@ -61,6 +57,51 @@ directly. The development launcher does not run there.
 For rotation and recovery, follow the [credential playbook](../docs/credentials/README.md).
 Keep private recovery files in the primary checkout's ignored `.local/credential-recovery/`.
 See [custody tooling](credentials/README.md) and [incident adapters](incidents/README.md).
+
+## Local 1Password startup
+
+On macOS, [one locked SDK script](onepassword_dev.py) serves React Router,
+FastAPI and the standalone MCP server. No application needs the SDK. Enable it
+in the shell that provisions and runs a checkout. Set the flag **before**
+worktree creation to avoid copying existing API and web credentials.
+
+```sh
+export DEV_CONFIG_SOURCE=1password
+pnpm config:check            # API and web, names and status only
+pnpm dev-with-fastapi        # or pnpm dev / pnpm fastapi-dev
+pnpm config:check mcp        # after installing the standalone MCP dependencies
+pnpm mcp-dev
+```
+
+For web alone, `PORTFOLIO_WEB_CONFIG_SOURCE=1password pnpm dev` leaves the
+API on its usual source. The combined command starts both readers in parallel.
+
+**Setup.** Use the [service account wizard](https://www.1password.dev/service-accounts/get-started)
+to grant each reader access to exactly its named development Environment and
+no vaults. Keep a recovery copy in an owner-only vault. Store the token as a
+macOS Keychain generic password with the Environment name as the service and
+`1password` as the account. Keep tokens out of shell history, files and chat.
+
+The reader's `ENVIRONMENT` map selects the expected name and Keychain entry.
+Web reads only the development Clerk pair. API and MCP share a backend reader
+and receive separate allowlists. Anyone holding that token can read the full
+backend Environment. Only use trusted checkouts under the same macOS login.
+Keep local inference separate from deployed inference and public demos.
+
+**Other settings.** Put non-secret routing settings under `api`, `mcp` or
+`expo` in the primary checkout's ignored `.local/dev-settings.json`. Use the
+reader's `SETTINGS` for accepted names. The API needs `SERNIA_TEAM_PHONE` and
+`TWILIO_ESCALATION_FROM_NUMBER` as E.164 strings. Expo reads its two public
+[mobile settings](../apps/my-expo-app/README.md#development) without a token.
+Linked checkouts use their assigned ports and local PostgreSQL database.
+The primary checkout uses the local Compose database. Set `MCP_PORT` for a
+specific OAuth callback port. Scheduled work stays off and MCP requires OAuth.
+
+**Recovery.** Restart after rotation. Missing access, unexpected settings or a
+wrong Environment stop startup. To roll back, unset the flags in a checkout
+with its original service files. Existing files are retained. Commands that
+bypass these launchers, including direct Compose services, still use their
+own configuration. See [rollout status](https://github.com/EmilioEsposito/portfolio/issues/496).
 
 ## Development safeguards
 
