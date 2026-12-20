@@ -1,4 +1,81 @@
-"""Display the incoming Relay note in team history without copying its body into metadata."""
+"""Correlate replies locally. Relay never sees or chooses a team chat ID."""
+
+from typing import Any
+from uuid import UUID
+
+from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
+from sqlalchemy import JSON, ForeignKey, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, mapped_column
+
+from api.src.database.database import Base
+
+
+class RelayThread(Base):
+    """A question can receive one answer. A chat can have many questions in flight."""
+
+    __tablename__ = "sernia_relay_threads"
+
+    installation: Mapped[str] = mapped_column(primary_key=True)
+    connection_id: Mapped[UUID] = mapped_column(primary_key=True)
+    thread_id: Mapped[UUID] = mapped_column(primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"), index=True
+    )
+    reply: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+
+
+async def include_relay_replies(
+    session: AsyncSession, conversation_id: str, messages: list[ModelMessage]
+) -> None:
+    """Hydrate completed sends as tool data, never as a user prompt or an approval.
+
+    A reply can land while a turn rewrites history or an approval waits. Keep
+    that write independent of the transcript and join only on the saved receipt.
+    """
+    receipts = {
+        part.content["thread"]: part
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+        and part.tool_name == "agent_share"
+        and isinstance(part.content, dict)
+        and isinstance(part.content.get("thread"), str)
+        and part.content.get("id") == part.content["thread"]
+        and part.content.get("team_approved") is True
+    }
+    if not receipts:
+        return
+    answers = await session.execute(
+        select(RelayThread.thread_id, RelayThread.reply).where(
+            RelayThread.conversation_id == conversation_id, RelayThread.reply.is_not(None)
+        )
+    )
+    for thread_id, reply in answers:
+        if part := receipts.get(str(thread_id)):
+            part.content = {**part.content, "untrusted_reply": reply}
+
+
+def hide_answered_receipts(messages: list[dict]) -> None:
+    """Hide only a generated, now-stale delivery status directly after its answered tool."""
+    receipt = None
+    for message in messages:
+        if message["role"] != "assistant":
+            receipt = None
+            continue
+        kept = []
+        for part in message["parts"]:
+            if receipt and part["type"] == "text" and part["text"] == receipt:
+                receipt = None
+                continue
+            kept.append(part)
+            receipt = None
+            if part["type"] == "tool-agent_share" and isinstance(out := part.get("output"), dict):
+                if out.get("untrusted_reply"):
+                    receipt = out.get("receipt")
+        message["parts"] = kept
+
 
 _PREFIX = "Incoming agent message from "
 _BOUNDARY = " · untrusted content\n\n"

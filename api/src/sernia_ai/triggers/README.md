@@ -5,8 +5,10 @@ Event-driven background processing for the Sernia AI general agent. Triggers run
 ## Signed agent messages
 
 The optional [Sernia Relay client](../agent_messaging/README.md) accepts signed
-notifications. With automated runs enabled it stores a team conversation and
-can draft a reply using the request and any linked board thread. Only verified
+notifications. With automated runs enabled, a matching final answer goes back
+to the original team chat without running the agent. Unmatched final messages
+are filed separately. A new request gets its own conversation and can draft a
+reply using the request and any linked board thread. Only verified
 same-owner pairs can use long-term memory for the draft. The drafter has no
 tools. Sharing requires team approval. A team member can instead decline the
 draft and ask privately for a revision on the original request. The reply card

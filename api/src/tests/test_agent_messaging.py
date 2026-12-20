@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4, uuid5
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import pytest
@@ -19,14 +19,16 @@ from fastapi import FastAPI, HTTPException
 from pydantic_ai import Agent, ApprovalRequired, DeferredToolRequests
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import (
+    ModelRequest,
     ModelResponse,
     TextPart,
+    ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel as OfflineModel
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from starlette.requests import Request
 from svix.webhooks import Webhook
 
@@ -36,8 +38,10 @@ from api.src.agent_conversations.models import (
     extract_pending_approval_from_messages,
     get_conversation_messages,
     list_user_conversations,
+    save_agent_conversation,
 )
-from api.src.agent_conversations.relay import relay_note, relay_preview
+from api.src.agent_conversations.push import presence
+from api.src.agent_conversations.relay import RelayThread, relay_note, relay_preview
 from api.src.agent_conversations.schemas import ApprovalRequest
 from api.src.database.app_settings import AppSetting
 from api.src.database.database import AsyncSessionFactory
@@ -443,6 +447,137 @@ def test_relay_preview_keeps_quoted_headers_in_the_body_and_omits_the_address():
     assert label == "Sernia Relay · Travel (west)"
     assert preview == " ".join(("Hi " + nested + " " + "x" * 200).split())[:100]
     assert relay_preview("incomplete") == ("Sernia Relay", "Incoming agent message")
+
+
+@pytest.mark.asyncio
+async def test_answers_follow_approved_questions_across_restarts_and_retries(api, monkeypatch):
+    install = (await link(api))["installation"]
+    remote = peer()
+    sender = {**remote, "agreement": remote}
+    chats = [str(uuid4()), str(uuid4())]
+    extra, sent = [], []
+    monkeypatch.setattr(inbox, "is_sernia_ai_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(inbox, "draft_reply", AsyncMock(return_value="New draft"))
+    monkeypatch.setattr(inbox, "notify_pending_approval", AsyncMock())
+
+    async def rpc(self, name, **args):
+        if name == "list_connections":
+            return {"contacts": [remote]}
+        assert name == "send_message"
+        assert all(chat not in str(args) for chat in chats)
+        sent.append(str(uuid4()))
+        return {"id": sent[-1], "thread": sent[-1], "state": "queued", "final": False}
+
+    monkeypatch.setattr(Client, "tool", rpc)
+
+    async def save(chat, history):
+        async with AsyncSessionFactory() as db:
+            await save_agent_conversation(
+                db,
+                chat,
+                inbox.AGENT_NAME,
+                history,
+                clerk_user_id="system:test",
+                modality="web_chat",
+            )
+
+    async def question(chat, history, call_id):
+        args = dict(recipient_name=tools.recipient(remote), action="send", text="Which platform?")
+        ctx = SimpleNamespace(
+            tool_call_id=call_id,
+            tool_call_approved=False,
+            deps=SimpleNamespace(
+                conversation_id=chat, modality="web_chat", relay_request=None, relay_targets={}
+            ),
+        )
+        history.extend(
+            [
+                ModelRequest(parts=[UserPromptPart("Ask Travel which platform.")]),
+                ModelResponse(parts=[ToolCallPart("agent_share", args, tool_call_id=call_id)]),
+            ]
+        )
+        await save(chat, history)
+        with pytest.raises(ApprovalRequired) as proposal:
+            await tools.agent_share(ctx, **args)
+        ctx.deps.relay_targets[call_id] = proposal.value.metadata["relay_target"]
+        ctx.tool_call_approved = True
+        receipt = await tools.agent_share(ctx, **args)
+        history.extend(
+            [
+                ModelRequest(parts=[ToolReturnPart("agent_share", receipt, tool_call_id=call_id)]),
+                ModelResponse(parts=[TextPart(receipt["receipt"])]),
+            ]
+        )
+        await save(chat, history)
+
+    def answer(root, text):
+        return {"id": str(uuid4()), "thread": root, "text": text, "final": True, "mine": False}
+
+    async def receive(message, envelope=sender, installation=install):
+        fallback = str(uuid5(UUID(message["id"]), "sernia-agent-messaging:" + installation))
+        extra.append(fallback)
+        await inbox.process_message(Client(api.config), installation, envelope, message)
+        async with AsyncSessionFactory() as db:
+            return await db.get(AgentConversation, fallback)
+
+    try:
+        first = []
+        await question(chats[0], first, "one")
+        await question(chats[1], [], "two")
+        await question(chats[0], first, "three")
+        assert len(sent) == 3
+        # An unrelated pending tool call should not be resolved or hidden by a reply.
+        first.append(ModelResponse(parts=[ToolCallPart("other", {}, tool_call_id="pending")]))
+        await save(chats[0], first)
+        reply = answer(sent[2], "Third platform")
+        assert await receive(reply) is None
+        assert await receive(reply) is None
+        assert await receive(answer(sent[1], "Second platform")) is None
+        assert await receive(answer(sent[0], "First platform")) is None
+        inbox.draft_reply.assert_not_awaited()
+        inbox.notify_pending_approval.assert_not_awaited()
+        for chat, expected in zip(
+            chats, [["First platform", "Third platform"], ["Second platform"]], strict=True
+        ):
+            async with AsyncSessionFactory() as db:
+                row = await db.get(AgentConversation, chat)
+                assert row.clerk_user_id == "system:test"
+                assert "platform" not in str(row.metadata_)
+                displayed = await conversation_routes.get_conversation_messages_endpoint(
+                    chat, user=SimpleNamespace(id="team"), session=db
+                )
+                assert [p["tool_call_id"] for p in displayed["pending"]] == (
+                    ["pending"] if chat == chats[0] else []
+                )
+                parts = [p for m in displayed["messages"] for p in m["parts"]]
+                results = [p["output"] for p in parts if p.get("type") == "tool-agent_share"]
+                assert [item["untrusted_reply"]["text"] for item in results] == expected
+                assert all("queued in Relay" not in p.get("text", "") for p in parts)
+                history = await get_conversation_messages(chat, session=db)
+                assert all(text in str(history) for text in expected)
+                assert install not in str(displayed)
+        # A different pair, a one-way note and an open question stay independent.
+        assert await receive(answer(sent[0], "Other pair"), {**sender, "agreement": peer()})
+        note = answer(str(uuid4()), "Unsolicited")
+        note["thread"] = note["id"]
+        assert await receive(note)
+        assert await receive(dict(answer(sent[1], "Question?"), final=False))
+        inbox.draft_reply.assert_awaited_once()
+        inbox.notify_pending_approval.assert_awaited_once()
+        replacement = (await link(api))["installation"]
+        assert await receive(answer(sent[1], "New grant"), installation=replacement)
+        async with AsyncSessionFactory.begin() as db:
+            await db.execute(delete(AgentConversation).where(AgentConversation.id == chats[0]))
+        async with AsyncSessionFactory() as db:
+            assert not await db.scalar(
+                select(RelayThread).where(RelayThread.conversation_id == chats[0])
+            )
+    finally:
+        presence.clear()
+        async with AsyncSessionFactory.begin() as db:
+            await db.execute(
+                delete(AgentConversation).where(AgentConversation.id.in_(chats + extra))
+            )
 
 
 @pytest.mark.asyncio

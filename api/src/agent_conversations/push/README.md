@@ -135,6 +135,12 @@ All under `/api/sernia-ai/push/`, gated by `_sernia_gate` (requires `@serniacapi
 
 ## What a team page shows
 
+An open conversation can receive an opaque `X-Conversation-Change` header on
+its existing presence response when a Relay answer arrives. This short-lived
+hint triggers a normal authenticated history refresh. It contains no message
+text and does not create a browser notification. The saved answer survives
+missed reports and API restarts.
+
 The sidebar of every team page has a Notifications row with a word: "On",
 "Off", "Blocked", "App only" (in an iOS browser tab), or "Not available" where the browser
 cannot notify. "Off" is amber and "Blocked" red; the rest are muted. The row

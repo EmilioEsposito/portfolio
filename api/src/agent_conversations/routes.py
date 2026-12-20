@@ -27,7 +27,7 @@ from api.src.agent_conversations.models import (
     list_pending_conversations,
     list_user_conversations,
 )
-from api.src.agent_conversations.relay import add_relay_preview
+from api.src.agent_conversations.relay import add_relay_preview, hide_answered_receipts
 from api.src.agent_conversations.run_state import (
     FOLLOW_UPS_KEY,
     lock_conversation,
@@ -222,6 +222,7 @@ async def get_conversation_messages_endpoint(
         pending = []
 
     messages = [msg.model_dump(by_alias=True) for msg in vercel_messages]
+    hide_answered_receipts(messages)
     if pending and conversation:
         add_relay_preview(
             pending, (conversation.metadata_ or {}).get("relay_targets") or {}, messages
