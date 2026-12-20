@@ -83,6 +83,11 @@ issuer or the `mcp.sernia.ai` alias into the canonical issuer.
    rejection of a dummy approval. Reauthorize clients if grants have expired.
    Retain a protected backup per the existing retention policy.
 
+Keep an API image that understands migration `0056` available. An older API
+image runs Alembic on startup and cannot resolve a revision it does not know.
+To back out of hosting MCP, disable the hostname on a compatible API image
+and retain the table.
+
 Before the new service accepts any canonical traffic, reverting routing to the
 untouched original service is safe if its state is still current. Once a grant
 has rotated or been revoked, the snapshot is stale. Roll back to a compatible

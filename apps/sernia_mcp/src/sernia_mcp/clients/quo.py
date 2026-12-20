@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from collections.abc import Callable
@@ -12,6 +13,8 @@ import logfire
 _CONTACT_CACHE_TTL = 300  # 5 minutes
 _contact_cache: list[dict] = []
 _cache_ts: float = float("-inf")
+_cache_generation = 0
+_refresh_lock = asyncio.Lock()
 
 
 def build_quo_client() -> httpx.AsyncClient:
@@ -42,9 +45,6 @@ async def get_all_contacts(
     """Return all OpenPhone contacts, cached for ``_CONTACT_CACHE_TTL`` seconds."""
     global _contact_cache, _cache_ts
 
-    if _contact_cache and (time.monotonic() - _cache_ts) < _CONTACT_CACHE_TTL:
-        return _contact_cache
-
     async def _fetch(c: httpx.AsyncClient) -> list[dict]:
         contacts: list[dict] = []
         page_token: str | None = None
@@ -61,21 +61,31 @@ async def get_all_contacts(
                 break
         return contacts
 
-    if client is not None:
-        all_contacts = await _fetch(client)
-    else:
-        async with (client_factory or build_quo_client)() as c:
-            all_contacts = await _fetch(c)
+    # A write on either surface can invalidate the cache in the middle of
+    # pagination. Never publish that stale snapshot for SMS recipient routing.
+    async with _refresh_lock:
+        if _contact_cache and time.monotonic() - _cache_ts < _CONTACT_CACHE_TTL:
+            return _contact_cache
+        for _ in range(3):
+            generation = _cache_generation
+            if client is not None:
+                all_contacts = await _fetch(client)
+            else:
+                async with (client_factory or build_quo_client)() as c:
+                    all_contacts = await _fetch(c)
 
-    _contact_cache = all_contacts
-    _cache_ts = time.monotonic()
-    logfire.info("openphone contact cache refreshed", count=len(all_contacts))
-    return all_contacts
+            if generation == _cache_generation:
+                _contact_cache = all_contacts
+                _cache_ts = time.monotonic()
+                logfire.info("openphone contact cache refreshed", count=len(all_contacts))
+                return all_contacts
+        raise httpx.TransportError("Quo contacts changed repeatedly during lookup. Try again.")
 
 
 def invalidate_contact_cache() -> None:
     """Force a refresh on next access. Call after any contact mutation."""
-    global _cache_ts
+    global _cache_ts, _cache_generation
+    _cache_generation += 1
     _cache_ts = float("-inf")
 
 
@@ -84,7 +94,11 @@ async def find_contacts_by_phone(
     client: httpx.AsyncClient | None = None,
 ) -> list[dict]:
     """Return all OpenPhone contacts whose phoneNumbers contain ``phone``."""
-    contacts = await get_all_contacts(client)
+    return contacts_matching_phone(await get_all_contacts(client), phone)
+
+
+def contacts_matching_phone(contacts: list[dict], phone: str) -> list[dict]:
+    """Quo may return a number as a string or an object with a value."""
     matches: list[dict] = []
     for contact in contacts:
         for pn in contact.get("defaultFields", {}).get("phoneNumbers", []) or []:

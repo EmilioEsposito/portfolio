@@ -684,6 +684,13 @@ async def test_embedded_mcp_gets_only_the_development_oauth_tuple(monkeypatch):
 def test_embedded_mcp_port_follows_worktree_and_never_trusts_caller_origin(monkeypatch, tmp_path):
     configure_pilot(monkeypatch)
     monkeypatch.setenv("PORTFOLIO_EMBED_MCP", "1")
+    routing = {
+        "SERNIA_MCP_DEFAULT_USER": "test@serniacapital.com",
+        "QUO_SHARED_EXTERNAL_PHONE_ID": "test-line",
+        "CLICKUP_TEAM_ID": "test-team",
+    }
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local/dev-settings.json").write_text(json.dumps({"mcp": routing}))
     monkeypatch.setenv("SERNIA_MCP_BASE_URL", "https://wrong.example")
     monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", "api", "check"])
     checkout = SimpleNamespace(git_dir="linked", common="main", main=tmp_path, root=tmp_path)
@@ -699,6 +706,7 @@ def test_embedded_mcp_port_follows_worktree_and_never_trusts_caller_origin(monke
     assert reader.main() == 0
     env = launch.call_args.args[2]
     assert env["SERNIA_MCP_BASE_URL"] == "http://localhost:8030"
+    assert routing.items() <= env.items()
     assert env["SERNIA_MCP_HOSTNAME"] == "localhost"
     assert env["SERNIA_MCP_CLERK_OAUTH_CLIENT_ID"] == "client"
     assert "SERNIA_MCP_INTERNAL_BEARER_TOKEN" not in env

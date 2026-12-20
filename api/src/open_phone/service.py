@@ -103,14 +103,7 @@ async def find_contacts_by_phone(
     Multiple contacts can share the same phone number (e.g. an internal and
     external record for the same person).  Returns all matches.
     """
-    contacts = await get_all_contacts(client)
-    matches: list[dict] = []
-    for contact in contacts:
-        for pn in contact.get("defaultFields", {}).get("phoneNumbers", []):
-            if pn.get("value") == phone:
-                matches.append(contact)
-                break
-    return matches
+    return contacts.contacts_matching_phone(await get_all_contacts(client), phone)
 
 
 async def find_contact_by_phone(

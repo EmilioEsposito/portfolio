@@ -276,6 +276,10 @@ def main() -> int:
         else:
             env = dev_config.environment(service, {**values, **local}, host, "1password")
         if embed_mcp(service, cloud):
+            assert checkout is not None  # local worktrees only
+            # Keep the standalone mailbox, phone lines and ClickUp routing.
+            # local_settings applies the same allowlist as the MCP launcher.
+            env.update(local_settings(checkout.main, "mcp"))
             env.update({key: values[key] for key in MCP_OAUTH_KEYS})
             env.update(
                 SERNIA_MCP_HOSTNAME="localhost",
