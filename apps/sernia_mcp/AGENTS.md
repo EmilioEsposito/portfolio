@@ -41,13 +41,19 @@ especially [HTTP deployment](https://gofastmcp.com/deployment/http) and
 | Client | Upstream source | Intentional difference |
 | --- | --- | --- |
 | `google_auth.py` | `api/src/google/common/service_account_auth.py` | No FastAPI exceptions. |
-| `gmail.py` | `api/src/google/gmail/service.py` | Send/draft/read primitives, without webhook plumbing. Drafts also carry `plain_text_as_html` and `email_body_html` (`gmail/content.py`) and the reply lookup (`gmail/threading.py`). |
-| `quo.py` | `api/src/open_phone/service.py` | Contact read/cache, without DB sync. |
+| `gmail.py` | `api/src/google/gmail/service.py` | Send/draft/read primitives, without webhook plumbing. Reply lookup mirrors `gmail/threading.py`. |
 | `_fuzzy.py` | `api/src/utils/fuzzy_json.py` | Shared fuzzy-search helper. |
-| `git_sync.py` | `api/src/sernia_ai/memory/git_sync.py` | MCP commit author/message prefixes. |
 
 Reflect relevant upstream auth, schema, and scope changes here while keeping the
 service self-contained. Review intentional drift rather than blindly copying files.
+
+The API imports `clients/quo.py` for the contact cache, `clients/rate_limit.py`
+for the process-wide Quo request budget, and `clients/email_html.py` for drafts.
+Keep these independent of server startup and HTTP credentials.
+
+`clients/git_sync.py` is shared with Sernia AI. The agent supplies its own commit
+identity through `api/src/sernia_ai/memory/git_sync.py`. Keep one process lock
+for Git operations from both callers on the same checkout.
 
 ## Authentication and approvals
 

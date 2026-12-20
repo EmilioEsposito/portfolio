@@ -6,6 +6,11 @@ Self-contained Python service, deployable as its own Railway service with separa
 
 > **Design intent:** read-mostly with a small, gated surface for writes. What a write needs depends on what a mistake costs. A change that stays inside the team and can be put back (a rental listing, a task, an email draft) is saved at once; whether the person is asked first is the client's setting, not this service's. An action that reaches people outside the team or cannot be undone (an SMS, an email, a deletion) waits for a click on an Approve / Reject card. See [Approval cards](#approval-cards) for what a card does and does not guarantee.
 
+The [optional FastAPI host](../../api/src/sernia_mcp_host/README.md) runs this
+same package on a dedicated hostname with direct listing and showing calls and
+durable encrypted state. The standalone service retains its HTTP adapters and
+volume for the current deployment, older issuers and rollback.
+
 ## Tools
 
 The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that already know that pattern transfer it cleanly. Plus a doorway tool (`sernia_context`) the model is encouraged to call first.
@@ -151,8 +156,9 @@ Spawns an MCP server on :8000 and the FastMCP browser inspector on :8080. Choose
 `tools/showing_bookings.py` the booking and cancellation cards, on the same
 approval app:
 
-1. The model calls an entry tool (`quo_send_sms`). The request is kept in
-   memory under a random single-use id, and the answer is a card.
+1. The model calls an entry tool (`quo_send_sms`). The request gets a random
+   single-use ID. The standalone service keeps it in memory and the embedded
+   host keeps it in encrypted Postgres. The answer is a card.
 2. The person clicks Approve or Reject. The card calls a confirm tool
    (`_confirm_send_sms`) with the id and the decision.
 3. The confirm tool carries out the decision once. A card says "sent" only

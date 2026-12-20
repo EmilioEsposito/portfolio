@@ -29,6 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.routing import Host, Route
 
+from sernia_mcp import persistence
 from sernia_mcp.clients.git_sync import ensure_repo
 from sernia_mcp.config import (
     LEGACY_BASE_URL,
@@ -71,6 +72,9 @@ def _http_app() -> StarletteWithLifespan:
     primary = mcp.http_app(
         path="/mcp", stateless_http=True, transport="http", middleware=middleware
     )
+    # The API serves one origin. The rollback service still owns legacy hosts.
+    if persistence.clerk_provider is not None:
+        return primary
     if not is_production() or SERNIA_MCP_BASE_URL.rstrip("/") != PRODUCTION_BASE_URL:
         return primary
 
@@ -122,4 +126,5 @@ async def _wrapped_lifespan(asgi_app):
         yield
 
 
-app.router.lifespan_context = _wrapped_lifespan
+if persistence.clerk_provider is None:
+    app.router.lifespan_context = _wrapped_lifespan

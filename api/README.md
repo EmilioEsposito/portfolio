@@ -46,6 +46,7 @@ is the URL prefix of each package's routes; "none" means it serves no routes.
 | `open_phone/` | Sernia | `/api/open_phone` |
 | `prefect/` | Sernia | none; a Prefect example nothing imports |
 | `rental_listings/` | Sernia | `/api/rental-listings` |
+| `sernia_mcp_host/` | Sernia operations | [Dedicated MCP hostname](src/sernia_mcp_host/README.md) at `/mcp` when enabled |
 | `sernia_ai/` | Sernia | `/api/sernia-ai` |
 | `showing_bookings/` | Sernia | `/api/showing-bookings` |
 | `task_ai/` | Sernia | none; a concept note |

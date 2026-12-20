@@ -170,7 +170,7 @@ async def showing_book(
         effect = await core.preview_booking(_caller(), booking)
     except CoreError as error:
         raise ToolError(f"Not booked. {error}") from error
-    pending_id = _queue("showing_book", booking=booking, effect=effect)
+    pending_id = await _queue("showing_book", booking=booking, effect=effect)
     return _card(
         "Book this showing?",
         effect,
@@ -186,7 +186,7 @@ async def showing_book(
 @approvals_app.tool()
 async def _confirm_showing_book(pending_id: str, decision: str) -> str:
     """Called only by the booking card's buttons. Raises unless the decision was carried out."""
-    request = _take(pending_id, "showing_book", "booking")
+    request = await _take(pending_id, "showing_book", "booking")
     if decision != "approve":
         return "Nothing was booked."
     try:
@@ -225,7 +225,7 @@ async def showing_cancel(showing_id: int, attendee_id: int | None = None) -> Pre
         effect = await core.preview_cancellation(_caller(), showing_id, attendee_id)
     except CoreError as error:
         raise ToolError(f"Not cancelled. {error}") from error
-    pending_id = _queue(
+    pending_id = await _queue(
         "showing_cancel", showing_id=showing_id, attendee_id=attendee_id, effect=effect
     )
     whole = attendee_id is None
@@ -247,7 +247,7 @@ async def showing_cancel(showing_id: int, attendee_id: int | None = None) -> Pre
 @approvals_app.tool()
 async def _confirm_showing_cancel(pending_id: str, decision: str) -> str:
     """Called only by the cancellation card's buttons. Raises unless the decision was carried out."""
-    request = _take(pending_id, "showing_cancel", "cancellation")
+    request = await _take(pending_id, "showing_cancel", "cancellation")
     if decision != "approve":
         return "Nothing was cancelled."
     try:
