@@ -166,4 +166,4 @@ async def test_refresh_marks_conversation_even_on_pull_failure(tmp_path):
 
     # Pull only attempted once despite the failure.
     fake_pull.assert_awaited_once()
-    assert "conv-A" in _pulled_conversation_ids
+    assert (tmp_path, "conv-A") in _pulled_conversation_ids

@@ -76,7 +76,7 @@ ALLOWED = (
     | TASK_WRITES
     | THREAD_READS
     | CLICKUP_WRITES
-    | {"quo_create_contact"}
+    | {"quo_create_contact", "read_resource"}
 )
 
 

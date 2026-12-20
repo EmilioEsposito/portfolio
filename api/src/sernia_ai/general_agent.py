@@ -24,7 +24,7 @@ from pydantic_ai.capabilities import (
     WebSearch,
 )
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
-from pydantic_ai.workspaces import LocalWorkspaceBackend
+from pydantic_ai.workspaces import FileEntry, LocalWorkspaceBackend
 from pydantic_ai_harness import Skills
 
 
@@ -133,9 +133,12 @@ class WorkspaceSkills(Skills[SerniaDeps]):
             # The harness reports a skill it skips as a Python warning only.
             # Read the catalog once more to put each one in Logfire, where
             # someone asking why a skill is missing will look.
-            for skipped in (await self.load()).skipped:
+            source = (
+                build_workspace_skills(ctx.deps.workspace_path) if ctx.deps is not None else self
+            )
+            for skipped in (await source.load()).skipped:
                 logfire.warn("Workspace skill skipped: {reason}", reason=skipped.message)
-            return await super().for_run(ctx)
+            return await Skills.for_run(source, ctx)
         except Exception:
             # e.g. a SKILL.md the process cannot read. Returning this capability
             # as it is adds no skills, which is better than no run at all.
@@ -143,10 +146,29 @@ class WorkspaceSkills(Skills[SerniaDeps]):
             return self
 
 
+class _SkillLibrary(LocalWorkspaceBackend):
+    """Ignore links when discovering skills, just like the connector's reader."""
+
+    async def _check(self, path: str) -> None:
+        if (
+            not Path(path).is_relative_to(await self.working_dir())
+            or await self.realpath(path) != path
+        ):
+            raise FileNotFoundError("Not a workspace skill")
+
+    async def stat(self, path: str) -> FileEntry:
+        await self._check(path)
+        return await super().stat(path)
+
+    async def read_bytes(self, path: str) -> bytes:
+        await self._check(path)
+        return await super().read_bytes(path)
+
+
 def build_workspace_skills(workspace_path: Path) -> WorkspaceSkills:
     return WorkspaceSkills(
         ".claude/skills",
-        workspace=LocalWorkspaceBackend(workspace_path),
+        workspace=_SkillLibrary(workspace_path),
         exclude=RESERVED_SKILL_NAMES,
         unknown_names="skip",
         missing_directories="skip",

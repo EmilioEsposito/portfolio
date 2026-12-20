@@ -43,7 +43,7 @@ from api.src.agent_conversations.push.service import notify_chat_response, notif
 from api.src.agent_conversations.relay import add_relay_preview
 from api.src.database.database import AsyncSessionFactory
 from api.src.open_phone.service import send_message
-from api.src.sernia_ai.config import QUO_SERNIA_AI_PHONE_ID, WORKSPACE_PATH
+from api.src.sernia_ai.config import QUO_SERNIA_AI_PHONE_ID
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.general_agent import NoAction, sernia_agent
 from api.src.sernia_ai.memory.git_sync import commit_and_push
@@ -143,7 +143,7 @@ async def finalize_run(
     """
     conversation_id = deps.conversation_id
     # Memory and notes the agent wrote during the run.
-    create_logged_task(commit_and_push(WORKSPACE_PATH), name="git_sync")
+    create_logged_task(commit_and_push(deps.workspace_path), name="git_sync")
 
     pending = extract_pending_approvals(result)
     if deps.relay_reply_submitted:

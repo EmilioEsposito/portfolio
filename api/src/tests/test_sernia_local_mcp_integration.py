@@ -70,3 +70,72 @@ async def test_connector_and_agent_share_data_but_keep_identity_and_approvals(
     assert latest["changed_by"] == f"{deps.user_name} (via Sernia AI)"
     assert initial["source"] == "Sernia MCP"
     assert initial["changed_by"] == f"Pat Example <{embedded_tests.PAT}>"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_memory_and_skills_are_bound_to_the_run_even_with_same_conversation_id(
+    monkeypatch, tmp_path, enabled
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from pydantic_ai.messages import InstructionDeltaPart
+
+    from api.src.sernia_ai.memory import git_sync
+
+    pull = AsyncMock()
+    monkeypatch.setattr(git_sync, "pull_workspace", pull)
+    monkeypatch.setattr(local_mcp, "ENABLED", {"read_resource"} if enabled else set())
+    calls = []
+    dispatch = local_mcp.call_tool
+
+    async def record(ctx, tool, **kwargs):
+        calls.append((ctx.deps.workspace_path, tool.__name__, kwargs))
+        return await dispatch(ctx, tool, **kwargs)
+
+    monkeypatch.setattr(local_mcp, "call_tool", record)
+    for key in ("first", "second"):
+        root = tmp_path / key
+        skill = root / ".claude/skills/review"
+        skill.mkdir(parents=True)
+        (root / "MEMORY.md").write_text(f"memory-{key}")
+        (skill / "SKILL.md").write_text(
+            f"---\nname: review\ndescription: catalog-{key}\n---\n\nbody-{key}\n"
+        )
+        (skill.parent / "linked").symlink_to(skill, target_is_directory=True)
+        hidden = skill.parent / "hidden"
+        hidden.mkdir()
+        (hidden / "SKILL.md").symlink_to(tmp_path / "outside.md")
+    (tmp_path / "outside.md").write_text("---\nname: hidden\ndescription: outside-content\n---\n")
+
+    async def run(key, other, memory):
+        deps = agent_tests._deps(tmp_path / key)
+        script = agent_tests._Script(("load_capability", {"id": "review"}))
+        result = await sernia_agent.run("Review", deps=deps, model=FunctionModel(script))
+        assert result.output == "done"
+        for prompt in script.instructions:
+            assert memory in prompt and f"catalog-{key}" in prompt
+            assert f"memory-{other}" not in prompt and f"catalog-{other}" not in prompt
+            assert "outside-content" not in prompt
+        loaded = [
+            part.content
+            for message in result.all_messages()
+            for part in message.parts
+            if isinstance(part, InstructionDeltaPart)
+        ]
+        assert any(f"body-{key}" in text for text in loaded)
+        assert all(f"body-{other}" not in text for text in loaded)
+        assert memory in deps.instruction_snapshots["inject_memory"]
+
+    with sernia_agent.override(native_tools=[]):
+        await asyncio.gather(
+            run("first", "second", "memory-first"), run("second", "first", "memory-second")
+        )
+        (tmp_path / "first/MEMORY.md").write_text("fresh-snapshot")
+        await run("first", "second", "fresh-snapshot")
+    assert pull.await_count == 2
+    assert len(calls) == (3 if enabled else 0)
+    assert all(
+        name == "read_resource" and args == {"uri": "memory://current"} for _, name, args in calls
+    )

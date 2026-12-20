@@ -14,6 +14,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from html.parser import HTMLParser
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -204,6 +205,36 @@ def _mock_providers():
     return clerk.clerk_client.users.get_async, approvals.send_email_core
 
 
+async def _shared_memory(client, access):
+    """A remote write reaches the agent's next run. An agent edit reaches HTTP."""
+    from pydantic_ai.models.function import FunctionModel
+
+    from api.src.sernia_ai.config import WORKSPACE_PATH
+    from api.src.sernia_ai.general_agent import sernia_agent
+    from api.src.sernia_ai.tools import local_mcp
+    from api.src.tests.test_rental_listing_tools import _deps, _Script
+
+    assert WORKSPACE_PATH.resolve() == (Path(os.environ["HOME"]) / "workspace").resolve()
+    assert local_mcp.ENABLED == {"read_resource"}
+    uri = "memory://current"
+    wrote = await _rpc(client, access, "write_resource", uri=uri, content="connector-marker")
+    assert not wrote.get("isError")
+    edit = {
+        "path": "/workspace/MEMORY.md",
+        "old_text": "connector-marker",
+        "new_text": "agent-marker",
+    }
+    script = _Script(("workspace_edit_file", edit), ("workspace_read_file", {"path": edit["path"]}))
+    with sernia_agent.override(native_tools=[]):
+        result = await sernia_agent.run(
+            "Edit", deps=_deps(WORKSPACE_PATH), model=FunctionModel(script)
+        )
+    assert result.output == "done"
+    assert all("connector-marker" in prompt for prompt in script.instructions)
+    read = await _rpc(client, access, "read_resource", uri=uri)
+    assert read["content"][0]["text"] == "agent-marker"
+
+
 async def _worker(previous):
     from sqlalchemy import delete
 
@@ -238,6 +269,7 @@ async def _worker(previous):
             result = await _rpc(client, access, "rental_listings_read")
             assert not result.get("isError"), result["content"][0]["text"][:120]
             lookup.assert_awaited_once()
+            await _shared_memory(client, access)
             card = await _rpc(
                 client,
                 access,
@@ -287,6 +319,7 @@ def test_rolling_restart(tmp_path):
         WORKSPACE_PATH=str(tmp_path / "workspace"),
         FASTMCP_HOME=str(tmp_path / "mcp"),
         PYTHON_DOTENV_DISABLED="1",
+        SERNIA_AI_LOCAL_MCP_TOOLS="read_resource",
         SERNIA_MCP_HOSTNAME=hostname,
         SERNIA_MCP_BASE_URL=f"https://{hostname}",
         SERNIA_MCP_CLERK_OAUTH_CLIENT_ID=CLIENT,
