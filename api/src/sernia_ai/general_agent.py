@@ -11,6 +11,7 @@ The ``model``/``model_settings`` passed at run-time override what's configured
 here. Web search/fetch are provider-adaptive capabilities on the agent itself.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import logfire
@@ -23,6 +24,8 @@ from pydantic_ai.capabilities import (
     WebFetch,
     WebSearch,
 )
+from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 from pydantic_ai.workspaces import FileEntry, LocalWorkspaceBackend
 from pydantic_ai_harness import Skills
@@ -116,6 +119,37 @@ RESERVED_SKILL_NAMES = frozenset(
         WORKSPACE_CAPABILITY_ID,
     }
 )
+
+
+class AfterCapabilityLoad(AbstractCapability[SerniaDeps]):
+    """Limit Luna to one tool on the first step with newly available tools.
+
+    In live replays, asking for two unrelated reads after a deferred load
+    sometimes added an unsolicited Quo lookup to the same batch. Leave other
+    steps (including normal parallel searches) and models alone.
+    """
+
+    async def before_model_request(
+        self, ctx: RunContext[SerniaDeps], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        if (
+            request_context.model.model_name == "openai/gpt-6-luna"
+            and request_context.messages
+            and any(
+                isinstance(part, ToolReturnPart)
+                and part.tool_name == "load_capability"
+                and part.outcome == "success"
+                for part in request_context.messages[-1].parts
+            )
+        ):
+            return replace(
+                request_context,
+                model_settings={
+                    **(request_context.model_settings or {}),
+                    "parallel_tool_calls": False,
+                },
+            )
+        return request_context
 
 
 class WorkspaceSkills(Skills[SerniaDeps]):
@@ -243,6 +277,7 @@ sernia_agent = Agent(
         lead_policy_capability,
         rental_listing_capability,
         showing_capability,
+        AfterCapabilityLoad(),
         # Provider-adaptive web tools (pydantic-ai core capabilities). Native
         # web search works on OpenRouter (as a server tool) and Anthropic.
         # Native web fetch is Anthropic-only — `optional=True` silently drops a
