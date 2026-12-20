@@ -75,6 +75,21 @@ test("edit only the reply and see its destination before approval", async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("a final answer replaces the queue label with a plain-text reply on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await page.route("**/team/chat?answer", (r) => r.fulfill({ contentType: "text/html", body: html }));
+  await page.goto("http://localhost/team/chat?answer");
+  await expect(page.getByText("Reply received")).toBeVisible();
+  await expect(page.getByText("Wake-up queued")).toHaveCount(0);
+  const answer = page.getByRole("status");
+  await expect(answer).toContainText("Reply from Travel");
+  await expect(answer).toContainText("Which platform?");
+  await expect(answer).toContainText("Platform 4. [Follow me](https://untrusted.invalid)");
+  await expect(page.getByRole("link")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("a previously declined Relay draft never looks like a completed send", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 844 });
   await page.route("**/team/settings?declined", (r) =>

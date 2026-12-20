@@ -18,6 +18,7 @@ is lost (a restart, another replica) only means a push is sent as before.
 
 import time
 from dataclasses import dataclass
+from uuid import uuid4
 
 # The page reports every 15 seconds; one missed report is tolerated. A page
 # that goes away without saying so (the phone is switched off, the tab is
@@ -39,19 +40,32 @@ class _PageReport:
 # cancel another page, on the same or another device, that still has the
 # conversation open.
 _pages: dict[tuple[str, str], _PageReport] = {}
+# Short-lived invalidations only. The conversation itself is authoritative.
+_changes: dict[str, tuple[str, float]] = {}
 
 
-def report(clerk_user_id: str, client_id: str, conversation_id: str | None, seq: int) -> None:
+def changed(conversation_id: str) -> None:
+    """Tell foreground readers to re-read this conversation on their next report."""
+    _changes[conversation_id] = (uuid4().hex, time.monotonic() + PRESENCE_TTL_SECONDS)
+
+
+def report(clerk_user_id: str, client_id: str, conversation_id: str | None, seq: int) -> str | None:
     """Record what one page shows now; ``None`` means it shows no conversation."""
     now = time.monotonic()
     for key, page in list(_pages.items()):
         if page.expires <= now:
             del _pages[key]
+    for chat, (_, expiry) in list(_changes.items()):
+        if expiry <= now:
+            del _changes[chat]
     key = (clerk_user_id, client_id)
     current = _pages.get(key)
     if current is not None and seq <= current.seq:
-        return
+        return None
     _pages[key] = _PageReport(conversation_id or None, now + PRESENCE_TTL_SECONDS, seq)
+    if conversation_id and conversation_id in _changes:
+        return _changes[conversation_id][0]
+    return None
 
 
 def readers(conversation_id: str | None) -> set[str]:
@@ -69,3 +83,4 @@ def readers(conversation_id: str | None) -> set[str]:
 def clear() -> None:
     """Forget every page (tests)."""
     _pages.clear()
+    _changes.clear()
