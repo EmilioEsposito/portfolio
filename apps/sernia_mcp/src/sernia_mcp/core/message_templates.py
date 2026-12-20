@@ -184,7 +184,7 @@ async def deliver_template(
 class TemplateDelivery:
     """Fixed-message transport. The caller owns both outbound identities."""
 
-    client: httpx.AsyncClient
+    build_client: Callable[[], httpx.AsyncClient]
     from_phone_id: str
     email: Callable[[str, str, str], Awaitable[str | None]]
 
@@ -193,22 +193,26 @@ class TemplateDelivery:
     ) -> TemplateSendResult:
         """Validate one fixed reminder against a fresh Quo contact before delivery."""
         request = TemplateRequest(template_id=template_id, contact_id=contact_id, delivery=delivery)
-        response = await self.client.get(f"/v1/contacts/{request.contact_id}")
-        response.raise_for_status()
-        return await self.for_contact(request, response.json()["data"])
+        async with self.build_client() as client:
+            response = await client.get(f"/v1/contacts/{request.contact_id}")
+            response.raise_for_status()
+            return await self.for_contact(request, response.json()["data"], client)
 
-    async def for_contact(self, request: TemplateRequest, contact: dict) -> TemplateSendResult:
+    async def for_contact(
+        self, request: TemplateRequest, contact: dict, client: httpx.AsyncClient
+    ) -> TemplateSendResult:
         """The scheduler separately reserves and checks history before this step."""
-        result = await deliver_template(request, contact, self._sms, self.email)
+
+        async def sms(recipient: str, body: str) -> str | None:
+            response = await client.post(
+                "/v1/messages",
+                json={"to": [recipient], "from": self.from_phone_id, "content": body},
+            )
+            response.raise_for_status()
+            return response.json().get("data", {}).get("id")
+
+        result = await deliver_template(request, contact, sms, self.email)
         logfire.info(
             "templated external message result", channels=[r.status for r in result.results]
         )
         return result
-
-    async def _sms(self, recipient: str, body: str) -> str | None:
-        result = await self.client.post(
-            "/v1/messages",
-            json={"to": [recipient], "from": self.from_phone_id, "content": body},
-        )
-        result.raise_for_status()
-        return result.json().get("data", {}).get("id")

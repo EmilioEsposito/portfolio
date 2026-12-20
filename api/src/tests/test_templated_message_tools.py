@@ -109,3 +109,24 @@ async def test_general_external_email_still_requires_approval(monkeypatch):
     with pytest.raises(ApprovalRequired):
         await google_tools.send_email(ctx, ["tenant@example.com"], "Custom", "Anything else")
     send.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_invalid_template_destination_never_constructs_a_client(
+    monkeypatch, tmp_path, enabled
+):
+    from types import SimpleNamespace
+
+    from pydantic import ValidationError
+
+    from api.src.tests.test_rental_listing_tools import _deps
+
+    monkeypatch.setattr(mod.local_mcp, "ENABLED", {"send_templated_message"} if enabled else set())
+    client = Mock(side_effect=AssertionError("Unexpected provider access"))
+    monkeypatch.setattr(mod, "_build_quo_client", client)
+    with pytest.raises(ValidationError):
+        await mod.send_templated_message(
+            SimpleNamespace(deps=_deps(tmp_path)), "lease_end_mail_forwarding", "../example", "sms"
+        )
+    client.assert_not_called()

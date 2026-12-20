@@ -53,14 +53,13 @@ async def send_templated_message(
     once per lease; never automatically retry accepted/unknown channel results.
     No custom message, subject, sender, attachments, or reply headers accepted.
     """
-    async with _build_quo_client() as client:
-        return await local_mcp.call_tool(
-            ctx,
-            _delivery(client).send_templated_message,
-            template_id=template_id,
-            contact_id=contact_id,
-            delivery=delivery,
-        )
+    return await local_mcp.call_tool(
+        ctx,
+        _delivery().send_templated_message,
+        template_id=template_id,
+        contact_id=contact_id,
+        delivery=delivery,
+    )
 
 
 async def deliver_contact_template(
@@ -68,10 +67,10 @@ async def deliver_contact_template(
 ) -> TemplateSendResult:
     """The tool and scheduled checks share the exact policy and provider calls."""
 
-    return await _delivery(client).for_contact(request, contact)
+    return await _delivery().for_contact(request, contact, client)
 
 
-def _delivery(client: httpx.AsyncClient) -> TemplateDelivery:
+def _delivery() -> TemplateDelivery:
     async def email(recipient: str, subject: str, body: str) -> str | None:
         credentials = get_delegated_credentials(
             user_email=SHARED_EXTERNAL_EMAIL,
@@ -86,4 +85,4 @@ def _delivery(client: httpx.AsyncClient) -> TemplateDelivery:
         )
         return result.get("id")
 
-    return TemplateDelivery(client, QUO_SHARED_EXTERNAL_PHONE_ID, email)
+    return TemplateDelivery(_build_quo_client, QUO_SHARED_EXTERNAL_PHONE_ID, email)

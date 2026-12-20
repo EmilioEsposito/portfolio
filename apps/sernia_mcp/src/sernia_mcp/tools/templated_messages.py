@@ -36,18 +36,17 @@ async def send_templated_message(
     Never automatically retry accepted/unknown channels. No custom content,
     subject, sender, attachments, or reply headers are accepted.
     """
-    async with build_quo_client() as client:
 
-        async def email(recipient: str, subject: str, body: str) -> str | None:
-            result = await send_email_core(
-                to=[recipient],
-                subject=subject,
-                body=body,
-                user_email=_TEMPLATE_EMAIL_SENDER,
-                sender_override=_TEMPLATE_EMAIL_SENDER,
-            )
-            return result.message_id
+    async def email(recipient: str, subject: str, body: str) -> str | None:
+        result = await send_email_core(
+            to=[recipient],
+            subject=subject,
+            body=body,
+            user_email=_TEMPLATE_EMAIL_SENDER,
+            sender_override=_TEMPLATE_EMAIL_SENDER,
+        )
+        return result.message_id
 
-        return await TemplateDelivery(
-            client, QUO_SHARED_EXTERNAL_PHONE_ID, email
-        ).send_templated_message(template_id, contact_id, delivery)
+    return await TemplateDelivery(
+        build_quo_client, QUO_SHARED_EXTERNAL_PHONE_ID, email
+    ).send_templated_message(template_id, contact_id, delivery)
