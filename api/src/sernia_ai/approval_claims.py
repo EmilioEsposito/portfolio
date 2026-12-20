@@ -4,9 +4,12 @@ The existing conversation metadata carries this claim through worker restarts.
 The short transaction ends before any model, provider or approval side effect.
 """
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from fastapi import HTTPException
+from pydantic_ai.messages import ModelMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.agent_conversations.identity import AGENT_NAME
@@ -15,10 +18,22 @@ from api.src.agent_conversations.models import (
     extract_pending_approval_from_messages,
     get_conversation_messages,
 )
-from api.src.agent_conversations.run_state import WEB_APPROVAL_KEY, lock_conversation, require_idle
+from api.src.agent_conversations.run_state import (
+    SMS_APPROVAL_KEY,
+    WEB_APPROVAL_KEY,
+    claim_expired,
+    lock_conversation,
+    public_run,
+    require_idle,
+)
 
-SMS_APPROVAL_KEY = "sms_approval"
 RESUME_TIMEOUT_SECONDS = 15 * 60
+
+
+@dataclass(frozen=True)
+class Decision:
+    id: str
+    messages: list[ModelMessage]
 
 
 async def claim_conversation_decision(
@@ -29,48 +44,86 @@ async def claim_conversation_decision(
     sms: bool,
     expected_ref: str | None = None,
     deny_all: bool = False,
-) -> None:
+    edits: dict[str, dict] | None = None,
+) -> Decision:
     """Web and SMS compete for the same stored call set before either can execute it."""
-    await lock_conversation(session, conversation_id)
-    conv = await session.get(
-        AgentConversation, conversation_id, with_for_update=True, populate_existing=True
-    )
-    if conv is None or conv.agent_name != AGENT_NAME:
+    try:
+        await lock_conversation(session, conversation_id)
+        conv = await session.get(
+            AgentConversation, conversation_id, with_for_update=True, populate_existing=True
+        )
+        if conv is None or conv.agent_name != AGENT_NAME:
+            raise HTTPException(404, "Conversation not found")
+        meta = conv.metadata_ or {}
+        require_idle(meta)
+        run = public_run(meta)
+        # A later, freshly issued SMS offer can follow a failed web turn
+        # on the same SMS thread. An interrupted web checkpoint alone is
+        # never an approval request.
+        offer = meta.get(SMS_APPROVAL_KEY) or {}
+        from_sms = sms and offer.get("ref") and offer.get("call_ids") == ids
+        if run and run["status"] != "completed" and not from_sms:
+            raise HTTPException(409, "This run did not finish with an approval request.")
+        key = SMS_APPROVAL_KEY if sms else WEB_APPROVAL_KEY
+        state = meta.get(key) or {}
+        messages = await get_conversation_messages(conversation_id, session=session, retries=1)
+        pending = extract_pending_approval_from_messages(messages)
+        current = [p["tool_call_id"] for p in pending]
+        already_claimed = state.get("claimed") and sorted(state["call_ids"]) == sorted(ids)
+        # A worker may die after an external effect. Web review can close that
+        # round by denying it once the bounded resume has ended, never by replay.
+        closing_interrupted = deny_all and claim_expired(state)
+        if already_claimed and not closing_interrupted:
+            raise HTTPException(
+                409,
+                "The previous decision was interrupted. Verify the result, then deny all actions to close this request.",
+            )
+        if (
+            not ids
+            or len(ids) != len(set(ids))
+            or sorted(ids) != sorted(current)
+            or (expected_ref and (state.get("ref") != expected_ref or state.get("call_ids") != ids))
+        ):
+            raise HTTPException(
+                409,
+                "This approval has changed or has already been submitted. Reload the conversation.",
+            )
+        # Only message text is editable on a review card. Reject any change to
+        # identity, recipients, contact fields, task IDs or approved side effects.
+        for item in pending:
+            changed = (edits or {}).get(item["tool_call_id"])
+            if changed and not _valid_message_edit(item, changed):
+                raise HTTPException(422, "Only the displayed message body can be edited.")
+        decision_id = uuid4().hex
+        expires_at = datetime.now(UTC) + timedelta(seconds=RESUME_TIMEOUT_SECONDS + 60)
+        conv.metadata_ = {
+            **meta,
+            key: {
+                **state,
+                "call_ids": ids,
+                "claimed": True,
+                "decision_id": decision_id,
+                "expires_at": expires_at.isoformat(),
+            },
+        }
+        await session.commit()
+    except BaseException:
         await session.rollback()
-        raise HTTPException(404, "Conversation not found")
-    meta = conv.metadata_ or {}
-    require_idle(meta)
-    key = SMS_APPROVAL_KEY if sms else WEB_APPROVAL_KEY
-    state = meta.get(key) or {}
-    messages = await get_conversation_messages(conversation_id, session=session, retries=1)
-    current = [p["tool_call_id"] for p in extract_pending_approval_from_messages(messages)]
-    already_claimed = state.get("claimed") and sorted(state["call_ids"]) == sorted(ids)
-    # A worker may die after an external effect. Web review can close that
-    # round by denying it once the bounded resume has ended, never by replay.
-    closing_interrupted = deny_all and claim_expired(state)
-    if (
-        not ids
-        or len(ids) != len(set(ids))
-        or sorted(ids) != sorted(current)
-        or (already_claimed and not closing_interrupted)
-        or (expected_ref and (state.get("ref") != expected_ref or state.get("call_ids") != ids))
-    ):
-        await session.rollback()
-        raise HTTPException(409, "This approval has changed or has already been submitted.")
-    expires_at = datetime.now(UTC) + timedelta(seconds=RESUME_TIMEOUT_SECONDS + 60)
-    conv.metadata_ = {
-        **meta,
-        key: {
-            **state,
-            "call_ids": ids,
-            "claimed": True,
-            "expires_at": expires_at.isoformat(),
-        },
-    }
-    await session.commit()
+        raise
+    return Decision(decision_id, messages)
 
 
-def claim_expired(state: dict) -> bool:
-    return bool(
-        state.get("expires_at") and datetime.fromisoformat(state["expires_at"]) < datetime.now(UTC)
-    )
+def _valid_message_edit(item: dict, changed: dict) -> bool:
+    """Same fields as the web client's approval-edits.ts."""
+    args = item.get("args") or {}
+    if not all(isinstance(value, str) for value in changed.values()):
+        return False
+    if item["tool_name"] == "agent_share":
+        return set(changed) == {"text"} and isinstance(args.get("text"), str)
+    if isinstance(args.get("message"), str):
+        return set(changed) == {"message"}
+    if isinstance(args.get("body"), str):
+        return set(changed) == (
+            {"body", "body_html"} if (args.get("body_html") or "").strip() else {"body"}
+        )
+    return False

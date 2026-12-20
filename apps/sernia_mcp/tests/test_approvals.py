@@ -234,6 +234,7 @@ CARDS = {
             "phone_numbers": [{"value": "+15551230000"}, {"value": "+15551230001"}],
             "tags": ["Test"],
             "role": "Staff",
+            "custom_fields": [{"key": "a" * 24, "value": None}],
         },
     ),
     "task": ("quo_delete_task", {"task_id": "TKtest"}),
@@ -681,13 +682,19 @@ async def test_internal_contact_grants_are_exact_and_single_use(
             {"value": number, "name": "Phone Number"} for number in ("+15551230000", "+15551230001")
         ]
         assert args["tags"] == ["Test"] and args["role"] == "Staff"
+        assert args["custom_fields"] == CARDS["contact"][1]["custom_fields"]
     else:
         create.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_ordinary_contact_is_created_without_a_card(plain_client, card_client, upstream):
-    args = {"first_name": "Dana", "last_name": "Example", "company": "Vendor"}
+    args = {
+        "first_name": "Dana",
+        "last_name": "Example",
+        "company": "Vendor",
+        "custom_fields": [{"key": "a" * 24, "value": None}],
+    }
     for client in (plain_client, card_client):
         result = await client.call_tool("quo_create_contact", args)
         assert result.content[0].text == "Contact created"

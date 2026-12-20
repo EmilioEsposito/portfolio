@@ -437,3 +437,66 @@ async def test_failure_after_steering_preserves_follow_up(scenario, monkeypatch)
     assert data["run"]["status"] == "failed"
     assert data["run"]["follow_ups"][0]["included"]
     assert json.dumps(data["messages"]).count("Correction") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sms", [False, True])
+async def test_inflight_decision_blocks_web_turns_deletion_and_changed_recipients(scenario, sms):
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+
+    from api.src.sernia_ai.approval_claims import claim_conversation_decision
+
+    args = {"first_name": "Review", "last_name": "Me", "company": "Sernia Capital LLC"}
+    history = [ModelResponse(parts=[ToolCallPart("quo_create_contact", args, "review-1")])]
+    cid = scenario.cid
+    async with AsyncSessionFactory() as session:
+        await save_agent_conversation(
+            session,
+            cid,
+            "sernia",
+            history,
+            modality="sms" if sms else "web_chat",
+            metadata={run_state.SMS_APPROVAL_KEY: {"ref": "fresh", "call_ids": ["review-1"]}}
+            if sms
+            else {},
+        )
+        with pytest.raises(HTTPException, match="422"):
+            await claim_conversation_decision(
+                session,
+                cid,
+                ["review-1"],
+                sms=sms,
+                edits={
+                    "review-1": {"phone_numbers": [{"value": "+14125550101"}]},
+                },
+            )
+        assert not session.in_transaction()
+        claim = await claim_conversation_decision(session, cid, ["review-1"], sms=sms)
+        assert not session.in_transaction()
+        assert claim.messages[-1].parts[0].args == args
+    with pytest.raises(HTTPException, match="decision"):
+        await start(cid)
+    async with AsyncSessionFactory() as session:
+        with pytest.raises(HTTPException, match="decision"):
+            await conversation_routes.delete_conversation_endpoint(cid, user=USER, session=session)
+    assert (await saved(cid)).messages[-1]["parts"][0]["args"] == args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["cancelled", "failed", "interrupted"])
+async def test_unfinished_turn_is_not_an_approval_card(scenario, status):
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+
+    from api.src.sernia_ai.approval_claims import claim_conversation_decision
+
+    async with AsyncSessionFactory() as session:
+        await save_agent_conversation(
+            session,
+            scenario.cid,
+            "sernia",
+            [ModelResponse(parts=[ToolCallPart("some_tool", {}, "call")])],
+            metadata={run_state.RUN_KEY: {"status": status}},
+        )
+        with pytest.raises(HTTPException, match="did not finish"):
+            await claim_conversation_decision(session, scenario.cid, ["call"], sms=False)
+        assert not session.in_transaction()

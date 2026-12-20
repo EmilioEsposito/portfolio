@@ -504,14 +504,16 @@ async def test_approval_route_skips_push_when_persistence_fails(monkeypatch):
     monkeypatch.setattr(conversation_handler, "extract_tool_results", MagicMock(return_value={}))
     monkeypatch.setattr(runs, "create_logged_task", capture_task)
 
-    response = await routes.approve_conversation(
-        conversation_id="conversation-123",
-        body=body,
-        user=user,
-        session=MagicMock(),
-    )
+    from fastapi import HTTPException
 
-    assert response["status"] == "pending_approval"
+    with pytest.raises(HTTPException, match="action may have run") as exc:
+        await routes.approve_conversation(
+            conversation_id="conversation-123",
+            body=body,
+            user=user,
+            session=MagicMock(),
+        )
+    assert exc.value.status_code == 503
     assert scheduled_tasks == ["git_sync"]
 
 

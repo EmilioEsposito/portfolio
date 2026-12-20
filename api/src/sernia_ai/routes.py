@@ -133,6 +133,7 @@ async def chat_sernia(
     except (ValidationError, ValueError):
         raise HTTPException(422, "Invalid chat message") from None
 
+    verified_email = _sernia_email(user)
     await lock_conversation(session, conversation_id)
     existing = await get_agent_conversation(session, conversation_id, retries=1)
     if existing:
@@ -198,7 +199,7 @@ async def chat_sernia(
         request_id=request_id,
         clerk_user_id=user.id,
         user_name=_display_name(user),
-        user_email=_sernia_email(user),
+        user_email=verified_email,
         db_msg_count=len(history),
         _tags=["trigger:user"],
     )
@@ -207,7 +208,7 @@ async def chat_sernia(
         conversation_id=conversation_id,
         user_identifier=user.id,
         user_name=_display_name(user),
-        user_email=_sernia_email(user),
+        user_email=verified_email,
         modality="web_chat",
         workspace_path=WORKSPACE_PATH,
         relay_request=reply_context({**prior, **decline}),

@@ -19,12 +19,12 @@ from api.src.agent_conversations.hitl import (
     resume_with_approvals,
 )
 from api.src.agent_conversations.models import AgentConversation
-from api.src.agent_conversations.run_state import WEB_APPROVAL_KEY
+from api.src.agent_conversations.run_state import SMS_APPROVAL_KEY, WEB_APPROVAL_KEY
 from api.src.agent_conversations.schemas import ApprovalRequest
 from api.src.sernia_ai.agent_messaging.approval import receipt_model, reply_context
 from api.src.sernia_ai.approval_claims import (
     RESUME_TIMEOUT_SECONDS,
-    SMS_APPROVAL_KEY,
+    Decision,
     claim_conversation_decision,
 )
 from api.src.sernia_ai.config import WORKSPACE_PATH
@@ -65,12 +65,15 @@ async def approve_general_conversation(
         sms_reply_recipients=([reply_to] if isinstance(reply_to, str) else reply_to or []),
     )
 
-    await claim_conversation_decision(
+    claim = await claim_conversation_decision(
         session,
         conversation_id,
         [d.tool_call_id for d in decisions],
         sms=bool(reply_to),
         deny_all=all(not d.approved for d in decisions),
+        edits={
+            d.tool_call_id: d.override_args for d in decisions if d.approved and d.override_args
+        },
     )
     return await resume_general_decision(
         deps,
@@ -78,6 +81,7 @@ async def approve_general_conversation(
         clerk_user_id=clerk_user_id,
         notify_user_id=clerk_user_id,
         trigger_source="api/sernia-ai/approve",
+        claim=claim,
         user_message=body.user_message,
     )
 
@@ -88,6 +92,7 @@ async def resume_general_decision(
     *,
     clerk_user_id: str,
     trigger_source: str,
+    claim: Decision,
     notify_user_id: str | None = None,
     user_message: str | None = None,
 ):
@@ -113,8 +118,7 @@ async def resume_general_decision(
                     conversation_id=conversation_id,
                     decisions=decisions,
                     deps=deps,
-                    clerk_user_id=None,  # Shared team access
-                    session=deps.db_session,
+                    messages=claim.messages,
                     metadata={"trigger_source": trigger_source},
                     user_message=user_message,
                     **run_kwargs,
@@ -131,7 +135,13 @@ async def resume_general_decision(
             clerk_user_id=clerk_user_id,
             notify_user_id=notify_user_id,
             metadata={SMS_APPROVAL_KEY if deps.sms_reply_recipients else WEB_APPROVAL_KEY: None},
+            expected_decision_id=claim.id,
         )
+        if not outcome.persisted:
+            raise HTTPException(
+                503,
+                "The decision result could not be saved. The action may have run. Check it before retrying.",
+            )
         pending = outcome.pending
         tool_results = extract_tool_results(result)
 
@@ -153,5 +163,6 @@ async def resume_general_decision(
             conversation_id=conversation_id,
             clerk_user_id=clerk_user_id,
             llm_error=isinstance(error, LLMAPIError),
+            expected_decision_id=claim.id,
         )
         raise

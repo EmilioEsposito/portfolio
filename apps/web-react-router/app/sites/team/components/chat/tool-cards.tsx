@@ -118,6 +118,9 @@ export async function submitApprovalDecisions(params: {
 /** Get a short summary for a tool call (e.g., recipient for emails/sms) */
 function getToolSummary(p: PendingApproval): string {
   if (p.toolName === "agent_share") return relayAction(p.args);
+  if (p.toolName === "quo_create_contact") {
+    return [p.args.first_name, p.args.last_name].filter(Boolean).join(" ");
+  }
   // For email tools, show recipient
   if (p.args?.to) {
     const to = Array.isArray(p.args.to) ? p.args.to.join(", ") : p.args.to;
@@ -250,12 +253,8 @@ export function ToolApprovalCard({
       });
     } catch (err) {
       console.error("Approval error:", err);
-      if (agentReview) {
-        setReviewError(err instanceof Error ? err.message : "Could not confirm the result. Check Relay Activity.");
-        setItemDecision(pending.toolCallId, null);
-      } else {
-        alert(err instanceof Error ? err.message : "Failed to process approval");
-      }
+      setReviewError(err instanceof Error ? err.message : "Could not confirm the result. Reload the conversation.");
+      if (agentReview) setItemDecision(pending.toolCallId, null);
     } finally {
       setProcessing(false);
       onProcessingChange?.(false);
@@ -555,10 +554,18 @@ function ApprovalItem({
       </button>
 
       {item.toolName === "quo_create_contact" && (
-        <p className="px-3 pb-2 text-sm font-medium">
-          Adding an internal Quo contact can give these numbers access to Sernia AI by SMS.
-          Verify every number before approving.
-        </p>
+        <div className="space-y-1 px-3 pb-2 text-sm [overflow-wrap:anywhere]">
+          <p className="font-medium">This internal contact may gain access to Sernia AI by SMS.</p>
+          <p>{item.args.company}</p>
+          {Array.isArray(item.args.phone_numbers) && item.args.phone_numbers.length > 0 ? (
+            <>
+              <p>Verify every number before approving.</p>
+              <ul className="font-mono">
+                {item.args.phone_numbers.map((phone, index) => <li key={index}>{phone.value}</li>)}
+              </ul>
+            </>
+          ) : <p>No phone numbers included.</p>}
+        </div>
       )}
       {/* Expanded content */}
       {isExpanded && (

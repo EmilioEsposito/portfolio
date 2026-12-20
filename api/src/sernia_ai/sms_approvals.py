@@ -9,12 +9,9 @@ import logfire
 from fastapi import HTTPException
 
 from api.src.agent_conversations.models import AgentConversation
+from api.src.agent_conversations.run_state import SMS_APPROVAL_KEY, claim_expired
 from api.src.contact.service import get_contact_by_slug
-from api.src.sernia_ai.approval_claims import (
-    SMS_APPROVAL_KEY,
-    claim_conversation_decision,
-    claim_expired,
-)
+from api.src.sernia_ai.approval_claims import claim_conversation_decision
 from api.src.sernia_ai.config import (
     EMILIO_CONTACT_SLUG,
     QUO_SERNIA_AI_PHONE_ID,
@@ -145,7 +142,7 @@ async def handle_pending_reply(
     ):
         try:
             if await directly_answers_prompt(event, recipients[0], ai_phone, prompt):
-                await claim_conversation_decision(
+                claim = await claim_conversation_decision(
                     deps.db_session, deps.conversation_id, ids, sms=True, expected_ref=state["ref"]
                 )
                 await resume_general_decision(
@@ -153,12 +150,13 @@ async def handle_pending_reply(
                     [ApprovalDecision(ids[0], True)],
                     clerk_user_id=TRIGGER_BOT_ID,
                     trigger_source="ai_sms_approval",
+                    claim=claim,
                 )
                 return
         except HTTPException as exc:
-            if exc.status_code != 409:
+            if exc.status_code not in (409, 503):
                 raise
-            await send_sms_reply(destination, f"The approval has changed. Check its status: {link}")
+            await send_sms_reply(destination, f"{exc.detail} {link}")
             return
         except Exception:
             logfire.exception(

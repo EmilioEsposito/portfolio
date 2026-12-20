@@ -548,7 +548,8 @@ async def quo_create_contact(
         tags=tags,
         custom_fields=custom_fields,
     )
-    fields = contact.model_dump(mode="json", exclude_none=True)
+    # Custom fields require a value key even if that value is explicitly null.
+    fields = {k: v for k, v in contact.model_dump(mode="json").items() if v is not None}
     if not contact.needs_review(QUO_INTERNAL_COMPANY):
         try:
             return await create_contact_core(**fields)
