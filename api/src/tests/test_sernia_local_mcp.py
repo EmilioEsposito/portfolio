@@ -637,3 +637,92 @@ async def test_internal_contact_waits_for_explicit_approval(
         external, internal = posted
         assert internal["defaultFields"] == {**external["defaultFields"], "company": company}
         assert internal["customFields"] == external["customFields"]
+
+
+async def test_thread_reads_group_mismatch_inbox_and_fallback(deps, calls, monkeypatch):
+    """A group lookup must not silently substitute 1:1 messages for group history."""
+    a, b = "+14125550123", "+14125550124"
+    ctx = SimpleNamespace(deps=deps)
+    group = {
+        "id": "CNgroup",
+        "participants": [b, a],
+        "phoneNumberId": quo.QUO_SERNIA_AI_PHONE_ID,
+        "lastActivityAt": "2025-04-10T15:00:00Z",
+    }
+    events = AsyncMock(
+        return_value=[
+            {
+                "id": "ACgroup",
+                "text": "Verified group message",
+                "direction": "incoming",
+                "from": a,
+                "createdAt": "2025-04-10T15:00:00Z",
+            }
+        ]
+    )
+    monkeypatch.setattr(quo, "_fetch_group_thread_from_events_table", events)
+    monkeypatch.setattr(
+        quo,
+        "get_all_contacts",
+        AsyncMock(
+            return_value=[
+                {
+                    "defaultFields": {
+                        "company": quo.QUO_INTERNAL_COMPANY,
+                        "phoneNumbers": [a],
+                        "firstName": "Dana",
+                    }
+                },
+                {"defaultFields": {"phoneNumbers": [{"value": b}], "firstName": "Sam"}},
+            ]
+        ),
+    )
+    requests = []
+
+    def provider(request):
+        requests.append(str(request.url))
+        p = request.url.params
+        if request.url.path == "/v1/conversations":
+            return httpx.Response(200, json={"data": [group]})
+        if len(p.get_list("participants")) == 2:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"id": "ACprivate", "conversationId": "CNprivate", "text": "Private"}]
+                },
+            )
+        assert p["phoneNumberId"] == quo.QUO_SERNIA_AI_PHONE_ID
+        assert p["maxResults"] == "100"
+        return httpx.Response(200, json={"data": []})
+
+    async def run(selection):
+        monkeypatch.setattr(local_mcp, "ENABLED", selection)
+        requests.clear()
+        async with httpx.AsyncClient(
+            base_url="https://quo.test", transport=httpx.MockTransport(provider)
+        ) as client:
+            tools = quo._thread_reads(client)
+            invalid = await local_mcp.call_tool(
+                ctx, tools.quo_get_thread_messages, phone_number=[a, "bad"]
+            )
+            assert invalid.startswith("Invalid phone number") and not requests
+            own = await local_mcp.call_tool(
+                ctx, tools.quo_get_thread_messages, phone_number=a, max_results=383
+            )
+            thread = await local_mcp.call_tool(
+                ctx, tools.quo_get_thread_messages, phone_number=[b, a, a], inbox="ai"
+            )
+            listing = await local_mcp.call_tool(
+                ctx, tools.quo_list_active_sms_threads, max_results=5
+            )
+            return sorted(requests), own, thread, listing
+
+    direct = await run(frozenset())
+    assert not calls
+    in_memory = await run(local_mcp.THREAD_READS)
+    assert in_memory == direct
+    assert calls == ["quo_get_thread_messages"] * 3 + ["quo_list_active_sms_threads"]
+    assert "Verified group message" in in_memory[2] and "Private" not in in_memory[2]
+    assert "STALE" in in_memory[3] and "Dana" in in_memory[3]
+    assert events.await_count == 2
+    events.assert_awaited_with("CNgroup", max_results=20)

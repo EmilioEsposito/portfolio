@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from sernia_mcp.core.quo import contacts as threads
 
 from api.src.sernia_ai.tools import quo_tools as q
 
@@ -119,11 +120,11 @@ def test_thread_readers_expose_the_sms_and_conversation_for_task_links():
         "to": [B],
     }
     for line in (
-        q._render_thread([msg], [], "Tenant", A, {}),
-        q._render_group_thread_from_db([msg], [A, B], {}),
-        q._format_group_activity_line(msg, {}),
+        threads._render_thread([msg], [], "Tenant", A, {}),
+        threads._render_group_thread_from_db([msg], [A, B], {}),
+        threads._format_group_activity_line(msg, {}),
     ):
         assert "Message ID ACleak · Conversation ID CNthread" in line
         assert "Leaking" in line
     # A stored webhook event ID is not a Quo activity ID.
-    assert "Message ID" not in q._format_group_activity_line({**msg, "id": "EVevent"}, {})
+    assert "Message ID" not in threads._format_group_activity_line({**msg, "id": "EVevent"}, {})

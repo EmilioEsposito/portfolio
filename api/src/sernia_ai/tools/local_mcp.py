@@ -52,7 +52,8 @@ READS = frozenset(
 # Task creation and edits have the same eligibility and provider requests.
 # Deletion stays behind each client's approval flow.
 TASK_WRITES = frozenset({"quo_create_task", "quo_update_task"})
-ALLOWED = READS | TASK_WRITES | {"quo_create_contact"}
+THREAD_READS = frozenset({"quo_get_thread_messages", "quo_list_active_sms_threads"})
+ALLOWED = READS | TASK_WRITES | THREAD_READS | {"quo_create_contact"}
 
 
 def configured_tools(value: str) -> frozenset[str]:
