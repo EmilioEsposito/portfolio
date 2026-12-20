@@ -13,23 +13,9 @@ importing this module has no side effects.
 from collections import defaultdict
 from datetime import date
 
+from sernia_mcp.core.quo.recipients import get_contact_unit
+
 from api.src.sernia_ai.config import QUO_INTERNAL_COMPANY
-
-
-def get_contact_unit(contact: dict) -> tuple[str, str] | None:
-    """Extract (property, unit) from a Quo contact's custom fields.
-
-    Returns None if either field is missing (non-tenant contact).
-    """
-    prop = unit = None
-    for field in contact.get("customFields", []):
-        if field.get("name") == "Property":
-            prop = (field.get("value") or "").strip()
-        elif field.get("name") == "Unit #":
-            unit = (field.get("value") or "").strip()
-    if prop and unit:
-        return (prop, unit)
-    return None
 
 
 def is_internal_contact(contact: dict) -> bool:

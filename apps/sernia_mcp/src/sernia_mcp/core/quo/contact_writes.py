@@ -35,7 +35,7 @@ class Email(BaseModel):
 
 
 class CustomField(BaseModel):
-    """A custom field entry. Use getContactCustomFields_v1 to look up keys."""
+    """A Quo custom field entry identified by its field key."""
 
     key: str = Field(description="The 24-char hex custom field key.")
     value: str | list[str] | None = Field(

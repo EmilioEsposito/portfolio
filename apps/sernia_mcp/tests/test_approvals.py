@@ -700,3 +700,31 @@ async def test_ordinary_contact_is_created_without_a_card(plain_client, card_cli
         assert result.content[0].text == "Contact created"
         assert not approvals._PENDING
         assert upstream["contact"].await_args.kwargs == args
+
+
+@pytest.mark.parametrize("kind", ["sms", "group"])
+@pytest.mark.parametrize("replace", ["line", "membership"])
+async def test_approval_cannot_change_the_reviewed_sms_route(
+    card_client, upstream, monkeypatch, kind, replace
+):
+    card = await card_client.call_tool(*CARDS[kind])
+    action = _action(card, "approve")
+    resolve = (
+        approvals.resolve_group_sms_routing_core
+        if kind == "group"
+        else approvals.resolve_sms_routing_core
+    )
+    changes = (
+        {"from_phone_id": "different-line"}
+        if replace == "line"
+        else ({"contact_ids": ("new", "second")} if kind == "group" else {"contact_id": "new"})
+    )
+    clear = []
+    monkeypatch.setattr(approvals, "invalidate_contact_cache", lambda: clear.append(True))
+    resolve.return_value = resolve.return_value.model_copy(update=changes)
+    with pytest.raises(ToolError, match="changed"):
+        await card_client.call_tool(action["tool"], action["arguments"])
+    with pytest.raises(ToolError, match="already decided"):
+        await card_client.call_tool(action["tool"], action["arguments"])
+    upstream[kind].assert_not_awaited()
+    assert clear == [True]

@@ -77,7 +77,9 @@ async def _fake_resolve_group_sms_routing_core(phones: list[str]) -> GroupSmsRou
     )
 
 
-async def _fake_send_group_sms_core(to_phones: list[str], message: str) -> SmsResult:
+async def _fake_send_group_sms_core(
+    to_phones: list[str], message: str, *, routing=None
+) -> SmsResult:
     print(f"[DEV MOCK send_group_sms_core] would send to={to_phones!r} ({len(message)} chars)")
     return SmsResult(
         to_phone=", ".join(to_phones),

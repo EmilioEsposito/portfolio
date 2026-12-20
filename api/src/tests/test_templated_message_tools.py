@@ -14,7 +14,8 @@ from api.src.tests.test_message_templates import contact
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_agent_tool_simulcast(monkeypatch, tmp_path, enabled):
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_agent_tool_simulcast(monkeypatch, tmp_path, enabled, timeout):
     from types import SimpleNamespace
 
     from api.src.tests.test_rental_listing_tools import _deps
@@ -39,10 +40,13 @@ async def test_agent_tool_simulcast(monkeypatch, tmp_path, enabled):
     )
     creds = Mock(return_value="credentials")
     monkeypatch.setattr(mod, "get_delegated_credentials", creds)
-    email = AsyncMock(return_value={"id": "email-id"})
+    email = AsyncMock(
+        return_value={"id": "email-id"}, side_effect=TimeoutError("synthetic") if timeout else None
+    )
     monkeypatch.setattr(mod, "send_email", email)
     result = await mod.send_templated_message(ctx, "lease_end_mail_forwarding", "CT_test", "both")
-    assert [r.status for r in result.results] == ["accepted", "accepted"]
+    assert [r.status for r in result.results] == ["accepted", "unknown" if timeout else "accepted"]
+    assert len(calls) == 2 and result.results[0].provider_message_id == "sms-id"
     body = mod.list_templates()[0].body
     assert json.loads(calls[1].content) == {
         "to": ["+15551230000"],

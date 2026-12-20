@@ -27,7 +27,6 @@ exposed at module level for reuse by scheduling tools.
 
 import os
 import re
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -45,6 +44,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.toolsets import CombinedToolset
+from sernia_mcp.core.errors import ExternalServiceError, NotFoundError, ValidationError
 from sernia_mcp.core.quo import contacts as threads
 from sernia_mcp.core.quo import tasks
 from sernia_mcp.core.quo.contact_writes import (
@@ -57,6 +57,10 @@ from sernia_mcp.core.quo.contact_writes import (
 )
 from sernia_mcp.core.quo.contacts import _fetch_group_messages as _fetch_group_messages
 from sernia_mcp.core.quo.reads import QuoContactReads
+from sernia_mcp.core.quo.send_sms import SmsDelivery, SmsDirectory
+from sernia_mcp.core.quo.send_sms import contact_display_name as _contact_display_name
+from sernia_mcp.core.quo.send_sms import split_sms as split_sms
+from sernia_mcp.core.types import GroupSmsRouting, SmsResult, SmsRouting
 
 from api.src.open_phone import tenants
 from api.src.open_phone.service import (
@@ -70,11 +74,10 @@ from api.src.sernia_ai.config import (
     QUO_SERNIA_AI_PHONE_ID,
     QUO_SHARED_EXTERNAL_PHONE_ID,
     SMS_MAX_LENGTH,
-    SMS_SPLIT_THRESHOLD,
 )
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import log_tool_error
-from api.src.sernia_ai.tools.local_mcp import call_tool
+from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils import team_links
 from api.src.utils.fuzzy_json import fuzzy_filter_json
 
@@ -266,163 +269,84 @@ _filter_tenants_by_property_unit = tenants.filter_tenants_by_property_unit
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class SmsRouting:
-    """Resolved SMS routing — determines phone line and approval requirement."""
+def _sms_directory(client: httpx.AsyncClient, conversation_id: str) -> SmsDirectory:
+    async def lookup(phone: str) -> dict | None:
+        try:
+            return await find_contact_by_phone(phone, client)
+        except httpx.HTTPError as exc:
+            log_tool_error("send_sms", exc, conversation_id=conversation_id)
+            detail = (
+                f"HTTP {exc.response.status_code}"
+                if isinstance(exc, httpx.HTTPStatusError)
+                else str(exc)
+            )
+            raise ExternalServiceError(f"Error looking up contact for {phone}: {detail}") from exc
 
-    contact: dict
-    contact_name: str
-    is_internal: bool
-    from_phone_id: str  # QUO_SERNIA_AI_PHONE_ID or QUO_SHARED_EXTERNAL_PHONE_ID
-    line_name: str  # "Sernia AI" or "Sernia Capital Team"
-
-
-def _contact_display_name(contact: dict, phone: str) -> str:
-    """Build a display name from a Quo contact."""
-    first = contact.get("defaultFields", {}).get("firstName") or ""
-    last = contact.get("defaultFields", {}).get("lastName") or ""
-    return f"{first} {last}".strip() or phone
+    return SmsDirectory(
+        lookup, _is_internal_contact, QUO_SERNIA_AI_PHONE_ID, QUO_SHARED_EXTERNAL_PHONE_ID
+    )
 
 
 async def resolve_sms_routing(
-    phone: str,
-    client: httpx.AsyncClient,
-    conversation_id: str = "",
+    phone: str, client: httpx.AsyncClient, conversation_id: str = ""
 ) -> SmsRouting | str:
-    """Resolve a phone number to SMS routing parameters.
-
-    Returns SmsRouting on success, or an error string if the recipient
-    cannot be resolved or is not a Quo contact.
-    """
+    """Resolve a 1:1 send or return the agent's text error."""
     try:
-        contact = await find_contact_by_phone(phone, client)
-    except httpx.HTTPStatusError as exc:
-        log_tool_error("send_sms", exc, conversation_id=conversation_id)
-        return f"Error looking up contact for {phone}: HTTP {exc.response.status_code}"
-    except httpx.HTTPError as exc:
-        log_tool_error("send_sms", exc, conversation_id=conversation_id)
-        return f"Error looking up contact for {phone}: {exc}"
-
-    if contact is None:
-        logfire.warn("sms blocked: recipient not in Quo", to=phone)
-        return (
-            f"Blocked: {phone} is not a Quo contact. "
-            "Messages can only be sent to numbers stored in Quo."
-        )
-
-    is_internal = _is_internal_contact(contact)
-    return SmsRouting(
-        contact=contact,
-        contact_name=_contact_display_name(contact, phone),
-        is_internal=is_internal,
-        from_phone_id=QUO_SERNIA_AI_PHONE_ID if is_internal else QUO_SHARED_EXTERNAL_PHONE_ID,
-        line_name="Sernia AI" if is_internal else "Sernia Capital Team",
-    )
-
-
-@dataclass
-class GroupSmsRouting:
-    """Resolved routing for a group SMS (one shared thread, 2+ recipients).
-
-    Groups are either all-internal or all-external — mixing internal and
-    external recipients in one group is hard-blocked at resolution time
-    (see ``resolve_group_sms_routing``). Line selection: an all-internal
-    group sends from the AI line (no approval); an all-external group
-    sends from the shared team number and requires HITL approval.
-    """
-
-    routings: list[SmsRouting]
-    phones: list[str]  # deduped, original order preserved
-    all_internal: bool
-    has_external: bool
-    from_phone_id: str
-    line_name: str
-
-    @property
-    def recipient_names(self) -> list[str]:
-        return [r.contact_name for r in self.routings]
+        return await _sms_directory(client, conversation_id).single(phone)
+    except (NotFoundError, ValidationError) as error:
+        return f"Blocked: {error}"
+    except ExternalServiceError as error:
+        return str(error)
 
 
 async def resolve_group_sms_routing(
-    phones: list[str],
-    client: httpx.AsyncClient,
-    conversation_id: str = "",
+    phones: list[str], client: httpx.AsyncClient, conversation_id: str = ""
 ) -> GroupSmsRouting | str:
-    """Resolve a list of phone numbers to group-SMS routing parameters.
+    """No approval can override contact, unit or group membership restrictions."""
+    try:
+        return await _sms_directory(client, conversation_id).group(phones)
+    except (NotFoundError, ValidationError) as error:
+        return f"Blocked: {error}"
+    except ExternalServiceError as error:
+        return str(error)
 
-    Returns GroupSmsRouting on success, or an error string when the group
-    is invalid — all of these are deterministic gates that approval cannot
-    override: fewer than 2 unique recipients, more than
-    ``GROUP_SMS_MAX_RECIPIENTS`` (the Quo API's per-message ``to`` limit),
-    any recipient that is not a Quo contact, tenants from different units
-    in one group, or a mix of internal and external recipients.
-    """
-    unique_phones = list(dict.fromkeys(phones))  # dedupe, keep order
-    if len(unique_phones) < 2:
-        return (
-            "Blocked: a group SMS needs at least 2 unique recipients. "
-            "For a single recipient, pass a plain phone number string."
-        )
-    if len(unique_phones) > GROUP_SMS_MAX_RECIPIENTS:
-        return (
-            f"Blocked: group SMS supports at most {GROUP_SMS_MAX_RECIPIENTS} "
-            f"recipients per message (got {len(unique_phones)}). Split into "
-            "smaller groups or use mass_text_tenants for building-wide notices."
-        )
 
-    routings: list[SmsRouting] = []
-    for phone in unique_phones:
-        routing = await resolve_sms_routing(phone, client, conversation_id)
-        if isinstance(routing, str):
-            return routing
-        routings.append(routing)
-
-    # Deterministic unit-isolation gate: tenants from different units must
-    # NEVER share a group thread — they would see each other's phone numbers.
-    # This blocks before the approval gate, so a human approval cannot
-    # override it. Contacts without Property/Unit fields (vendors, team) are
-    # not unit-bound and don't trigger this gate.
-    units: dict[tuple[str, str], list[str]] = {}
-    for r in routings:
-        if r.is_internal:
-            continue
-        cu = _get_contact_unit(r.contact)
-        if cu is not None:
-            units.setdefault(cu, []).append(r.contact_name)
-    if len(units) > 1:
-        desc = "; ".join(
-            f"{prop} Unit {unit}: {', '.join(names)}"
-            for (prop, unit), names in sorted(units.items())
-        )
-        return (
-            "Blocked: tenants from different units can never share a group "
-            f"thread ({desc}). Send one message per unit instead — or use "
-            "mass_text_tenants, which shards by unit automatically."
-        )
-
-    all_internal = all(r.is_internal for r in routings)
-    has_external = any(not r.is_internal for r in routings)
-
-    # Deterministic internal/external separation: a group can be all-internal
-    # or all-external, never a mix — a mixed group would expose internal team
-    # numbers to external recipients. Hard block; approval cannot override.
-    if has_external and not all_internal and any(r.is_internal for r in routings):
-        internal_names = ", ".join(r.contact_name for r in routings if r.is_internal)
-        external_names = ", ".join(r.contact_name for r in routings if not r.is_internal)
-        return (
-            "Blocked: internal team members and external contacts can never "
-            f"share a group thread (internal: {internal_names}; external: "
-            f"{external_names}). Send separate messages instead."
-        )
-
-    return GroupSmsRouting(
-        routings=routings,
-        phones=unique_phones,
-        all_internal=all_internal,
-        has_external=has_external,
-        from_phone_id=QUO_SERNIA_AI_PHONE_ID if all_internal else QUO_SHARED_EXTERNAL_PHONE_ID,
-        line_name="Sernia AI" if all_internal else "Sernia Capital Team",
+async def deliver_sms(
+    client: httpx.AsyncClient,
+    phone: str | list[str],
+    message: str,
+    from_phone_id: str,
+    line_name: str,
+    conversation_id: str = "",
+    tool_name: str = "send_sms",
+    *,
+    ctx: RunContext[SerniaDeps] | None = None,
+) -> SmsResult | str:
+    """Only a positive receipt for every part permits seeding hidden context."""
+    recipients = (phone,) if isinstance(phone, str) else tuple(phone)
+    # Existing scheduled jobs can contain longer texts. Their threshold
+    # applies per part. Immediate and bulk sends retain the 1,000-char cap.
+    delivery = SmsDelivery(
+        client,
+        recipients,
+        from_phone_id,
+        line_name,
+        max_length=None if tool_name == "scheduled_sms" and ctx is None else SMS_MAX_LENGTH,
     )
+    try:
+        if ctx is not None:
+            return await call_tool(ctx, delivery.quo_send_sms, to_phone=phone, message=message)
+        # Scheduled and bulk operations own their routing, gates and timing.
+        return await delivery.quo_send_sms(phone, message)
+    except (ExternalServiceError, ValidationError) as error:
+        log_tool_error(tool_name, error, conversation_id=conversation_id)
+        return str(error)
+
+
+def _sms_summary(receipt: SmsResult, group: bool) -> str:
+    parts = f" ({receipt.parts_sent} parts)" if receipt.parts_sent > 1 else ""
+    label = "Group message" if group else "Message"
+    return f"{label} sent to {receipt.to_phone} from {receipt.line_name}.{parts}"
 
 
 async def execute_sms(
@@ -434,23 +358,14 @@ async def execute_sms(
     conversation_id: str = "",
     tool_name: str = "send_sms",
 ) -> str:
-    """Send an SMS via Quo API, auto-splitting if over SMS_SPLIT_THRESHOLD.
-
-    ``phone`` may be a single number (1:1 thread) or a list of numbers —
-    the Quo API supports up to ``GROUP_SMS_MAX_RECIPIENTS`` recipients per
-    message, which land in one shared group thread.
-
-    Public API — used by send_sms tool and scheduling executor.
-    Delegates to ``_send_sms`` which handles chunking.
-    """
-    return await _send_sms(
-        client,
-        tool_name,
-        phone,
-        message,
-        from_phone_id,
-        line_name,
-        conversation_id,
+    """Direct adapter used for each independently approved bulk notification."""
+    result = await deliver_sms(
+        client, phone, message, from_phone_id, line_name, conversation_id, tool_name
+    )
+    return (
+        result
+        if isinstance(result, str)
+        else _sms_summary(result, isinstance(phone, list) and len(phone) > 1)
     )
 
 
@@ -755,120 +670,6 @@ def _build_quo_client() -> httpx.AsyncClient:
     )
 
 
-def split_sms(text: str, limit: int = SMS_SPLIT_THRESHOLD) -> list[str]:
-    """Split a message into chunks at sentence/newline boundaries."""
-    if len(text) <= limit:
-        return [text]
-    chunks: list[str] = []
-    remaining = text
-    while remaining:
-        if len(remaining) <= limit:
-            chunks.append(remaining)
-            break
-        candidate = remaining[:limit]
-        split_idx = -1
-        for match in re.finditer(r"[.!?]\s", candidate):
-            split_idx = match.end()
-        if split_idx == -1:
-            nl = candidate.rfind("\n")
-            if nl > 0:
-                split_idx = nl + 1
-        if split_idx == -1:
-            sp = candidate.rfind(" ")
-            if sp > 0:
-                split_idx = sp + 1
-        if split_idx == -1:
-            split_idx = limit
-        chunks.append(remaining[:split_idx].rstrip())
-        remaining = remaining[split_idx:].lstrip()
-    return chunks
-
-
-async def _send_single_sms(
-    client: httpx.AsyncClient,
-    tool_name: str,
-    recipients: list[str],
-    message: str,
-    from_phone_id: str,
-    conversation_id: str,
-) -> tuple[bool, str]:
-    """Send one SMS via Quo API (1:1 or group). Returns (success, detail)."""
-    payload = {"content": message, "from": from_phone_id, "to": recipients}
-    logfire.info(
-        "{tool_name} request",
-        tool_name=tool_name,
-        to=recipients,
-        from_phone_id=from_phone_id,
-        message_length=len(message),
-        payload=payload,
-    )
-    try:
-        resp = await client.post("/v1/messages", json=payload)
-    except httpx.HTTPError as exc:
-        log_tool_error(tool_name, exc, conversation_id=conversation_id)
-        return False, f"Error sending message: {exc}"
-
-    if resp.status_code in (200, 201, 202):
-        logfire.info(
-            "{tool_name} success",
-            tool_name=tool_name,
-            to=recipients,
-            status=resp.status_code,
-            response_body=resp.text[:500],
-        )
-        return True, ""
-
-    logfire.error(
-        "sernia tool error: {tool_name}",
-        tool_name=tool_name,
-        status=resp.status_code,
-        body=resp.text[:500],
-        conversation_id=conversation_id,
-    )
-    return False, f"Failed to send message (HTTP {resp.status_code}): {resp.text}"
-
-
-async def _send_sms(
-    client: httpx.AsyncClient,
-    tool_name: str,
-    phone: str | list[str],
-    message: str,
-    from_phone_id: str,
-    line_name: str,
-    conversation_id: str,
-) -> str:
-    """Send an SMS via Quo API, auto-splitting if over SMS_SPLIT_THRESHOLD.
-
-    ``phone`` may be a single number or a list — a list sends every chunk
-    to all recipients in one shared group thread.
-    """
-    recipients = [phone] if isinstance(phone, str) else list(phone)
-    chunks = split_sms(message)
-    if len(chunks) > 1:
-        logfire.info(
-            "{tool_name} auto-splitting message",
-            tool_name=tool_name,
-            original_length=len(message),
-            chunk_count=len(chunks),
-        )
-    for i, chunk in enumerate(chunks):
-        ok, err = await _send_single_sms(
-            client,
-            tool_name,
-            recipients,
-            chunk,
-            from_phone_id,
-            conversation_id,
-        )
-        if not ok:
-            part_info = f" (part {i + 1}/{len(chunks)})" if len(chunks) > 1 else ""
-            return f"{err}{part_info}"
-    parts_note = f" ({len(chunks)} parts)" if len(chunks) > 1 else ""
-    if len(recipients) > 1:
-        return f"Group message sent to {', '.join(recipients)} from {line_name}.{parts_note}"
-    return f"Message sent to {recipients[0]} from {line_name}.{parts_note}"
-
-
 def _build_quo_toolset():
     spec = _fetch_and_patch_spec()
     client = _build_quo_client()
@@ -988,7 +789,8 @@ def _build_quo_toolset():
                 Not included in the SMS — saved to each recipient's conversation
                 history so the AI has context if they reply later.
         """
-        logfire.info("send_sms called", to=to, message_length=len(message))
+        require_if_selected(ctx, "quo_send_sms")
+        logfire.info("send_sms called", message_length=len(message))
 
         recipients = [to] if isinstance(to, str) else to
         if ctx.deps.sms_reply_recipients and {re.sub(r"\D", "", p) for p in recipients} == {
@@ -1016,6 +818,11 @@ def _build_quo_toolset():
         if isinstance(to, list) and len(to) == 1:
             to = to[0]
 
+        if ctx.tool_call_approved:
+            # Re-evaluate the contact and group gates after the approval delay.
+            # Only external sends can pause, so never switch to the AI line.
+            invalidate_contact_cache()
+
         # ---- Group send path ----
         if isinstance(to, list):
             group = await resolve_group_sms_routing(to, client, ctx.deps.conversation_id)
@@ -1025,6 +832,8 @@ def _build_quo_toolset():
             # Conditional approval: any external recipient requires HITL.
             if include_chat_link and group.has_external:
                 return "Blocked: include_chat_link is for internal team recipients."
+            if ctx.tool_call_approved and group.all_internal:
+                return "Blocked: the approved SMS group changed lines. Review the recipients again."
             if group.has_external and not ctx.tool_call_approved:
                 raise ApprovalRequired()
 
@@ -1036,14 +845,17 @@ def _build_quo_toolset():
                 from_phone_id=group.from_phone_id,
             )
 
-            send_result = await execute_sms(
+            send_result = await deliver_sms(
                 client,
                 group.phones,
                 message,
                 group.from_phone_id,
                 group.line_name,
                 ctx.deps.conversation_id,
+                ctx=ctx,
             )
+            if isinstance(send_result, str):
+                return send_result
 
             # Seed the GROUP conversation with hidden context: look up the
             # Quo conversation the send created/reused so the seed lands in
@@ -1052,7 +864,7 @@ def _build_quo_toolset():
             # created conversation can lag in /v1/conversations. No 1:1
             # fallback: the group trigger never reads ``ai_sms_from_*``
             # conversations, so seeding them would silently lose the context.
-            if context and "Failed" not in send_result:
+            if context:
                 try:
                     import asyncio
 
@@ -1060,7 +872,9 @@ def _build_quo_toolset():
                     for delay in (0, 2, 4):
                         if delay:
                             await asyncio.sleep(delay)
-                        conv = await _find_group_conversation(client, group.phones)
+                        conv = await _find_group_conversation(
+                            client, group.phones, group.from_phone_id
+                        )
                         if conv and conv.get("id"):
                             break
                     if conv and conv.get("id"):
@@ -1080,13 +894,11 @@ def _build_quo_toolset():
                 except Exception:
                     logfire.exception("send_sms: failed to seed group conversation")
 
-            if send_result.startswith("Group message sent"):
-                named = ", ".join(
-                    f"{name} ({phone})"
-                    for name, phone in zip(group.recipient_names, group.phones, strict=False)
-                )
-                return f"Group message sent to {named} from {group.line_name} (one shared thread)."
-            return send_result
+            named = ", ".join(
+                f"{name} ({phone})"
+                for name, phone in zip(group.recipient_names, group.phones, strict=True)
+            )
+            return f"Group message sent to {named} from {group.line_name} (one shared thread)."
 
         # ---- Single-recipient path ----
         routing = await resolve_sms_routing(to, client, ctx.deps.conversation_id)
@@ -1096,6 +908,8 @@ def _build_quo_toolset():
         # Conditional approval: external recipients require HITL
         if include_chat_link and not routing.is_internal:
             return "Blocked: include_chat_link is for internal team recipients."
+        if ctx.tool_call_approved and routing.is_internal:
+            return "Blocked: the approved SMS contact changed lines. Review the recipient again."
         if not routing.is_internal and not ctx.tool_call_approved:
             raise ApprovalRequired()
 
@@ -1107,23 +921,26 @@ def _build_quo_toolset():
             from_phone_id=routing.from_phone_id,
         )
 
-        send_result = await execute_sms(
+        send_result = await deliver_sms(
             client,
             to,
             message,
             routing.from_phone_id,
             routing.line_name,
             ctx.deps.conversation_id,
+            ctx=ctx,
         )
+        if isinstance(send_result, str):
+            return send_result
 
         # Seed recipient's AI SMS conversation with hidden context
-        if context and "Failed" not in send_result:
+        if context:
             try:
                 await _seed_sms_conversation(to, message, context)
             except Exception:
                 logfire.exception("send_sms: failed to seed conversation", to=to)
 
-        return send_result
+        return _sms_summary(send_result, group=False)
 
     # ------------------------------------------------------------------
     # mass_text_tenants — per-unit sharding, requires HITL

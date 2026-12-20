@@ -287,6 +287,8 @@ async def _find_group_conversation(
                 break  # try the next line rather than giving up entirely
             data = resp.json()
             for conv in data.get("data", []):
+                if conv.get("phoneNumberId") and conv["phoneNumberId"] != phone_id:
+                    continue
                 if frozenset(conv.get("participants") or []) == target:
                     return conv
             page_token = data.get("nextPageToken")

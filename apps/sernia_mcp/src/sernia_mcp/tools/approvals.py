@@ -76,6 +76,7 @@ from prefab_ui.components import (
 from prefab_ui.rx import Rx
 
 from sernia_mcp import persistence
+from sernia_mcp.clients.quo import invalidate_contact_cache
 from sernia_mcp.config import INTERNAL_EMAIL_DOMAIN, QUO_INTERNAL_COMPANY, local_auth_bypass_enabled
 from sernia_mcp.core.errors import CoreError, NotFoundError, ValidationError
 from sernia_mcp.core.google.gmail import send_email_core
@@ -317,6 +318,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             to_phones=group.phones,
             message=message,
             contact_name=", ".join(group.recipient_names),
+            reviewed_route=group.model_dump(mode="json"),
         )
         title = f"Send GROUP SMS to {len(group.phones)} recipients?"
         recipients = ", ".join(
@@ -338,6 +340,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             message=message,
             contact_name=routing.contact_name,
             is_internal=routing.is_internal,
+            reviewed_route=routing.model_dump(mode="json"),
         )
         title = f"Send SMS to {routing.contact_name or to_phone}?"
         to_line = f"**To:** {routing.contact_name or '(no name)'} — {to_phone}"
@@ -374,10 +377,30 @@ async def _confirm_send_sms(pending_id: str, decision: str) -> str:
     if decision != "approve":
         return f"Cancelled SMS to {recipient} (decision={decision!r})."
     try:
+        # Bind the reviewed name, line, membership and contact to this decision.
+        # Pre-deployment cards lack this snapshot and still re-resolve as before.
+        route = request.get("reviewed_route")
+        # Out-of-band contact edits can change the team line or dissolve a
+        # group while its review card is open. Bypass the five-minute cache.
+        invalidate_contact_cache()
         if is_group:
-            result = await send_group_sms_core(request["to_phones"], request["message"])
+            phones = request["to_phones"]
+            if route:
+                current = await resolve_group_sms_routing_core(phones)
+                if current.model_dump(mode="json") != route:
+                    raise ToolError("The SMS group or line changed. Review a new card.")
+                result = await send_group_sms_core(phones, request["message"], routing=current)
+            else:
+                result = await send_group_sms_core(phones, request["message"])
         else:
-            result = await send_sms_core(request["to_phone"], request["message"])
+            phone = request["to_phone"]
+            if route:
+                single = await resolve_sms_routing_core(phone)
+                if single.model_dump(mode="json") != route:
+                    raise ToolError("The SMS contact or line changed. Review a new card.")
+                result = await send_sms_core(phone, request["message"], routing=single)
+            else:
+                result = await send_sms_core(phone, request["message"])
     except CoreError as e:
         # A long text goes out in parts, and the parts before the one that
         # failed were delivered. Say so, or a second try sends them twice.

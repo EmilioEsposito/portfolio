@@ -8,7 +8,7 @@ numbers in its ``to`` array, landing the message in one shared group thread
 Covers:
 - resolve_group_sms_routing: line selection, mixed-group flagging, size gates,
   unknown-contact blocking, dedup.
-- _send_sms / execute_sms: group payload shape, auto-split fan-out.
+- execute_sms: group payload shape, auto-split fan-out.
 - mass_text_tenants batching: roommates share one group send per unit.
 
 ⚠️  SMS SAFETY: All SMS tests here mock the send call. NEVER send real SMS
@@ -29,7 +29,6 @@ from api.src.sernia_ai.config import (
 from api.src.sernia_ai.tools import quo_tools
 from api.src.sernia_ai.tools.quo_tools import (
     GroupSmsRouting,
-    _send_sms,
     execute_sms,
     resolve_group_sms_routing,
 )
@@ -240,7 +239,7 @@ class TestResolveGroupSmsRouting:
 
 
 # ===========================================================================
-# _send_sms / execute_sms — group payload shape
+# execute_sms — group payload shape
 # ===========================================================================
 
 
@@ -283,9 +282,8 @@ class TestGroupSendPayload:
         captured: list[dict] = []
         client = _capture_client(captured)
         long_msg = "First sentence goes here. " * 30  # > SMS_SPLIT_THRESHOLD
-        result = await _send_sms(
+        result = await execute_sms(
             client,
-            "send_sms",
             [EXTERNAL_A, EXTERNAL_B],
             long_msg,
             QUO_SHARED_EXTERNAL_PHONE_ID,
@@ -336,3 +334,36 @@ class TestGroupSendPayload:
             "Sernia AI",
         )
         assert result.startswith("Failed to send message")
+
+
+@pytest.mark.asyncio
+async def test_hidden_context_belongs_to_the_line_that_sent_the_message():
+    from api.src.sernia_ai.tools.quo_tools import _find_group_conversation
+
+    phones = [INTERNAL_A, INTERNAL_B]
+
+    def provider(request):
+        assert request.url.params.get("phoneNumbers") == QUO_SERNIA_AI_PHONE_ID
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "wrong",
+                        "participants": phones,
+                        "phoneNumberId": QUO_SHARED_EXTERNAL_PHONE_ID,
+                    },
+                    {
+                        "id": "right",
+                        "participants": phones,
+                        "phoneNumberId": QUO_SERNIA_AI_PHONE_ID,
+                    },
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://quo.test", transport=httpx.MockTransport(provider)
+    ) as client:
+        thread = await _find_group_conversation(client, phones, QUO_SERNIA_AI_PHONE_ID)
+        assert thread["id"] == "right"

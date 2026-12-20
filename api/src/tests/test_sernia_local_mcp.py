@@ -788,3 +788,111 @@ async def test_clickup_writes_preserve_field_checks_and_unassigned_tasks(deps, c
     assert writes[2][2]["assignees"] == {"add": [1], "rem": [7]}
     assert writes[3][2]["value"] is False and type(writes[4][2]["value"]) is int
     assert writes[7][2]["value"] is None
+
+
+@pytest.mark.parametrize("transport", [False, True])
+@pytest.mark.parametrize("group", [False, True])
+@pytest.mark.parametrize(
+    "outcome", ["accepted", "denied", "timeout", "partial", "reclassified", "switched_line"]
+)
+async def test_sms_gate_and_context_follow_confirmed_delivery(
+    deps, calls, monkeypatch, transport, group, outcome
+):
+    """Real approval suspension and resumption, no live traffic even on failure."""
+    monkeypatch.setattr(local_mcp, "ENABLED", {"quo_send_sms"} if transport else set())
+    posted = []
+    seed = AsyncMock()
+    find_group = AsyncMock(return_value={"id": "CNdemo"})
+    monkeypatch.setattr(quo, "_seed_sms_conversation", seed)
+    monkeypatch.setattr(quo, "_find_group_conversation", find_group)
+    phones = ["+14125550110", "+14125550111"] if group else ["+14125550110"]
+    contacts = {phone: {"defaultFields": {"firstName": "Test"}} for phone in phones}
+
+    async def lookup(phone, client):
+        return contacts.get(phone)
+
+    monkeypatch.setattr(quo, "find_contact_by_phone", lookup)
+    monkeypatch.setattr(
+        quo,
+        "_fetch_and_patch_spec",
+        lambda: {"openapi": "3.1.0", "info": {"title": "test", "version": "1"}, "paths": {}},
+    )
+
+    def provider(request):
+        assert request.method == "POST" and request.url.path == "/v1/messages"
+        posted.append(json.loads(request.content))
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("No receipt")
+        if outcome == "partial" and len(posted) == 2:
+            return httpx.Response(503)
+        return httpx.Response(202)
+
+    message = "Test message. " * 45
+    args = {"to": phones if group else phones[0], "message": message, "context": "Private context"}
+    steps = iter([ModelResponse(parts=[ToolCallPart("quo_send_sms", args, "review")])])
+
+    def model(messages, info):
+        return next(steps, ModelResponse(parts=[TextPart("done")]))
+
+    async with httpx.AsyncClient(
+        base_url="https://quo.test", transport=httpx.MockTransport(provider)
+    ) as client:
+        monkeypatch.setattr(quo, "_build_quo_client", lambda: client)
+        agent = Agent(
+            FunctionModel(model),
+            deps_type=SerniaDeps,
+            toolsets=[quo._build_quo_toolset().prefixed("quo")],
+            output_type=[str, DeferredToolRequests],
+        )
+        pending = await agent.run("Send a message", deps=deps)
+        assert isinstance(pending.output, DeferredToolRequests)
+        assert [call.tool_call_id for call in pending.output.approvals] == ["review"]
+        assert not posted and not calls
+        if outcome == "switched_line":
+            for item in contacts.values():
+                item["defaultFields"]["company"] = quo.QUO_INTERNAL_COMPANY
+        if outcome == "reclassified":
+            if group:
+                contacts[phones[0]]["defaultFields"]["company"] = quo.QUO_INTERNAL_COMPANY
+            else:
+                del contacts[phones[0]]
+        result = await agent.run(
+            deps=deps,
+            message_history=pending.all_messages(),
+            deferred_tool_results=DeferredToolResults(approvals={"review": outcome != "denied"}),
+        )
+    assert result.output == "done"
+    returned = [p for m in result.new_messages() for p in m.parts if isinstance(p, ToolReturnPart)]
+    assert len(returned) == 1
+    count = {
+        "accepted": 2,
+        "denied": 0,
+        "timeout": 1,
+        "partial": 2,
+        "reclassified": 0,
+        "switched_line": 0,
+    }[outcome]
+    assert len(posted) == count
+    assert calls == (["quo_send_sms"] if transport and count else [])
+    assert all(
+        p["from"] == quo.QUO_SHARED_EXTERNAL_PHONE_ID
+        and p["to"] == phones
+        and "Private context" not in p["content"]
+        for p in posted
+    )
+    if outcome == "accepted":
+        assert [p["content"] for p in posted] == quo.split_sms(message)
+        seed.assert_awaited_once()
+        assert seed.await_args.args == (phones[0], message, "Private context")
+        if group:
+            assert seed.await_args.kwargs["conv_id"] == "ai_sms_group_CNdemo"
+            find_group.assert_awaited_once_with(client, phones, quo.QUO_SHARED_EXTERNAL_PHONE_ID)
+        assert "message sent" in returned[0].content.lower()
+    else:
+        seed.assert_not_awaited()
+        find_group.assert_not_awaited()
+        if outcome in {"timeout", "partial"}:
+            assert (
+                f"part {count}/2" in returned[0].content
+                and "Check the thread" in returned[0].content
+            )

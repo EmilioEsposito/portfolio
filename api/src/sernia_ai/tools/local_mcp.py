@@ -75,7 +75,7 @@ ALLOWED = (
     | TASK_WRITES
     | THREAD_READS
     | CLICKUP_WRITES
-    | {"quo_create_contact", "read_resource", "send_templated_message"}
+    | {"quo_create_contact", "quo_send_sms", "read_resource", "send_templated_message"}
 )
 
 
