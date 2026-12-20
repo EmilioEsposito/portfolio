@@ -9,7 +9,8 @@ notifications. With automated runs enabled it stores a team conversation and
 can draft a reply using the request and any linked board thread. Only verified
 same-owner pairs can use long-term memory for the draft. The drafter has no
 tools. Sharing requires team approval. A team member can instead decline the
-draft and ask privately for a revision. Setup checks still run when automatic
+draft and ask privately for a revision on the original request. The reply card
+shows whether Relay also needs owner review. Setup checks still run when automatic
 drafting is disabled.
 
 ## SMS Handling

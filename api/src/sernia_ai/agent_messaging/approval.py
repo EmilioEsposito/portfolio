@@ -1,15 +1,19 @@
 """Decide one inbound draft without handing external text to the operations agent."""
 
+import json
 from uuid import UUID, uuid5
 
 from fastapi import HTTPException
 from pydantic_ai.messages import (
+    ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     TextPart,
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.agent_conversations.hitl import ApprovalDecision
@@ -22,7 +26,24 @@ from api.src.agent_conversations.models import (
 )
 from api.src.agent_conversations.run_state import lock_conversation, require_idle
 from api.src.sernia_ai.agent_messaging.client import Client, Unavailable, configured
-from api.src.sernia_ai.agent_messaging.tools import recipient
+from api.src.sernia_ai.agent_messaging.tools import recipient, review_details, share_receipt
+
+
+def receipt_model(call_id: str) -> FunctionModel:
+    """Finish a single approval with its actual receipt, without a second model decision."""
+
+    def confirm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        text = "Could not confirm the result. Check Activity in Sernia Relay before retrying."
+        for part in messages[-1].parts:
+            if getattr(part, "tool_call_id", None) != call_id:
+                continue
+            if isinstance(part, ToolReturnPart) and isinstance(part.content, dict):
+                text = share_receipt(part.content)
+            elif isinstance(part, RetryPromptPart) and isinstance(part.content, str):
+                text = part.content
+        return ModelResponse(parts=[TextPart(text)])
+
+    return FunctionModel(confirm)
 
 
 def reply_context(metadata: dict | None) -> dict | None:
@@ -30,6 +51,7 @@ def reply_context(metadata: dict | None) -> dict | None:
     meta = metadata or {}
     if (
         meta.get("trigger_source") == "agent_messaging"
+        and not meta.get("relay_reply_submitted")
         and (meta.get("agent_reply_decision") or {}).get("approved") is False
         and meta.get("connection_id")
         and meta.get("message_id")
@@ -121,8 +143,17 @@ async def decide(
                 not pair
                 or recipient(pair) != args["recipient_name"]
                 or pair["local"]["version"] != args["version"]
+                or pair["state"] != "ready"
+                or (
+                    args.get("relay_delivery") == "quiet"
+                    and review_details(pair, "reply")["relay_delivery"] != "quiet"
+                )
             ):
-                raise HTTPException(409, "The agent or its rules changed. Review the connection.")
+                raise HTTPException(
+                    409,
+                    "The agent or its rules changed. Nothing was submitted. "
+                    "Check the connection, then type a request for a new draft below.",
+                )
             result = await client.tool(
                 "reply",
                 installation=installation,
@@ -138,19 +169,20 @@ async def decide(
             raise HTTPException(
                 409, "Could not confirm this reply. Check Activity in Sernia Relay."
             ) from None
-        outcome = (
-            "Waiting for owner review in Sernia Relay."
-            if result.get("state") == "review"
-            else "Reply submitted. Check delivery in Sernia Relay."
-        )
+        outcome = share_receipt(result)
         args["text"] = text
+    tool_result = (
+        json.dumps({"state": result["state"], "team_approved": True, "receipt": outcome})
+        if decision.approved
+        else outcome
+    )
     messages.extend(
         [
             ModelRequest(
                 parts=[
                     ToolReturnPart(
                         "agent_share",
-                        outcome,
+                        tool_result,
                         tool_call_id=decision.tool_call_id,
                         outcome="success" if decision.approved else "denied",
                     ),
@@ -175,7 +207,7 @@ async def decide(
         "conversation_id": conversation_id,
         "output": outcome,
         "pending": [],
-        "tool_results": {decision.tool_call_id: outcome},
+        "tool_results": {decision.tool_call_id: tool_result},
         "status": "completed",
         "decisions": [{"tool_call_id": decision.tool_call_id, "approved": decision.approved}],
     }

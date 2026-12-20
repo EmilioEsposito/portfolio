@@ -231,7 +231,7 @@ function messagesSignature(msgs: any[]): string {
           p.type === "text"
             ? p.text
             : p.toolCallId
-              ? `${p.toolCallId}:${p.state ?? ""}`
+              ? `${p.toolCallId}:${p.state ?? ""}:${p.input?.relay_delivery ?? ""}:${p.input?.relay_review ?? ""}`
               : p.type,
         )
         .join("\u0000");
@@ -1304,11 +1304,17 @@ function ChatView({
                 const realResult = part.toolCallId
                   ? toolResults[part.toolCallId]
                   : undefined;
+                const relayText = part.type === "tool-agent_share" && wasApproved
+                  ? result.approvedText?.[part.toolCallId]
+                  : undefined;
                 // Match the Vercel AI SDK / PydanticAI adapter's on-refresh
                 // encoding: denied returns use state "output-denied" so the
                 // renderer doesn't have to sniff the output string.
                 return {
                   ...part,
+                  ...(typeof relayText === "string" && realResult
+                    ? { input: { ...part.input, text: relayText } }
+                    : {}),
                   state: wasApproved ? "output-available" : "output-denied",
                   output:
                     realResult ||

@@ -60,6 +60,10 @@ and submits at most one final reply to the saved destination. The operations
 agent stays out of that decision. A team member who sends a private follow-up
 closes that exact card and starts a normal chat turn in one transaction. A new
 draft uses a new approval. Staff-initiated sharing uses normal approvals.
+For one confirmed Relay action without additional feedback, a local function
+renders the actual tool receipt. Multi-action and feedback turns still resume
+the regular agent. The UI receives the delivery and owner-review flags for
+the pending card. Installation and grant details stay on the server.
 The conversation list shows the agent name and a short preview of the incoming
 note. The full recipient appears on the approval card. Display labels have no
 role in authorization.

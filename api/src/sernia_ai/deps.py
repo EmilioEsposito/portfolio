@@ -45,4 +45,5 @@ class SerniaDeps:
     instruction_snapshots: dict[str, str] = field(default_factory=dict)
     # Verified Relay routing state. Model text and the browser cannot set it.
     relay_request: dict | None = None
+    relay_reply_submitted: bool = False
     relay_targets: dict[str, dict] = field(default_factory=dict)
