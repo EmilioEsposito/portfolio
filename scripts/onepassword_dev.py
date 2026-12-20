@@ -2,7 +2,7 @@
 # requires-python = "==3.11.*"
 # dependencies = ["onepassword-sdk==0.5.0"]
 # ///
-"""Local service configuration. No secret files, ambient credentials or provider errors."""
+"""Service configuration for macOS and Codex Cloud. Never persist or log credentials."""
 
 from __future__ import annotations
 
@@ -96,12 +96,20 @@ def service_token(environment: str) -> str:
     return token
 
 
-async def read_settings(client: Client, service: str) -> dict[str, str]:
+async def read_settings(client: Client, service: str, *, cloud: bool = False) -> dict[str, str]:
     expected = ENVIRONMENT[service]
     environments = await client.environments.list()
-    if len(environments) != 1 or environments[0].name != expected:
-        raise ConfigError("Expected access to exactly the selected development Environment.")
-    entries = await client.environments.list_secrets(environments[0].id, reveal=True)
+    grants = {WEB, BACKEND} if cloud else {expected}
+    ids = {env.name: env.id for env in environments}
+    if (
+        len(environments) != len(grants)
+        or ids.keys() != grants
+        or len(set(ids.values())) != len(grants)
+    ):
+        raise ConfigError("Unexpected 1Password development Environment grants.")
+    if cloud and await client.vaults.list():
+        raise ConfigError("The Codex Cloud reader must have no vault access.")
+    entries = await client.environments.list_secrets(ids[expected], reveal=True)
     allowed = set().union(*(SECRETS[s] for s, env in ENVIRONMENT.items() if env == expected))
     names = {entry.name for entry in entries}
     if len(entries) != len(names) or names - allowed:
@@ -109,6 +117,8 @@ async def read_settings(client: Client, service: str) -> dict[str, str]:
             "Unexpected or duplicate development setting. Check the service allowlist."
         )
     values = {e.name: e.value for e in entries if e.name in SECRETS[service]}
+    if cloud:
+        values.pop("AGENT_MESSAGING_KEY", None)
     if any(not v.strip(" *=\n\t") or "\0" in v for v in values.values()):
         raise ConfigError("An empty or invalid setting was returned.")
     if service in ("api", "web") and not re.fullmatch(
@@ -129,12 +139,36 @@ async def read_settings(client: Client, service: str) -> dict[str, str]:
 async def fetch(service: str) -> dict[str, str]:
     from onepassword import Client
 
+    cloud = dev_config.codex_cloud(dict(os.environ))
+    if cloud:
+        token = os.environ.pop(dev_config.CLOUD_TOKEN, "")
+        if not token.startswith("ops_"):
+            raise ConfigError(f"Missing or invalid {dev_config.CLOUD_TOKEN} in Codex Cloud.")
+    else:
+        token = service_token(ENVIRONMENT[service])
     client = await Client.authenticate(
-        auth=service_token(ENVIRONMENT[service]),
-        integration_name="Portfolio local development",
+        auth=token,
+        integration_name="Portfolio Codex Cloud" if cloud else "Portfolio local development",
         integration_version="1.0.0",
     )
-    return await read_settings(client, service)
+    return await read_settings(client, service, cloud=cloud)
+
+
+def routing_settings(raw: str, service: str) -> dict[str, str]:
+    try:
+        data = json.loads(raw)
+        values = data.get(service, {}) if isinstance(data, dict) else None
+        if (
+            not isinstance(values, dict)
+            or values.keys() - SETTINGS[service]
+            or not all(isinstance(v, str) and "\0" not in v for v in values.values())
+        ):
+            raise ValueError
+        return values
+    except ValueError:
+        raise ConfigError(
+            "Invalid development routing settings. Check the service allowlist."
+        ) from None
 
 
 def local_settings(primary: Path, service: str) -> dict[str, str]:
@@ -144,41 +178,48 @@ def local_settings(primary: Path, service: str) -> dict[str, str]:
     if path.is_symlink() or not path.is_file():
         raise ConfigError("Invalid local settings file.")
     try:
-        data = json.loads(path.read_text())
-        values = data.get(service, {})
-        if (
-            not isinstance(values, dict)
-            or values.keys() - SETTINGS[service]
-            or not all(isinstance(v, str) for v in values.values())
-        ):
-            raise ValueError
-        return values
-    except (ValueError, AttributeError, OSError):
+        return routing_settings(path.read_text(), service)
+    except (ValueError, OSError):
         raise ConfigError("Check the local settings file and service allowlist.") from None
 
 
-def checkout_settings(service: str, checkout: worktree.Checkout) -> dict[str, str]:
-    settings = local_settings(checkout.main, service)
+def checkout_settings(service: str, checkout: worktree.Checkout | None) -> dict[str, str]:
+    # Cloud has its own checkout and PostgreSQL. Ignore local files, Git state,
+    # and generic database variables that may belong to a sibling repository.
     state = {}
-    if checkout.git_dir != checkout.common:
-        state = worktree.read_state(checkout)
-        if not state:
-            raise ConfigError("Provision this worktree before starting the service.")
-    api_port = str(state.get("api_port", os.getenv("PORT", "8000")))
+    if checkout is None:
+        settings = routing_settings(os.getenv(dev_config.CLOUD_SETTINGS, "{}"), service)
+        if (
+            service == "api"
+            and not (SETTINGS["api"] & dev_config.REQUIRED["api"]) <= settings.keys()
+        ):
+            raise ConfigError(f"Missing API routing settings in {dev_config.CLOUD_SETTINGS}.")
+        if any(key.startswith("AGENT_MESSAGING_") for key in settings):
+            raise ConfigError("Local agent messaging settings are unavailable in Cloud.")
+        url = os.getenv("PORTFOLIO_DATABASE_URL", worktree.LOCAL_URL + "portfolio")
+        api_port = os.getenv("PORT", "8100")
+    else:
+        settings = local_settings(checkout.main, service)
+        if checkout.git_dir != checkout.common:
+            state = worktree.read_state(checkout)
+            if not state:
+                raise ConfigError("Provision this worktree before starting the service.")
+        url = worktree.LOCAL_URL + state.get("database", "portfolio")
+        api_port = str(state.get("api_port", os.getenv("PORT", "8000")))
     if service == "web":
         return {
             "VITE_PORT": str(state.get("web_port", os.getenv("VITE_PORT", "5173"))),
             "BACKEND_PORT": api_port if state else os.getenv("BACKEND_PORT", api_port),
         }
     if service == "mcp":
+        root = checkout.root if checkout else dev_config.ROOT
         port = os.getenv("MCP_PORT", str(state["api_port"] + 2000) if state else "8090")
         return {
             **settings,
             "PORT": port,
             "SERNIA_MCP_BASE_URL": f"http://localhost:{port}",
-            "SERNIA_MCP_WORKSPACE_PATH": str(checkout.root / ".local/mcp-workspace"),
+            "SERNIA_MCP_WORKSPACE_PATH": str(root / ".local/mcp-workspace"),
         }
-    url = worktree.LOCAL_URL + state.get("database", "portfolio")
     return {
         **settings,
         "PORT": api_port,
@@ -198,11 +239,12 @@ def main() -> int:
         or action not in ("check", "start", "migrate", "python")
         or (action in ("migrate", "python") and service != "api")
         or (action == "python") != bool(python_args)
-        or dev_config.hosted(dict(os.environ))
+        or dev_config.other_hosted(dict(os.environ))
     ):
         return 2
     try:
-        checkout = worktree.Checkout.find(dev_config.ROOT)
+        cloud = dev_config.codex_cloud(dict(os.environ))
+        checkout = None if cloud else worktree.Checkout.find(dev_config.ROOT)
         local = checkout_settings(service, checkout)
         host = {k: v for k, v in os.environ.items() if k in dev_config.BASELINE}
         values = asyncio.run(asyncio.wait_for(fetch(service), 20))
@@ -222,7 +264,7 @@ def main() -> int:
         print(str(exc), file=sys.stderr)
     except Exception:
         print(
-            "Local startup failed. Check the worktree, dependencies, 1Password access and connectivity.",
+            "Development startup failed. Check dependencies, 1Password access and connectivity.",
             file=sys.stderr,
         )
     return 1

@@ -26,9 +26,10 @@ Shell variables override local files for supported service configuration.
 per checkout. The React Router server can use private keys. Keep secrets out of
 `VITE_*` variables and data returned to the browser.
 
-**Cloud development.** In Codex cloud (`CODEX_ENVIRONMENT_ID`) and Claude remote
-sessions (`CLAUDE_CODE_REMOTE=true`), the launcher reads Railway's **development**
-environment for the selected service. It stops if it cannot resolve that target.
+**Cloud development.** [Configured Codex Cloud tasks](#codex-cloud-1password-startup)
+use the same development Environments as macOS. Unconfigured Codex Cloud and
+Claude remote sessions use Railway's **development** environment for the
+selected service. The launcher stops if it cannot resolve that target.
 To override detection, set `DEV_CONFIG_SOURCE` to `railway` or `local`, or pass
 `--source`. A Railway token on a laptop does not change the default local source.
 
@@ -57,6 +58,36 @@ directly. The development launcher does not run there.
 For rotation and recovery, follow the [credential playbook](../docs/credentials/README.md).
 Keep private recovery files in the primary checkout's ignored `.local/credential-recovery/`.
 See [custody tooling](credentials/README.md) and [incident adapters](incidents/README.md).
+
+## Codex Cloud 1Password startup
+
+Use a dedicated read-only Cloud account with access to both development
+Environments named by [the reader](onepassword_dev.py), no vaults and no vault
+creation. Keep the Mac readers separate. Any repository or program in the
+same task can use its raw tokens. Only bind them to trusted workspaces.
+
+In [Codex Cloud settings](https://learn.chatgpt.com/docs/environments/cloud-environments#configure-environment-variables-and-network-secrets),
+request these **environment variables** from the Personal vault for the
+selected configurations. The SDK needs the actual token string.
+
+| Variable | Value |
+| --- | --- |
+| `PORTFOLIO_OP_SERVICE_ACCOUNT_TOKEN` | Cloud reader token |
+| `PORTFOLIO_DEV_SETTINGS_JSON` | Non-secret `api` and `mcp` sections of [the routing settings](#local-1password-startup) as one JSON object. Omit local agent messaging settings. |
+
+Tasks need `CODEX_ENVIRONMENT_ID` or `CODEX_CLOUD=1`. Either Portfolio
+binding selects 1Password automatically. A failed read never retries with
+Railway or local files. Use the existing checkout and the local `portfolio`
+Postgres database. Only `PORTFOLIO_DATABASE_URL` can override it, and only
+with a loopback URL. The API defaults to port 8100 in this mode.
+
+Prepare the dependencies in [Cloud setup](../.codex/setup.sh). Allow the SDK
+to reach 1Password on restricted networks. Save the configuration and verify
+in a fresh task with `pnpm config:check` and `pnpm config:check mcp`. Confirm
+each source reports `1password`, then run `pnpm dev-with-fastapi` or
+`pnpm mcp-dev`. Recheck both network policies before retiring legacy access.
+To roll back, remove both bindings from that configuration while its previous
+Railway access is still available.
 
 ## Local 1Password startup
 

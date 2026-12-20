@@ -14,6 +14,12 @@ from scripts import onepassword_dev as reader
 PAIR = {"CLERK_SECRET_KEY": "sk_test_example", "VITE_CLERK_PUBLISHABLE_KEY": "pk_test_example"}
 
 
+@pytest.fixture(autouse=True)
+def isolated_reader(monkeypatch):
+    # Never select real credentials or a host-specific execution path in unit tests.
+    monkeypatch.setattr(reader.os, "environ", {})
+
+
 def fake_client(names, values):
     return SimpleNamespace(
         environments=SimpleNamespace(
@@ -455,3 +461,205 @@ def test_python_runner_uses_api_virtualenv_and_filtered_settings(monkeypatch):
     assert cmd == [str(dev_config.ROOT / ".venv/bin/python"), "-m", "example", "--help"]
     assert cwd == dev_config.ROOT and child["PYTHON_DOTENV_DISABLED"] == "1"
     assert "OP_SERVICE_ACCOUNT_TOKEN" not in child
+
+
+@pytest.mark.parametrize("marker", [{"CODEX_CLOUD": "1"}, {"CODEX_ENVIRONMENT_ID": "task"}])
+@pytest.mark.parametrize("service", ["web", "api", "mcp"])
+def test_cloud_passes_only_portfolio_inputs_to_reader(monkeypatch, service, marker):
+    host = {
+        **marker,
+        "PATH": "/bin",
+        dev_config.CLOUD_TOKEN: "ops_portfolio",
+        dev_config.CLOUD_SETTINGS: "{}",
+        "PORTFOLIO_DATABASE_URL": "postgresql://localhost/portfolio",
+        "DATABASE_URL": "postgresql://localhost/another_repo",
+        "OP_SERVICE_ACCOUNT_TOKEN": "ops_unscoped",
+        "VENTURES_OP_SERVICE_ACCOUNT_TOKEN": "ops_sibling",
+        "RAILWAY_MCP_TOKEN": "management",
+        "CLERK_SECRET_KEY": "stale",
+        "BACKGROUND_AUTOMATION_ENABLED": "true",
+    }
+    monkeypatch.setattr(dev_config.os, "environ", host)
+    monkeypatch.setattr(dev_config, "resolve", Mock(side_effect=AssertionError))
+    run = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(dev_config.subprocess, "run", run)
+    assert dev_config.main([service, "check"]) == 0
+    run.assert_called_once()
+    command = run.call_args.args[0]
+    assert "--locked" in command and command[-2:] == [service, "check"]
+    assert "ops_portfolio" not in " ".join(command)
+    expected = {"PATH": "/bin", "CODEX_CLOUD": "1", dev_config.CLOUD_TOKEN: "ops_portfolio"}
+    if service != "web":
+        expected[dev_config.CLOUD_SETTINGS] = "{}"
+    if service == "api":
+        expected["PORTFOLIO_DATABASE_URL"] = host["PORTFOLIO_DATABASE_URL"]
+    assert run.call_args.kwargs["env"] == expected
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {dev_config.CLOUD_SETTINGS: "{}"},
+        {dev_config.CLOUD_TOKEN: ""},
+        {dev_config.CLOUD_TOKEN: "placeholder"},
+        {dev_config.CLOUD_TOKEN: "ops_test", "RAILWAY_SERVICE_ID": "service"},
+        {dev_config.CLOUD_TOKEN: "ops_test", "CLAUDE_CODE_REMOTE": "true"},
+    ],
+)
+def test_partial_or_conflicting_cloud_setup_fails_closed(monkeypatch, extra, capsys):
+    host = {"CODEX_CLOUD": "1", "RAILWAY_MCP_TOKEN": "management", **extra}
+    monkeypatch.setattr(dev_config.os, "environ", host)
+    monkeypatch.setattr(dev_config, "resolve", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(dev_config.subprocess, "run", Mock(side_effect=AssertionError))
+    assert dev_config.main(["api", "check"]) == 1
+    assert "placeholder" not in str(capsys.readouterr())
+
+
+def cloud_client(names, values):
+    client = fake_client(names, values)
+    for i, env in enumerate(client.environments.list.return_value):
+        env.id = f"environment-{i}"
+    client.vaults = SimpleNamespace(list=AsyncMock(return_value=[]))
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "names",
+    [
+        [],
+        [reader.WEB],
+        [reader.BACKEND],
+        [reader.WEB, reader.WEB],
+        [reader.BACKEND, "unexpected"],
+        [reader.WEB, reader.BACKEND, "extra"],
+        [reader.WEB, reader.BACKEND, reader.WEB],
+    ],
+)
+async def test_wrong_cloud_grants_stop_before_secret_read(names):
+    client = cloud_client(names, PAIR)
+    with pytest.raises(reader.ConfigError):
+        await reader.read_settings(client, "web", cloud=True)
+    client.environments.list_secrets.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["vault", "duplicate-id"])
+async def test_extra_vault_or_duplicate_id_stops_before_secret_read(problem):
+    client = cloud_client([reader.WEB, reader.BACKEND], PAIR)
+    if problem == "vault":
+        client.vaults.list.return_value = [object()]
+    else:
+        client.environments.list.return_value[1].id = "environment-0"
+    with pytest.raises(reader.ConfigError):
+        await reader.read_settings(client, "web", cloud=True)
+    client.environments.list_secrets.assert_not_awaited()
+
+
+@pytest.mark.parametrize("service", ["web", "api", "mcp"])
+def test_cloud_resolves_the_right_environment_then_filters_the_child(monkeypatch, service):
+    settings = {
+        "api": {"SERNIA_TEAM_PHONE": "team", "TWILIO_ESCALATION_FROM_NUMBER": "from"},
+        "mcp": {"CLICKUP_TEAM_ID": "workspace"},
+    }
+    host = {
+        "CODEX_CLOUD": "1",
+        dev_config.CLOUD_TOKEN: "ops_portfolio",
+        dev_config.CLOUD_SETTINGS: json.dumps(settings),
+        "DATABASE_URL": "postgresql://localhost/another_repo",
+        "SERNIA_MCP_DISABLE_AUTH": "true",
+        "BACKGROUND_AUTOMATION_ENABLED": "true",
+        "VENTURES_OP_SERVICE_ACCOUNT_TOKEN": "ops_unrelated",
+        "RAILWAY_MCP_TOKEN": "management",
+    }
+    values = PAIR if service == "web" else BACKEND_PAIR | {"AGENT_MESSAGING_KEY": "local"}
+    client = cloud_client([reader.BACKEND, reader.WEB], values)
+    authenticate = AsyncMock(return_value=client)
+    monkeypatch.setitem(
+        sys.modules,
+        "onepassword",
+        SimpleNamespace(Client=SimpleNamespace(authenticate=authenticate)),
+    )
+    monkeypatch.setattr(reader, "service_token", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(worktree.Checkout, "find", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(reader.os, "environ", host)
+    monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", service, "check"])
+    launch = Mock(return_value=0)
+    monkeypatch.setattr(dev_config, "launch", launch)
+    assert reader.main() == 0
+    assert authenticate.await_args.kwargs["auth"] == "ops_portfolio"
+    assert dev_config.CLOUD_TOKEN not in host
+    client.vaults.list.assert_awaited_once()
+    selected = "environment-1" if service == "web" else "environment-0"
+    client.environments.list_secrets.assert_awaited_once_with(selected, reveal=True)
+    env = launch.call_args.args[2]
+    assert env["PORTFOLIO_CONFIG_SOURCE"] == "1password" and env["PYTHON_DOTENV_DISABLED"] == "1"
+    assert not any(k.endswith("_SERVICE_ACCOUNT_TOKEN") for k in env)
+    assert (
+        not {
+            dev_config.CLOUD_SETTINGS,
+            "RAILWAY_MCP_TOKEN",
+            "AGENT_MESSAGING_KEY",
+            "SERNIA_MCP_DISABLE_AUTH",
+        }
+        & env.keys()
+    )
+    if service == "api":
+        assert env["SERNIA_TEAM_PHONE"] == "team" and "CLICKUP_TEAM_ID" not in env
+        assert (
+            env["DATABASE_URL"] == env["DATABASE_URL_UNPOOLED"] == worktree.LOCAL_URL + "portfolio"
+        )
+        assert env["PORT"] == "8100" and env["BACKGROUND_AUTOMATION_ENABLED"] == "false"
+        assert "SERNIA_MCP_INTERNAL_BEARER_TOKEN" not in env
+    else:
+        assert "SERNIA_TEAM_PHONE" not in env and "DATABASE_URL" not in env
+        if service == "web":
+            assert env["BACKEND_PORT"] == "8100" and "CLICKUP_TEAM_ID" not in env
+        else:
+            assert env["CLICKUP_TEAM_ID"] == "workspace" and "CLERK_SECRET_KEY" not in env
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "private-error",
+        "[]",
+        '{"api":{"CLERK_SECRET_KEY":"invalid"}}',
+        '{"api":{"AGENT_MESSAGING_ORIGIN":"invalid"}}',
+        '{"api":{"SERNIA_TEAM_PHONE":42}}',
+    ],
+)
+def test_cloud_bad_routing_json_stops_before_network(monkeypatch, raw, capsys):
+    monkeypatch.setattr(reader.os, "environ", {"CODEX_CLOUD": "1", dev_config.CLOUD_SETTINGS: raw})
+    monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", "api", "check"])
+    fetch = AsyncMock()
+    monkeypatch.setattr(reader, "fetch", fetch)
+    assert reader.main() == 1
+    fetch.assert_not_awaited()
+    assert raw not in str(capsys.readouterr())
+
+
+def test_cloud_inputs_without_cloud_context_do_not_select_a_local_source(monkeypatch):
+    monkeypatch.setattr(dev_config.os, "environ", {dev_config.CLOUD_TOKEN: "ops_cloud"})
+    monkeypatch.setattr(dev_config, "resolve", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(dev_config, "onepassword", Mock(side_effect=AssertionError))
+    assert dev_config.main(["web", "check"]) == 1
+
+
+def test_unmigrated_cloud_preserves_railway_and_identifies_source(monkeypatch, capsys):
+    monkeypatch.setattr(dev_config.os, "environ", {"CODEX_ENVIRONMENT_ID": "task"})
+    monkeypatch.setattr(dev_config, "fetch", Mock(return_value=PAIR))
+    assert dev_config.main(["web", "check"]) == 0
+    assert "web source: railway" in capsys.readouterr().out
+
+
+def test_cloud_api_requires_routing_and_only_accepts_loopback_database(monkeypatch):
+    monkeypatch.setattr(reader.os, "environ", {"CODEX_CLOUD": "1"})
+    with pytest.raises(reader.ConfigError, match=dev_config.CLOUD_SETTINGS):
+        reader.checkout_settings("api", None)
+    settings = {"api": {"SERNIA_TEAM_PHONE": "team", "TWILIO_ESCALATION_FROM_NUMBER": "from"}}
+    monkeypatch.setenv(dev_config.CLOUD_SETTINGS, json.dumps(settings))
+    monkeypatch.setenv("PORTFOLIO_DATABASE_URL", "postgresql://example.invalid/remote")
+    env = dev_config.environment("api", reader.checkout_settings("api", None), {}, "1password")
+    with pytest.raises(dev_config.ConfigError, match="local PostgreSQL"):
+        dev_config.validate_runtime("api", env)

@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "73eb837a-ba86-4899-992c-cefd0c22b91f"
 SERVICES = {"api": "fastapi", "web": "react-router"}
+CLOUD_TOKEN = "PORTFOLIO_OP_SERVICE_ACCOUNT_TOKEN"
+CLOUD_SETTINGS = "PORTFOLIO_DEV_SETTINGS_JSON"
 BASELINE = set(
     """PATH HOME LANG LC_ALL TERM SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
 CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY
@@ -69,11 +71,13 @@ class ConfigError(Exception):
     """Messages contain only fixed diagnostics or known configuration names."""
 
 
-def hosted(host: dict[str, str]) -> bool:
+def codex_cloud(host: dict[str, str]) -> bool:
+    return bool(host.get("CODEX_ENVIRONMENT_ID")) or host.get("CODEX_CLOUD") == "1"
+
+
+def other_hosted(host: dict[str, str]) -> bool:
     return (
-        bool(host.get("CODEX_ENVIRONMENT_ID"))
-        or host.get("CODEX_CLOUD") == "1"
-        or host.get("CLAUDE_CODE_REMOTE") == "true"
+        host.get("CLAUDE_CODE_REMOTE") == "true"
         or "RAILWAY_ENVIRONMENT_NAME" in host
         or any(k.startswith("RAILWAY_") and k.endswith("_ID") for k in host)
     )
@@ -83,7 +87,12 @@ def uses_onepassword(root: Path, source: str, host: dict[str, str]) -> bool:
     """An explicit source wins. Only local checkouts consult the clone's shared Git config."""
     if source != "auto":
         return source == "1password"
-    if hosted(host) or host.get("CI") in ("1", "true") or not (root / ".git").exists():
+    if codex_cloud(host):
+        # Keep unmigrated workspaces working. A partial setup must never fall back.
+        return CLOUD_TOKEN in host or CLOUD_SETTINGS in host
+    if CLOUD_TOKEN in host or CLOUD_SETTINGS in host:
+        raise ConfigError("Cloud bindings need CODEX_ENVIRONMENT_ID or CODEX_CLOUD=1.")
+    if other_hosted(host) or host.get("CI") in ("1", "true") or not (root / ".git").exists():
         return False
     result = subprocess.run(
         [
@@ -221,7 +230,7 @@ def resolve(
     if source == "auto":
         source = (
             "railway"
-            if (host.get("CODEX_ENVIRONMENT_ID") or host.get("CLAUDE_CODE_REMOTE") == "true")
+            if (codex_cloud(host) or host.get("CLAUDE_CODE_REMOTE") == "true")
             else "local"
         )
     if source == "railway":
@@ -345,6 +354,8 @@ def launch(
 ) -> int:
     """Validate, check or start an already resolved service configuration."""
     validate_runtime(service, env)
+    if action == "check":
+        print(f"{service} source: {env['PORTFOLIO_CONFIG_SOURCE']}", flush=True)
     missing = validate(service, env)
     for key in sorted(REQUIRED[service]):
         print(f"{service} {key}: {'missing' if key in missing else 'configured'}", flush=True)
@@ -417,9 +428,9 @@ def launch(
 
 
 def onepassword(service: str, action: str, host: dict[str, str], *python_args: str) -> int:
-    """Hand off to one isolated reader without forwarding application or management keys."""
-    if hosted(host) or (action == "migrate" and service != "api"):
-        raise ConfigError("1Password startup requires a local development checkout.")
+    """Pass only the selected reader's inputs to the locked SDK script."""
+    if other_hosted(host) or (action == "migrate" and service != "api"):
+        raise ConfigError("1Password startup requires local development or Codex Cloud.")
     command = [
         "uv",
         "run",
@@ -436,6 +447,15 @@ def onepassword(service: str, action: str, host: dict[str, str], *python_args: s
         for k, v in host.items()
         if k in BASELINE or k in {"VITE_PORT", "BACKEND_PORT", "PORT", "MCP_PORT"}
     }
+    if codex_cloud(host):
+        if not host.get(CLOUD_TOKEN, "").startswith("ops_"):
+            raise ConfigError(f"Missing or invalid {CLOUD_TOKEN} in Codex Cloud.")
+        clean["CODEX_CLOUD"] = "1"
+        clean[CLOUD_TOKEN] = host[CLOUD_TOKEN]
+        if service != "web" and CLOUD_SETTINGS in host:
+            clean[CLOUD_SETTINGS] = host[CLOUD_SETTINGS]
+        if service == "api" and "PORTFOLIO_DATABASE_URL" in host:
+            clean["PORTFOLIO_DATABASE_URL"] = host["PORTFOLIO_DATABASE_URL"]
     if action in {"start", "python"}:
         os.execvpe(command[0], command, clean)
     return subprocess.run(command, cwd=ROOT, env=clean, check=False).returncode

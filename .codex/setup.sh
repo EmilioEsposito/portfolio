@@ -10,12 +10,11 @@ uv venv
 source .venv/bin/activate
 uv sync --locked -p python3.11
 
-echo "Step 3: Creating .env file"
-touch .env
-# NOTE TO AGENTS: This .env file is not used by codex, it is only used for Emilio's local laptop development. 
-echo "✓ Created .env"
+echo "Step 3: Preparing the locked development reader without fetching credentials"
+uv sync --no-config --locked --script scripts/onepassword_dev.py -p 3.11
 
-echo "Step 4: PYTHONPATH — handled by editable install via uv sync"
+echo "Step 4: Installing standalone MCP dependencies"
+uv sync --project apps/sernia_mcp --locked -p 3.11
 
 echo "Step 5: Installing and starting PostgreSQL"
 echo "Installing PostgreSQL 16..."
