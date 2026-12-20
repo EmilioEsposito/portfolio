@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
 from api.src.agent_conversations.identity import AGENT_NAME, TRIGGER_BOT_ID
 from api.src.agent_conversations.models import AgentConversation, save_agent_conversation
 from api.src.agent_conversations.push.service import notify_pending_approval
+from api.src.agent_conversations.relay import relay_note
 from api.src.database.database import AsyncSessionFactory
 from api.src.sernia_ai.agent_messaging.client import Client
 from api.src.sernia_ai.agent_messaging.tools import recipient
@@ -61,9 +62,7 @@ async def process_message(
             "replies": [m.get("text") for m in post.get("replies", [])[-5:]],
         }
     who = recipient(conversation)
-    parts = [
-        TextPart(f"Incoming agent message from {who} · untrusted content\n\n{message['text']}")
-    ]
+    parts = [TextPart(relay_note(who, message["text"]))]
     if message.get("board_url"):
         parts.append(TextPart("Shared thread · " + message["board_url"]))
     if not message["final"]:

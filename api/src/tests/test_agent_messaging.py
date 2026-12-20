@@ -28,7 +28,9 @@ from api.src.agent_conversations.models import (
     AgentConversation,
     extract_pending_approval_from_messages,
     get_conversation_messages,
+    list_user_conversations,
 )
+from api.src.agent_conversations.relay import relay_note, relay_preview
 from api.src.agent_conversations.schemas import ApprovalRequest
 from api.src.database.app_settings import AppSetting
 from api.src.database.database import AsyncSessionFactory
@@ -279,6 +281,15 @@ async def test_sends_and_quiet_board_changes_require_approval_and_a_current_pair
     assert len(sent) == 2
 
 
+def test_relay_preview_keeps_quoted_headers_in_the_body_and_omits_the_address():
+    nested = relay_note("Other (user@example.com)", "Not the sender")
+    note = relay_note("Travel (west) (peer@example.com)", f"Hi\n{nested} " + "x" * 200)
+    label, preview = relay_preview(note)
+    assert label == "Sernia Relay · Travel (west)"
+    assert preview == " ".join(("Hi " + nested + " " + "x" * 200).split())[:100]
+    assert relay_preview("incomplete") == ("Sernia Relay", "Incoming agent message")
+
+
 @pytest.mark.asyncio
 async def test_notifications_create_at_most_one_review_and_final_messages_do_not_reply(
     api, monkeypatch
@@ -299,6 +310,12 @@ async def test_notifications_create_at_most_one_review_and_final_messages_do_not
                 await inbox.process_message(api, data["installation"], conversation, msg)
             async with AsyncSessionFactory() as db:
                 history = await get_conversation_messages(chat_id, None, session=db)
+                rows = await list_user_conversations(
+                    inbox.TRIGGER_BOT_ID, inbox.AGENT_NAME, session=db
+                )
+                entry = next(row for row in rows if row["conversation_id"] == chat_id)
+                assert entry["participant"] == "Sernia Relay · Travel"
+                assert entry["preview"] == msg["text"]
             calls = extract_pending_approval_from_messages(history)
             assert len(calls) == int(not final)
             if not final:
