@@ -1,7 +1,9 @@
 # Private MCP state and cutover
 
 The API host uses the existing async Postgres pool and the `sernia_mcp_state`
-table from Alembic revision `0056_sernia_mcp_state`. Applying the migration alone
+table from Alembic revision `0056_sernia_mcp_state`. Revision
+`0057_merge_mcp_and_relay` joins the independent MCP and Relay branches so
+the API can upgrade from either existing database. Applying the migration alone
 leaves the host disabled. No import runs at startup.
 
 The issuer and collection, a SHA-256 lookup digest and the expiry are visible in
@@ -83,7 +85,7 @@ issuer or the `mcp.sernia.ai` alias into the canonical issuer.
    rejection of a dummy approval. Reauthorize clients if grants have expired.
    Retain a protected backup per the existing retention policy.
 
-Keep an API image that understands migration `0056` available. An older API
+Keep an API image that understands `0057_merge_mcp_and_relay` available. An older API
 image runs Alembic on startup and cannot resolve a revision it does not know.
 To back out of hosting MCP, disable the hostname on a compatible API image
 and retain the table.
