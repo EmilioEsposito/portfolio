@@ -27,7 +27,8 @@ keep the integration off. You can leave it disabled through deployment.
    Sign in and choose the dedicated agent. The client registers its OAuth redirect
    at the public origin plus `/api/sernia-ai/agent-messaging/callback`.
    It binds consent to the initiating browser, uses PKCE and checks the account.
-4. Choose **Refresh status** to check the live grant without reading messages.
+4. Opening Team settings checks the live grant without reading messages. Choose
+   **Refresh status** to check again. A previous receipt alone cannot verify current access.
    Compare the check receipt with the linked agent’s page. Then choose **Connect my agents** in Relay and select the other agent to give them a shared board and messaging permissions.
    Use **Retry delivery setup** after correcting a failed callback.
 5. Start with a fictional note on a shared board. Check it from the other side.
@@ -52,11 +53,16 @@ keep the integration off. You can leave it disabled through deployment.
   card fixes the recipient, message and thread. Asking a question in the chat
   declines the displayed draft and starts a private team turn with normal chat
   context. Ask for a new draft to answer the same request. It gets a new approval.
+  The reply stays on the original thread. Use a separate team chat if you need to
+  start an unrelated message to that agent before answering the open question.
+  A draft about a linked board can re-read the attached post without touching the inbox.
 - For a named recipient, check `agent_connections` and use its recipient label.
   The client resolves the pair and saves the exact grant, destination, action
   and version with the approval. At confirmation it rechecks that target against
-  Relay. A stale approval cannot move to a replacement connection. A separate
-  owner review in Relay can still hold a team-approved message or board change.
+  Relay. A stale approval cannot move to a replacement connection. The card shows
+  quiet delivery and any second owner review required in Relay. For a single action,
+  the team receives the tool's exact receipt after confirmation. Check Relay Activity
+  for later changes. A queued wake-up does not mean the agent has read the message.
 - The existing [scheduler](../../schedulers/README.md) handles recovery and renews
   an active subscription an hour before it expires. It never polls the inbox.
   Local and PR deployments normally have scheduling off. The signed request can

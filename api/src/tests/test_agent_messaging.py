@@ -245,8 +245,107 @@ def peer():
         "peer_agent": "Travel",
         "peer": "peer@example.com",
         "id": str(uuid4()),
-        "local": {"version": "3.1"},
+        "state": "ready",
+        "local": {"version": "3.1", "side": "guest", "controls": {"review": False}, "guidance": []},
+        "shared": {
+            "automatic_paused": False,
+            "directions": {
+                "inviter": {"initiate": True, "wake": True},
+                "guest": {"initiate": True, "wake": True},
+            },
+        },
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", ["guest", "inviter"])
+async def test_only_offer_approvals_for_actions_our_direction_allows(api, monkeypatch, side):
+    await link(api)
+    pair = peer()
+    pair["local"].update(side=side, controls={"review": True})
+    direction = pair["shared"]["directions"][side]
+    direction.update(wake=False, initiate=False)
+    profile = dict(contacts=[pair], agent_name="Team", status="ready")
+
+    async def read(self, name, **kwargs):
+        assert name == "list_connections"
+        return profile
+
+    monkeypatch.setattr(Client, "tool", read)
+    ctx = SimpleNamespace(
+        tool_call_approved=False, tool_call_id="first", deps=SimpleNamespace(relay_request=None)
+    )
+    outbound = (await tools.agent_connections(ctx))["pairs"][0]["outbound"]
+    assert outbound == {
+        "can_start_message": False,
+        "can_reply_to_open_request": True,
+        "can_edit_board": False,
+        "message_delivery": "quiet",
+        "requires_team_approval": True,
+        "requires_relay_owner_review": True,
+    }
+
+    async def propose(action, **kw):
+        await tools.agent_share(ctx, tools.recipient(pair), action, "The train is late", **kw)
+
+    with pytest.raises(ModelRetry, match="only reply"):
+        await propose("send")
+    with pytest.raises(ModelRetry, match="only reply"):
+        await propose("comment", board_id="15")
+    with pytest.raises(ApprovalRequired):
+        await propose("reply", message_id=uuid4())
+    direction.update(wake=True, initiate=True)
+    assert tools.outbound(pair)["message_delivery"] == "may_wake"
+    pair["shared"]["automatic_paused"] = True
+    assert tools.outbound(pair)["message_delivery"] == "quiet"
+    pair["state"] = "waiting"
+    with pytest.raises(ApprovalRequired):
+        await propose("post", channel="travel")
+    with pytest.raises(ModelRetry, match="messaging setup"):
+        await propose("send")
+    for state in ("paused", "expired"):
+        pair["state"] = state
+        with pytest.raises(ModelRetry, match=state):
+            await propose("reply", message_id=uuid4())
+        with pytest.raises(ModelRetry, match=state):
+            await propose("task", channel="trip")
+
+
+@pytest.mark.asyncio
+async def test_tell_the_sender_cannot_silently_start_a_new_thread(api, monkeypatch):
+    active = await link(api)
+    pair = peer()
+    mid = uuid4()
+    cid = uuid5(mid, "sernia-agent-messaging:" + active["installation"])
+    source = {"connection_id": pair["id"], "message_id": str(mid), "board_id": "93"}
+    ctx = SimpleNamespace(
+        tool_call_approved=False,
+        tool_call_id="replacement",
+        deps=SimpleNamespace(relay_request=source, conversation_id=str(cid)),
+    )
+
+    async def read(self, name, **kwargs):
+        if name == "get_board":
+            assert kwargs["connection_id"] == pair["id"]
+            assert kwargs["installation"] == active["installation"]
+            assert kwargs["board_id"] == "93"
+            return {"text": "Track five"}
+        assert name == "list_connections"
+        return dict(contacts=[pair], agent_name="Office", status="ready")
+
+    monkeypatch.setattr(Client, "tool", read)
+    label = tools.recipient(pair)
+    assert (await tools.agent_connections(ctx))["pairs"][0]["open_request_in_this_chat"]
+    assert (await tools.agent_read(ctx, label, view="attached"))["text"] == "Track five"
+    with pytest.raises(ModelRetry, match="action=reply"):
+        await tools.agent_share(ctx, label, "send", "Six")
+    with pytest.raises(ModelRetry, match="original open"):
+        await tools.agent_share(ctx, label, "reply", "Six", message_id=uuid4())
+    with pytest.raises(ApprovalRequired) as paused:
+        await tools.agent_share(ctx, label, "reply", "Six")
+    target = paused.value.metadata["relay_target"]
+    assert target["message_id"] == str(mid)
+    assert target["board_id"] == "93"
 
 
 @pytest.mark.asyncio
@@ -409,6 +508,7 @@ async def test_notifications_create_at_most_one_review_and_final_messages_do_not
                         chat_id, decision, reviewer, db
                     )
                     assert done["status"] == "completed"
+                    assert "accepted the wake-up" in done["output"]
                     with pytest.raises(HTTPException) as err:
                         await conversation_routes.approve_conversation(
                             chat_id, decision, reviewer, db
@@ -499,6 +599,8 @@ async def test_private_feedback_then_new_approval_replies_to_original_request(ap
 
     active = await link(api)
     p = peer()
+    p["local"]["controls"]["review"] = True
+    p["shared"]["directions"]["guest"]["wake"] = False
     msg_id = uuid4()
     cid = str(uuid5(msg_id, "sernia-agent-messaging:" + active["installation"]))
     approver = SimpleNamespace(
@@ -519,7 +621,7 @@ async def test_private_feedback_then_new_approval_replies_to_original_request(ap
         if name == "list_connections":
             return {"contacts": [p]}
         sent.append((name, args))
-        return {"state": "sent"}
+        return {"state": "review"}
 
     async def stream(history, info):
         turns.append([p.content for m in history for p in m.parts if isinstance(p, UserPromptPart)])
@@ -600,6 +702,19 @@ async def test_private_feedback_then_new_approval_replies_to_original_request(ap
             row = await db.get(AgentConversation, cid)
             assert row.metadata_["agent_reply_pending"] is False
             assert row.metadata_["relay_targets"]["new-reply"]["message_id"] == str(msg_id)
+            displayed = await conversation_routes.get_conversation_messages_endpoint(
+                cid, user=approver, session=db
+            )
+            assert active["installation"] not in str(displayed)
+            assert displayed["pending"][0]["args"]["relay_review"] is True
+            rendered = next(
+                part
+                for msg in displayed["messages"]
+                for part in msg["parts"]
+                if part.get("toolCallId") == "new-reply"
+            )
+            assert rendered["input"]["relay_delivery"] == "quiet"
+            assert rendered["input"]["relay_review"] is True
             pending = extract_pending_approval_from_messages(
                 await get_conversation_messages(cid, None, session=db)
             )
@@ -616,12 +731,22 @@ async def test_private_feedback_then_new_approval_replies_to_original_request(ap
                     ]
                 }
             )
-            await conversation_routes.approve_conversation(cid, approval, approver, db)
+            approved = await conversation_routes.approve_conversation(cid, approval, approver, db)
+            receipt = json.loads(approved["tool_results"]["new-reply"])
+            assert receipt["state"] == "review" and receipt["team_approved"]
+            assert "Nothing shared" in receipt["receipt"]
+            assert approved["output"] == receipt["receipt"]
         assert len(sent) == 1
         method, args = sent[0]
         assert method == "reply" and args["text"] == "Track 4." and args["final"]
         assert args["connection_id"] == p["id"] and args["message_id"] == str(msg_id)
         assert args["installation"] == active["installation"] and args["version"] == "3.1"
+        from api.src.sernia_ai.agent_messaging.approval import reply_context
+
+        async with AsyncSessionFactory() as db:
+            row = await db.get(AgentConversation, cid)
+            assert row.metadata_["relay_reply_submitted"] is True
+            assert reply_context(row.metadata_) is None
     finally:
         await chat_runs.shutdown_chat_runs()
         async with AsyncSessionFactory.begin() as db:

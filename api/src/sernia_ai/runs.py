@@ -40,6 +40,7 @@ from api.src.agent_conversations.hitl import extract_pending_approvals
 from api.src.agent_conversations.identity import AGENT_NAME
 from api.src.agent_conversations.models import persist_agent_run_result, save_agent_conversation
 from api.src.agent_conversations.push.service import notify_chat_response, notify_pending_approval
+from api.src.agent_conversations.relay import add_relay_preview
 from api.src.database.database import AsyncSessionFactory
 from api.src.open_phone.service import send_message
 from api.src.sernia_ai.config import QUO_SERNIA_AI_PHONE_ID, WORKSPACE_PATH
@@ -145,6 +146,8 @@ async def finalize_run(
     create_logged_task(commit_and_push(WORKSPACE_PATH), name="git_sync")
 
     pending = extract_pending_approvals(result)
+    if deps.relay_reply_submitted:
+        metadata = {**(metadata or {}), "relay_reply_submitted": True}
     if any(p["tool_name"] == "agent_share" for p in pending):
         approvals = getattr(result.output, "metadata", None) or {}
         metadata = {
@@ -156,6 +159,7 @@ async def finalize_run(
                 and "relay_target" in (approvals.get(p["tool_call_id"]) or {})
             },
         }
+        add_relay_preview(pending, metadata["relay_targets"], [])
     sms_state = None
     if deps.sms_reply_recipients and pending:
         sms_state = new_sms_approval(pending)

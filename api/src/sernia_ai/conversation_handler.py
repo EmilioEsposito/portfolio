@@ -20,7 +20,7 @@ from api.src.agent_conversations.hitl import (
 )
 from api.src.agent_conversations.models import AgentConversation
 from api.src.agent_conversations.schemas import ApprovalRequest
-from api.src.sernia_ai.agent_messaging.approval import reply_context
+from api.src.sernia_ai.agent_messaging.approval import receipt_model, reply_context
 from api.src.sernia_ai.config import WORKSPACE_PATH
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.general_agent import sernia_agent
@@ -94,7 +94,18 @@ async def resume_general_decision(
     captured_messages = None
     try:
         async with asyncio.timeout(RESUME_TIMEOUT_SECONDS if deps.sms_reply_recipients else None):
-            run_kwargs = await resolve_active_run_kwargs()
+            # Keep normal validation, idempotency and persistence. Confirm a
+            # single Relay action using exactly the receipt returned by the tool.
+            if (
+                not user_message
+                and deps.modality == "web_chat"
+                and len(decisions) == 1
+                and decisions[0].approved
+                and decisions[0].tool_call_id in deps.relay_targets
+            ):
+                run_kwargs = {"model": receipt_model(decisions[0].tool_call_id)}
+            else:
+                run_kwargs = await resolve_active_run_kwargs()
             with capture_run_messages() as captured_messages:
                 result = await resume_with_approvals(
                     agent=sernia_agent,
