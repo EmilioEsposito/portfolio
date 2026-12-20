@@ -292,6 +292,83 @@ def run(command: list[str], cwd: Path, env: dict[str, str], secrets: dict[str, s
             signal.signal(sig, handler)
 
 
+def launch(service: str, action: str, env: dict[str, str], values: dict[str, str]) -> int:
+    """Validate, check or start an already resolved service configuration."""
+    validate_runtime(service, env)
+    missing = validate(service, env)
+    for key in sorted(REQUIRED[service]):
+        print(f"{service} {key}: {'missing' if key in missing else 'configured'}", flush=True)
+    if service == "api":
+        ready = bool(env.get("PORTFOLIO_OPENROUTER_API_KEY", "").strip("* ="))
+        print(
+            f"api PORTFOLIO_OPENROUTER_API_KEY: {'configured' if ready else 'missing (local inference disabled)'}",
+            flush=True,
+        )
+    if missing:
+        return 1
+    if action == "check":
+        return 0
+    if action == "migrate":
+        if service != "api":
+            raise ConfigError("migrate requires api")
+        command = [str(ROOT / ".venv/bin/python"), "-m", "alembic", "upgrade", "head"]
+        cwd = ROOT
+    elif service == "api":
+        command = [
+            str(ROOT / ".venv/bin/python"),
+            "-m",
+            "uvicorn",
+            "api.index:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            env["PORT"],
+            "--reload",
+            # Uvicorn would log the OAuth callback code and state in the query.
+            *(["--no-access-log"] if env.get("AGENT_MESSAGING_ENVIRONMENT") else []),
+        ]
+        cwd = ROOT
+    else:
+        command = ["pnpm", "dev", "--host", "127.0.0.1"]
+        if env["PORTFOLIO_CONFIG_SOURCE"] == "1password":
+            command.append("--strictPort")
+        cwd = ROOT / "apps/web-react-router"
+    private = private_values(
+        {**values, **env, "RAILWAY_MCP_TOKEN": os.getenv("RAILWAY_MCP_TOKEN", "")}
+    )
+    return run(command, cwd, env, private)
+
+
+def web_pilot(action: str, source: str, host: dict[str, str]) -> int:
+    if (
+        host["PORTFOLIO_WEB_CONFIG_SOURCE"] != "1password"
+        or source not in {"local", "auto"}
+        or host.get("CODEX_ENVIRONMENT_ID")
+        or host.get("CODEX_CLOUD") == "1"
+        or host.get("CLAUDE_CODE_REMOTE") == "true"
+        or host.get("RAILWAY_ENVIRONMENT_ID")
+        or action not in {"start", "check"}
+    ):
+        raise ConfigError(
+            "PORTFOLIO_WEB_CONFIG_SOURCE=1password requires a local web start or check"
+        )
+
+    # The SDK and Keychain client live only in the standalone script process.
+    command = [
+        "uv",
+        "run",
+        "--no-config",
+        "--locked",
+        "--script",
+        str(ROOT / "scripts/onepassword_web.py"),
+        action,
+    ]
+    clean = {k: v for k, v in host.items() if k in BASELINE or k in ("VITE_PORT", "BACKEND_PORT")}
+    if action == "start":
+        os.execvpe(command[0], command, clean)
+    return subprocess.run(command, cwd=ROOT, env=clean, check=False).returncode
+
+
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("service", nargs="?", choices=[*SERVICES, "all"], default="all")
@@ -307,50 +384,11 @@ def main(arguments: list[str] | None = None) -> int:
             parser.error("select api or web to start/migrate")
         return max(main([service, "check", "--source", args.source]) for service in SERVICES)
     try:
-        env, values = resolve(args.service, args.source, dict(os.environ))
-        validate_runtime(args.service, env)
-        missing = validate(args.service, env)
-        for key in sorted(REQUIRED[args.service]):
-            print(
-                f"{args.service} {key}: {'missing' if key in missing else 'configured'}", flush=True
-            )
-        if args.service == "api":
-            ready = bool(env.get("PORTFOLIO_OPENROUTER_API_KEY", "").strip("* ="))
-            print(
-                f"api PORTFOLIO_OPENROUTER_API_KEY: {'configured' if ready else 'missing (local inference disabled)'}",
-                flush=True,
-            )
-        if missing:
-            return 1
-        if args.action == "check":
-            return 0
-        if args.action == "migrate":
-            if args.service != "api":
-                raise ConfigError("migrate requires api")
-            command = [str(ROOT / ".venv/bin/python"), "-m", "alembic", "upgrade", "head"]
-            cwd = ROOT
-        elif args.service == "api":
-            command = [
-                str(ROOT / ".venv/bin/python"),
-                "-m",
-                "uvicorn",
-                "api.index:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                env["PORT"],
-                "--reload",
-                # Uvicorn would log the OAuth callback code and state in the query.
-                *(["--no-access-log"] if env.get("AGENT_MESSAGING_ENVIRONMENT") else []),
-            ]
-            cwd = ROOT
-        else:
-            command = ["pnpm", "dev", "--host", "127.0.0.1"]
-            cwd = ROOT / "apps/web-react-router"
-        private = private_values(
-            {**values, **env, "RAILWAY_MCP_TOKEN": os.getenv("RAILWAY_MCP_TOKEN", "")}
-        )
-        return run(command, cwd, env, private)
+        host = dict(os.environ)
+        if args.service == "web" and "PORTFOLIO_WEB_CONFIG_SOURCE" in host:
+            return web_pilot(args.action, args.source, host)
+        env, values = resolve(args.service, args.source, host)
+        return launch(args.service, args.action, env, values)
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 1

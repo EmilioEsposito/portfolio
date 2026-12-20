@@ -18,10 +18,6 @@ command](dev.py) starts both services this way. Restart the launcher to pick up
 changes. When adding an integration, check `API_KEYS`, `WEB_KEYS`, `LOCAL_KEYS`
 and `REQUIRED` in the launcher.
 
-The [planned 1Password migration](https://github.com/EmilioEsposito/portfolio/issues/496)
-would change where the launcher gets secrets. Applications would still read
-environment variables. Neither service requires 1Password today.
-
 **Local.** The launcher reads the [service files](../docs/DEVELOPMENT.md#install-and-configure).
 It reads values literally, without writing files, running shell commands or
 expanding `${...}` references.
@@ -61,6 +57,26 @@ directly. The development launcher does not run there.
 For rotation and recovery, follow the [credential playbook](../docs/credentials/README.md).
 Keep private recovery files in the primary checkout's ignored `.local/credential-recovery/`.
 See [custody tooling](credentials/README.md) and [incident adapters](incidents/README.md).
+
+## Optional local web pilot
+
+On macOS, [the pilot](https://github.com/EmilioEsposito/portfolio/issues/496)
+reads the two development Clerk settings through an isolated [SDK script](onepassword_web.py).
+The Keychain entry must contain a read-only token scoped to that one Environment
+with no vault grants. The script checks the Environment name and discovers its ID.
+Keep the token out of shell history, environment files and chat.
+
+```sh
+PORTFOLIO_WEB_CONFIG_SOURCE=1password pnpm config:check web
+PORTFOLIO_WEB_CONFIG_SOURCE=1password pnpm dev
+```
+
+The pilot ignores web dotenv files. Linked worktrees keep their assigned ports.
+In the primary checkout, pass `VITE_PORT` and `BACKEND_PORT` in the shell to override defaults.
+Set the same flag during provisioning to seed only ports in a new web file.
+API configuration is unchanged and may still contain shared credentials.
+Restart after a rotation. If a check fails, correct the grant or keys and retry.
+To roll back, omit the flag in a checkout with its original web configuration.
 
 ## Development safeguards
 

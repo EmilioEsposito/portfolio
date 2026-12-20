@@ -71,6 +71,28 @@ class WorktreeTests(unittest.TestCase):
         self.assertEqual(len({state["api_port"] for state in states}), 3)
         self.assertEqual(len({state["web_port"] for state in states}), 3)
 
+    def test_web_pilot_only_writes_assigned_ports_in_new_checkouts(self) -> None:
+        source = self.main / wt.WEB_DIR / ".env"
+        source.parent.mkdir(parents=True)
+        source.write_text("CLERK_SECRET_KEY=synthetic\n")
+        ports = set()
+        with patch.dict(os.environ, PORTFOLIO_WEB_CONFIG_SOURCE="1password"):
+            for name in ("pilot-a", "pilot-b"):
+                checkout = self.checkout(name)
+                state = wt.allocate(checkout)
+                wt.configure_web_ports(checkout, state)
+                settings = wt.env_settings(checkout.root / wt.WEB_DIR / ".env")
+                self.assertEqual(
+                    settings,
+                    {
+                        "VITE_PORT": str(state["web_port"]),
+                        "BACKEND_PORT": str(state["api_port"]),
+                    },
+                )
+                ports.update(settings.values())
+        self.assertEqual(len(ports), 4)
+        self.assertEqual(source.read_text(), "CLERK_SECRET_KEY=synthetic\n")
+
     def test_allocation_avoids_existing_legacy_and_listening_ports(self) -> None:
         legacy = self.checkout("legacy")
         (legacy.root / ".env").write_text("PORT=8010\n")
