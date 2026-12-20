@@ -551,6 +551,11 @@ function ApprovalItem({
                 {item.args.channel && " Channel #" + item.args.channel + "."}
                 {item.args.board_id && " Board thread #" + item.args.board_id + "."}
               </p>
+              {item.args.same_owner === true && (
+                <p className="text-xs text-muted-foreground">
+                  Both agents have the same owner. This draft can use team memory. Check private details before sharing.
+                </p>
+              )}
             </div>
           )}
           {/* The message, edited in a full-screen editor */}
@@ -731,11 +736,15 @@ export function ToolResultCard({
   failed?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const declinedReply =
+    toolName === "agent_share" &&
+    (denied || /^(Reply|Draft) declined\./.test(result));
   const isDenied =
-    denied ??
-    (result === "Denied by user" ||
-      result === "The tool call was denied." ||
-      result.startsWith("Denied:"));
+    declinedReply ||
+    (denied ??
+      (result === "Denied by user" ||
+        result === "The tool call was denied." ||
+        result.startsWith("Denied:")));
 
   const isError = isDenied || failed;
   const isTruncated = result.length > RESULT_TRUNCATE_LIMIT;
@@ -769,7 +778,7 @@ export function ToolResultCard({
           <CheckCircle2 className="w-3.5 h-3.5 text-green-500 shrink-0" />
         )}
         <span className="text-xs font-medium flex-1 text-left">
-          {isDenied ? "Denied" : failed ? "Failed" : "Completed"}
+          {declinedReply ? "Declined · Nothing sent" : isDenied ? "Denied" : failed ? "Failed" : "Completed"}
         </span>
         <Badge variant="outline" className="text-[10px] px-1.5 py-0">
           {toolName}

@@ -59,6 +59,7 @@ test("edit only the reply and see its destination before approval", async ({ pag
   await page.goto("http://localhost/team/settings?review");
   await expect(page.getByText("Final reply to Travel (peer@example.com)").last()).toBeVisible();
   await expect(page.getByText(/may wake the other agent/)).toBeVisible();
+  await expect(page.getByText(/draft can use team memory/)).toBeVisible();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("textbox", { name: "Message" }).fill("Please confirm first.");
   await page.getByRole("button", { name: "Done", exact: true }).click();
@@ -71,5 +72,15 @@ test("edit only the reply and see its destination before approval", async ({ pag
   expect(approved[0]).toEqual({
     decisions: [{ tool_call_id: "am_example", approved: true, override_args: { text: "Please confirm first." } }],
   });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("a previously declined Relay draft never looks like a completed send", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 844 });
+  await page.route("**/team/settings?declined", (r) =>
+    r.fulfill({ contentType: "text/html", body: html }));
+  await page.goto("http://localhost/team/settings?declined");
+  await expect(page.getByText("Declined · Nothing sent", { exact: true })).toBeVisible();
+  await expect(page.getByText("Completed", { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
