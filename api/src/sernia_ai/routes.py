@@ -133,7 +133,6 @@ async def chat_sernia(
     except (ValidationError, ValueError):
         raise HTTPException(422, "Invalid chat message") from None
 
-    verified_email = _sernia_email(user)
     await lock_conversation(session, conversation_id)
     existing = await get_agent_conversation(session, conversation_id, retries=1)
     if existing:
@@ -157,6 +156,7 @@ async def chat_sernia(
         if handed_off is None:
             raise HTTPException(404, "That lead conversation was not found.")
 
+    verified_email = _sernia_email(user)
     prior = (existing.metadata_ or {}) if existing else {}
     history = await get_conversation_messages(
         conversation_id,
