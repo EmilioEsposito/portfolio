@@ -44,8 +44,10 @@ Old installers or custom CA bundles fail closed before dependency downloads.
 - Docker Desktop / Docker Compose for the existing `portfolio-postgres` service, or that local
   Postgres already running. PostgreSQL client tools (`psql`, `pg_dump`, `pg_restore`) must be on PATH
   and at least as new as the local server (currently PostgreSQL 17).
-- For [1Password startup](../scripts/README.md#local-1password-startup), set `DEV_CONFIG_SOURCE=1password` before provisioning. New files contain only checkout settings.
-- By default, the main checkout's root `.env` and `apps/web-react-router/.env` hold backend and frontend
+- For [1Password startup](../scripts/README.md#local-1password-startup), set the clone preference
+  before provisioning. New worktrees read port and database assignments directly from Git's
+  private metadata and install the standalone MCP environment too. Setup creates no dotenv files.
+- With file-based startup, the main checkout's root `.env` and `apps/web-react-router/.env` hold backend and frontend
   credentials. They are copied file-to-file when the worktree files are absent. Missing files do
   not block database/dependency setup, but authenticated app features still need their keys.
   See the root README and `.env.example` for obtaining integration credentials.
@@ -79,7 +81,8 @@ same name but a different owner marker is refused. Migrations and the idempotent
 after initial cloning and on explicit setup retries, so the source can lag the branch's schema.
 Snapshot restore is transactional; failed setup remains retryable and is never marked ready.
 
-Only missing environment files are copied. Repeat setup preserves custom values, and rewrites the
+1Password setup leaves any existing dotenv files untouched. In file mode, only missing files
+are copied. Repeat file-based setup preserves custom values and rewrites the
 managed database/port settings without accumulating duplicate assignments. Files are written with
 mode 0600. Symlinked destination `.env` files are refused to protect the source checkout. Main `.env`
 files are never changed. Local `RAILWAY_ENVIRONMENT_NAME` is cleared so cloned schedules do not

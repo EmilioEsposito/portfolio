@@ -12,7 +12,7 @@ pnpm install --frozen-lockfile
 uv sync --frozen -p 3.11
 ```
 
-For [1Password startup](../scripts/README.md#local-1password-startup) on macOS, configure the reader before provisioning a worktree. The default file-based setup uses separate local files:
+For [1Password startup](../scripts/README.md#local-1password-startup) on macOS, set the clone preference once before provisioning worktrees. Skip the service files below. The default file-based setup for other clones uses separate local files:
 
 | File | Configuration |
 | --- | --- |

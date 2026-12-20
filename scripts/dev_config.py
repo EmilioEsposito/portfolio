@@ -69,6 +69,43 @@ class ConfigError(Exception):
     """Messages contain only fixed diagnostics or known configuration names."""
 
 
+def hosted(host: dict[str, str]) -> bool:
+    return (
+        bool(host.get("CODEX_ENVIRONMENT_ID"))
+        or host.get("CODEX_CLOUD") == "1"
+        or host.get("CLAUDE_CODE_REMOTE") == "true"
+        or "RAILWAY_ENVIRONMENT_NAME" in host
+        or any(k.startswith("RAILWAY_") and k.endswith("_ID") for k in host)
+    )
+
+
+def uses_onepassword(root: Path, source: str, host: dict[str, str]) -> bool:
+    """An explicit source wins. Only local checkouts consult the clone's shared Git config."""
+    if source != "auto":
+        return source == "1password"
+    if hosted(host) or host.get("CI") in ("1", "true") or not (root / ".git").exists():
+        return False
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "config",
+            "--local",
+            "--no-includes",
+            "--default",
+            "auto",
+            "--get",
+            "portfolio.devConfigSource",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode or result.stdout.strip() not in {"auto", "1password"}:
+        raise ConfigError("Check the clone's portfolio.devConfigSource Git setting.")
+    return result.stdout.strip() == "1password"
+
+
 def query(document: str, variables: dict[str, str], token: str) -> dict:
     # Send authorization through stdin, never argv, shell tracing, or a temp file.
     config = "\n".join(
@@ -303,7 +340,9 @@ def run(command: list[str], cwd: Path, env: dict[str, str], secrets: dict[str, s
             signal.signal(sig, handler)
 
 
-def launch(service: str, action: str, env: dict[str, str], values: dict[str, str]) -> int:
+def launch(
+    service: str, action: str, env: dict[str, str], values: dict[str, str], *python_args: str
+) -> int:
     """Validate, check or start an already resolved service configuration."""
     validate_runtime(service, env)
     missing = validate(service, env)
@@ -319,7 +358,12 @@ def launch(service: str, action: str, env: dict[str, str], values: dict[str, str
         return 1
     if action == "check":
         return 0
-    if action == "migrate":
+    if action == "python":
+        if service != "api" or not python_args:
+            raise ConfigError("Supply API Python arguments after --.")
+        command = [str(ROOT / ".venv/bin/python"), *python_args]
+        cwd = ROOT
+    elif action == "migrate":
         if service != "api":
             raise ConfigError("migrate requires api")
         command = [str(ROOT / ".venv/bin/python"), "-m", "alembic", "upgrade", "head"]
@@ -372,16 +416,9 @@ def launch(service: str, action: str, env: dict[str, str], values: dict[str, str
     return run(command, cwd, env, private)
 
 
-def onepassword(service: str, action: str, host: dict[str, str]) -> int:
+def onepassword(service: str, action: str, host: dict[str, str], *python_args: str) -> int:
     """Hand off to one isolated reader without forwarding application or management keys."""
-    if (
-        host.get("CODEX_ENVIRONMENT_ID")
-        or host.get("CODEX_CLOUD") == "1"
-        or host.get("CLAUDE_CODE_REMOTE") == "true"
-        or any(k.startswith("RAILWAY_") and k.endswith("_ID") for k in host)
-        or "RAILWAY_ENVIRONMENT_NAME" in host
-        or (action == "migrate" and service != "api")
-    ):
+    if hosted(host) or (action == "migrate" and service != "api"):
         raise ConfigError("1Password startup requires a local development checkout.")
     command = [
         "uv",
@@ -392,13 +429,14 @@ def onepassword(service: str, action: str, host: dict[str, str]) -> int:
         str(ROOT / "scripts/onepassword_dev.py"),
         service,
         action,
+        *python_args,
     ]
     clean = {
         k: v
         for k, v in host.items()
         if k in BASELINE or k in {"VITE_PORT", "BACKEND_PORT", "PORT", "MCP_PORT"}
     }
-    if action == "start":
+    if action in {"start", "python"}:
         os.execvpe(command[0], command, clean)
     return subprocess.run(command, cwd=ROOT, env=clean, check=False).returncode
 
@@ -406,14 +444,23 @@ def onepassword(service: str, action: str, host: dict[str, str]) -> int:
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("service", nargs="?", choices=[*SERVICES, "mcp", "all"], default="all")
-    parser.add_argument("action", nargs="?", choices=["start", "check", "migrate"], default="check")
+    parser.add_argument(
+        "action", nargs="?", choices=["start", "check", "migrate", "python"], default="check"
+    )
     sources = ("auto", "local", "railway", "1password")
     parser.add_argument(
         "--source",
         choices=sources,
         default=os.getenv("DEV_CONFIG_SOURCE", "auto"),
     )
-    args = parser.parse_args(arguments)
+    argv = sys.argv[1:] if arguments is None else arguments
+    split = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:split])
+    python_args = argv[split + 1 :]
+    if args.action == "python" and (args.service != "api" or not python_args):
+        parser.error("use api python -- <Python arguments>")
+    if args.action != "python" and python_args:
+        parser.error("extra arguments require api python")
     if args.source not in sources:
         print("Unknown DEV_CONFIG_SOURCE.", file=sys.stderr)
         return 1
@@ -427,12 +474,12 @@ def main(arguments: list[str] | None = None) -> int:
             if host["PORTFOLIO_WEB_CONFIG_SOURCE"] != "1password" or args.source == "railway":
                 raise ConfigError("Invalid or conflicting web configuration source.")
             args.source = "1password"
-        if args.source == "1password":
-            return onepassword(args.service, args.action, host)
+        if uses_onepassword(ROOT, args.source, host):
+            return onepassword(args.service, args.action, host, *python_args)
         if args.service == "mcp":
             raise ConfigError("Use --source 1password or the standalone MCP development commands.")
         env, values = resolve(args.service, args.source, host)
-        return launch(args.service, args.action, env, values)
+        return launch(args.service, args.action, env, values, *python_args)
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 1
