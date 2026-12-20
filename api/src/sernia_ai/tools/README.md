@@ -2,6 +2,69 @@
 
 Agent tools for the Sernia AI assistant. Each module exposes a toolset consumed by the main agent.
 
+## In-process MCP tools
+
+Sernia AI and the [private HTTP connector](../../../../apps/sernia_mcp/README.md)
+use the operations in `sernia_mcp.core`. The team agent keeps its familiar tool
+names, schemas and deferred capabilities. For example, the model sees
+`clickup_list_clickup_lists` and the shared operation is `clickup_list_lists`.
+ChatGPT and Claude still use Clerk OAuth at `https://mcp.serniacapital.com/mcp`.
+
+Set `SERNIA_AI_LOCAL_MCP_TOOLS` on the **API** to a comma-separated list of
+the following exact names. An unset or empty list calls the same shared
+functions directly. Unknown names or wildcards fail at startup. To roll back a
+selection, remove those names and restart the API. This changes transport only.
+The approval and recipient checks apply in both modes.
+
+| Area | Reads | Writes |
+|---|---|---|
+| Knowledge | `read_resource` | |
+| Fixed reminders | `list_message_templates` | `send_templated_message` |
+| ClickUp | `clickup_list_members`, `clickup_list_lists`, `clickup_get_tasks`, `clickup_search_tasks`, `clickup_get_maintenance_field_options` | `clickup_create_task`, `clickup_set_task_custom_field`, `clickup_update_task` |
+| Quo | `quo_list_tasks`, `quo_get_task`, `quo_search_contacts`, `quo_get_call_details`, `quo_get_thread_messages`, `quo_list_active_sms_threads` | `quo_create_task`, `quo_update_task`, `quo_delete_task`, `quo_create_contact`, `quo_send_sms` |
+| Google | `google_search_emails`, `google_read_email`, `google_read_email_thread`, `google_search_drive`, `google_read_doc`, `google_read_sheet`, `google_read_pdf`, `google_list_calendar_events` | `google_save_email_draft`, `google_send_email` |
+| Listings and showings | `rental_listings_read`, `rental_listing_history`, `rental_listing_zillow_ad_read`, `showings_read` | |
+
+### What happens on a call
+
+1. A verified team request or authorized trigger constructs `SerniaDeps`.
+   Each client owns its approvals, routing, delegated mailbox, data exports and
+   contact checks. The MCP transport never supplies permission to act.
+2. For a selected operation, [local_mcp.py](local_mcp.py) validates the run and
+   calls FastMCP's `call_tool` in the same task. Each cached server has a single
+   static definition. A one-use binding holds the caller's clients only for
+   that invocation. Private state, confirmation callbacks and the HTTP tool
+   catalog stay outside the model's schema.
+3. Success returns the typed result. An exception or cancellation clears the
+   binding. There is no network hop to our own API and no fallback execution.
+   The underlying providers still receive their normal requests. After an
+   uncertain write, check provider history before considering another attempt.
+
+The agent snapshots `memory://current` once per run after the workspace pull.
+Its file editor, deferred skills and final Git sync use the same checkout.
+The connector can access only the published memory and skill URIs. The agent
+retains its sandboxed file types, paths and read-after-edit behavior.
+
+Listing and showing changes already share the locked API services. Keep each
+client's review sequence. For example, the agent can explicitly approve
+cancellations caused by an off-market date. The connector refuses that change.
+Reading a Zillow thread's showing links can issue its first booking token.
+Scheduling, bulk texts, calendar mutations and agent-only capabilities stay
+with the agent. Scheduled reminders retain their history check and reservation.
+
+### Verification
+
+Start with `SERNIA_AI_LOCAL_MCP_TOOLS=read_resource,list_message_templates`.
+Look for `Sernia local MCP completed` with the expected operation name and
+check the returned data. Verify a rejection without sending a message. Use
+synthetic providers to exercise both paths for any write. Never submit a live
+mutation twice to compare transports.
+
+In a managed worktree run
+`./scripts/worktree-test.sh -q api/src/tests/test_sernia_local_mcp*.py api/src/tests/test_sernia_google_mcp.py api/src/tests/test_shared_conversation_routes.py api/src/tests/test_sms_approvals.py api/src/tests/test_sernia_mcp_e2e.py`.
+The tests cover isolated callers, cancellation, typed results, web and SMS
+decisions, connector writes visible to chat, and a rolling restart.
+
 ## Sernia Relay
 
 [Enable the team agent](../agent_messaging/README.md) to make these tools available.
@@ -35,9 +98,9 @@ SMS and contact management via the OpenPhone API, bridged through FastMCP.
 
 | Function | Purpose |
 |----------|---------|
-| `SmsRouting` | Dataclass — resolved routing (contact, phone ID, line name, is_internal) |
+| `SmsRouting` | Contact ID, unit, internal status and sender line |
 | `resolve_sms_routing(phone, client)` | Resolves phone → contact, determines internal/external, selects phone ID |
-| `GroupSmsRouting` | Dataclass — resolved group routing (per-recipient routings, all_internal / has_external / is_mixed flags, phone ID, line name) |
+| `GroupSmsRouting` | Ordered contacts and units, deduplicated phones, internal status and sender line |
 | `resolve_group_sms_routing(phones, client)` | Resolves a recipient list for a group text: dedupes, enforces 2–10 unique recipients, blocks non-contacts, selects the line (all-internal → AI line; any external → shared team number) |
 | `execute_sms(client, phone, message, ...)` | Sends an SMS via Quo API — `phone` may be a single number or a list (group text, one shared thread) |
 
@@ -68,7 +131,7 @@ Routing for group sends (`resolve_group_sms_routing`):
 - **Mixed internal + external** → hard-blocked deterministically — a mixed group would expose internal team numbers to external recipients. Approval cannot override; a group is always all-internal or all-external.
 - **Cross-unit tenants** → hard-blocked deterministically (gate 5 above); approval cannot override.
 
-The same group support (same tool name, same gates) is mirrored in the standalone MCP server at `apps/sernia_mcp` — `quo_send_sms` accepts `str | list[str]` with the group approval card, backed by `resolve_group_sms_routing_core` / `send_group_sms_core`.
+The connector uses the same recipient rules and chunk delivery. It requires a review card for every free-form text, including internal messages. Both clients refresh contacts when resuming an approval. The connector checks the reviewed contact and routing snapshot. An approved external send in chat cannot switch to the AI line.
 
 To message multiple people *privately*, the agent calls `send_sms` once per recipient instead of passing a list.
 
@@ -78,7 +141,7 @@ The group-conversation lookup used by the read tools (`_find_group_conversation`
 
 ### Auto-Splitting
 
-Messages between 500–1000 chars are auto-split into multiple SMS at sentence/newline boundaries by `split_sms()` in `quo_tools.py`. The splitting logic tries to break at (in priority order): sentence-ending punctuation, newlines, spaces, then hard cut. This applies to all SMS paths: tool calls, AI SMS replies, and post-approval replies.
+The shared [SMS transport](../../../../apps/sernia_mcp/src/sernia_mcp/core/quo/send_sms.py) splits long messages at sentence boundaries, newlines, spaces or the 500-character limit. A group receives each part on one thread. Only a positive receipt for every part allows hidden context to be saved. Group context uses the thread on the sending line.
 
 ### Hidden Context Seeding
 
@@ -125,7 +188,7 @@ The `_get_contact_unit()` helper extracts this as a `(property, unit)` tuple, re
 - **get_call_details** — Fetches a Quo call's summary + transcript in one shot, rendered as markdown (`# Call <id>` → metadata → `## Summary` → `### Next Steps` → `## Transcript`). Speaker turns are attributed by phone→contact lookup, with a `(team)` tag when the speaker is on Sernia's side. Transcript truncates at `transcript_max_chars` (default 4000) and tells the caller how to extend.
 - **update_contact** — Safe read-merge-write contact update. Fetches the full contact first, merges only the provided fields, then sends the complete payload to Quo. Works around Quo's PATCH bug that clears omitted fields. Requires HITL approval.
 - **quo_list_tasks / quo_get_task / quo_create_task / quo_update_task / quo_delete_task** — Choose Quo explicitly for a task, or refer to an existing Quo task. ClickUp is the default. Create org-wide tasks or attach one inbox, conversation, or activity. Updates support text, completion, assignment, due date, and conversation links. Deletion requires human approval.
-- **create_contact** — Create a new Quo contact. No approval required.
+- **create_contact** — Both clients require approval for new internal contacts. Their numbers may gain Sernia AI access by SMS. Review every number. Ordinary external contacts are still created immediately.
 - **MCP-bridged tools** — `deleteContact_v1`, `getContactCustomFields_v1`, `listCalls_v1`, `getCallById_v1`. Contact deletes require HITL approval. The native `getCallSummary_v1` and `getCallTranscript_v1` tools are intentionally **not** kept — `get_call_details` subsumes them with a curated, lower-token output.
 
 ### Calls in Conversation Threads

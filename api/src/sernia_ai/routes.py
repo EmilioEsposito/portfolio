@@ -156,6 +156,7 @@ async def chat_sernia(
         if handed_off is None:
             raise HTTPException(404, "That lead conversation was not found.")
 
+    verified_email = _sernia_email(user)
     prior = (existing.metadata_ or {}) if existing else {}
     history = await get_conversation_messages(
         conversation_id,
@@ -198,7 +199,7 @@ async def chat_sernia(
         request_id=request_id,
         clerk_user_id=user.id,
         user_name=_display_name(user),
-        user_email=_sernia_email(user),
+        user_email=verified_email,
         db_msg_count=len(history),
         _tags=["trigger:user"],
     )
@@ -207,7 +208,7 @@ async def chat_sernia(
         conversation_id=conversation_id,
         user_identifier=user.id,
         user_name=_display_name(user),
-        user_email=_sernia_email(user),
+        user_email=verified_email,
         modality="web_chat",
         workspace_path=WORKSPACE_PATH,
         relay_request=reply_context({**prior, **decline}),

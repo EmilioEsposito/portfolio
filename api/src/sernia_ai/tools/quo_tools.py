@@ -25,18 +25,15 @@ Core routing and sending logic (``SmsRouting``, ``resolve_sms_routing``,
 exposed at module level for reuse by scheduling tools.
 """
 
-import json
 import os
 import re
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Literal
 
 import httpx
 import logfire
 from fastmcp import FastMCP
 from fastmcp.server.providers.openapi import MCPType, RouteMap
-from pydantic import BaseModel, Field
 from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
@@ -47,8 +44,25 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.toolsets import CombinedToolset
+from sernia_mcp.core.errors import ExternalServiceError, NotFoundError, ValidationError
+from sernia_mcp.core.quo import contacts as threads
+from sernia_mcp.core.quo import tasks
+from sernia_mcp.core.quo.contact_writes import (
+    ContactWrites,
+    CustomField,
+    Email,
+    NewContact,
+    PhoneNumber,
+    _build_contact_payload,
+)
+from sernia_mcp.core.quo.contacts import _fetch_group_messages as _fetch_group_messages
+from sernia_mcp.core.quo.reads import QuoContactReads
+from sernia_mcp.core.quo.send_sms import SmsDelivery, SmsDirectory
+from sernia_mcp.core.quo.send_sms import contact_display_name as _contact_display_name
+from sernia_mcp.core.quo.send_sms import split_sms as split_sms
+from sernia_mcp.core.types import GroupSmsRouting, SmsResult, SmsRouting
 
-from api.src.open_phone import tasks, tenants
+from api.src.open_phone import tenants
 from api.src.open_phone.service import (
     find_contact_by_phone,
     get_all_contacts,
@@ -60,10 +74,10 @@ from api.src.sernia_ai.config import (
     QUO_SERNIA_AI_PHONE_ID,
     QUO_SHARED_EXTERNAL_PHONE_ID,
     SMS_MAX_LENGTH,
-    SMS_SPLIT_THRESHOLD,
 )
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import log_tool_error
+from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils import team_links
 from api.src.utils.fuzzy_json import fuzzy_filter_json
 
@@ -71,13 +85,6 @@ OPENPHONE_SPEC_URL = (
     "https://openphone-public-api-prod.s3.us-west-2.amazonaws.com"
     "/public/openphone-public-api-v1-prod.json"
 )
-
-# OpenPhone's list endpoints (``/v1/messages``, ``/v1/calls``) cap ``maxResults``
-# at 100 per page; anything higher is rejected with an HTTP 400. Tool callers
-# (the agent) pick ``max_results`` freely, so clamp before building the request
-# to avoid an error-level 400 span (which trips the "Error-level records" alert)
-# followed by a self-correcting retry.
-OPENPHONE_MAX_RESULTS_PER_PAGE = 100
 
 # MCP-generated tools that mutate data and require human approval.
 # createContact_v1 / updateContactById_v1 replaced by custom tools with
@@ -262,163 +269,84 @@ _filter_tenants_by_property_unit = tenants.filter_tenants_by_property_unit
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class SmsRouting:
-    """Resolved SMS routing — determines phone line and approval requirement."""
+def _sms_directory(client: httpx.AsyncClient, conversation_id: str) -> SmsDirectory:
+    async def lookup(phone: str) -> dict | None:
+        try:
+            return await find_contact_by_phone(phone, client)
+        except httpx.HTTPError as exc:
+            log_tool_error("send_sms", exc, conversation_id=conversation_id)
+            detail = (
+                f"HTTP {exc.response.status_code}"
+                if isinstance(exc, httpx.HTTPStatusError)
+                else str(exc)
+            )
+            raise ExternalServiceError(f"Error looking up contact for {phone}: {detail}") from exc
 
-    contact: dict
-    contact_name: str
-    is_internal: bool
-    from_phone_id: str  # QUO_SERNIA_AI_PHONE_ID or QUO_SHARED_EXTERNAL_PHONE_ID
-    line_name: str  # "Sernia AI" or "Sernia Capital Team"
-
-
-def _contact_display_name(contact: dict, phone: str) -> str:
-    """Build a display name from a Quo contact."""
-    first = contact.get("defaultFields", {}).get("firstName") or ""
-    last = contact.get("defaultFields", {}).get("lastName") or ""
-    return f"{first} {last}".strip() or phone
+    return SmsDirectory(
+        lookup, _is_internal_contact, QUO_SERNIA_AI_PHONE_ID, QUO_SHARED_EXTERNAL_PHONE_ID
+    )
 
 
 async def resolve_sms_routing(
-    phone: str,
-    client: httpx.AsyncClient,
-    conversation_id: str = "",
+    phone: str, client: httpx.AsyncClient, conversation_id: str = ""
 ) -> SmsRouting | str:
-    """Resolve a phone number to SMS routing parameters.
-
-    Returns SmsRouting on success, or an error string if the recipient
-    cannot be resolved or is not a Quo contact.
-    """
+    """Resolve a 1:1 send or return the agent's text error."""
     try:
-        contact = await find_contact_by_phone(phone, client)
-    except httpx.HTTPStatusError as exc:
-        log_tool_error("send_sms", exc, conversation_id=conversation_id)
-        return f"Error looking up contact for {phone}: HTTP {exc.response.status_code}"
-    except httpx.HTTPError as exc:
-        log_tool_error("send_sms", exc, conversation_id=conversation_id)
-        return f"Error looking up contact for {phone}: {exc}"
-
-    if contact is None:
-        logfire.warn("sms blocked: recipient not in Quo", to=phone)
-        return (
-            f"Blocked: {phone} is not a Quo contact. "
-            "Messages can only be sent to numbers stored in Quo."
-        )
-
-    is_internal = _is_internal_contact(contact)
-    return SmsRouting(
-        contact=contact,
-        contact_name=_contact_display_name(contact, phone),
-        is_internal=is_internal,
-        from_phone_id=QUO_SERNIA_AI_PHONE_ID if is_internal else QUO_SHARED_EXTERNAL_PHONE_ID,
-        line_name="Sernia AI" if is_internal else "Sernia Capital Team",
-    )
-
-
-@dataclass
-class GroupSmsRouting:
-    """Resolved routing for a group SMS (one shared thread, 2+ recipients).
-
-    Groups are either all-internal or all-external — mixing internal and
-    external recipients in one group is hard-blocked at resolution time
-    (see ``resolve_group_sms_routing``). Line selection: an all-internal
-    group sends from the AI line (no approval); an all-external group
-    sends from the shared team number and requires HITL approval.
-    """
-
-    routings: list[SmsRouting]
-    phones: list[str]  # deduped, original order preserved
-    all_internal: bool
-    has_external: bool
-    from_phone_id: str
-    line_name: str
-
-    @property
-    def recipient_names(self) -> list[str]:
-        return [r.contact_name for r in self.routings]
+        return await _sms_directory(client, conversation_id).single(phone)
+    except (NotFoundError, ValidationError) as error:
+        return f"Blocked: {error}"
+    except ExternalServiceError as error:
+        return str(error)
 
 
 async def resolve_group_sms_routing(
-    phones: list[str],
-    client: httpx.AsyncClient,
-    conversation_id: str = "",
+    phones: list[str], client: httpx.AsyncClient, conversation_id: str = ""
 ) -> GroupSmsRouting | str:
-    """Resolve a list of phone numbers to group-SMS routing parameters.
+    """No approval can override contact, unit or group membership restrictions."""
+    try:
+        return await _sms_directory(client, conversation_id).group(phones)
+    except (NotFoundError, ValidationError) as error:
+        return f"Blocked: {error}"
+    except ExternalServiceError as error:
+        return str(error)
 
-    Returns GroupSmsRouting on success, or an error string when the group
-    is invalid — all of these are deterministic gates that approval cannot
-    override: fewer than 2 unique recipients, more than
-    ``GROUP_SMS_MAX_RECIPIENTS`` (the Quo API's per-message ``to`` limit),
-    any recipient that is not a Quo contact, tenants from different units
-    in one group, or a mix of internal and external recipients.
-    """
-    unique_phones = list(dict.fromkeys(phones))  # dedupe, keep order
-    if len(unique_phones) < 2:
-        return (
-            "Blocked: a group SMS needs at least 2 unique recipients. "
-            "For a single recipient, pass a plain phone number string."
-        )
-    if len(unique_phones) > GROUP_SMS_MAX_RECIPIENTS:
-        return (
-            f"Blocked: group SMS supports at most {GROUP_SMS_MAX_RECIPIENTS} "
-            f"recipients per message (got {len(unique_phones)}). Split into "
-            "smaller groups or use mass_text_tenants for building-wide notices."
-        )
 
-    routings: list[SmsRouting] = []
-    for phone in unique_phones:
-        routing = await resolve_sms_routing(phone, client, conversation_id)
-        if isinstance(routing, str):
-            return routing
-        routings.append(routing)
-
-    # Deterministic unit-isolation gate: tenants from different units must
-    # NEVER share a group thread — they would see each other's phone numbers.
-    # This blocks before the approval gate, so a human approval cannot
-    # override it. Contacts without Property/Unit fields (vendors, team) are
-    # not unit-bound and don't trigger this gate.
-    units: dict[tuple[str, str], list[str]] = {}
-    for r in routings:
-        if r.is_internal:
-            continue
-        cu = _get_contact_unit(r.contact)
-        if cu is not None:
-            units.setdefault(cu, []).append(r.contact_name)
-    if len(units) > 1:
-        desc = "; ".join(
-            f"{prop} Unit {unit}: {', '.join(names)}"
-            for (prop, unit), names in sorted(units.items())
-        )
-        return (
-            "Blocked: tenants from different units can never share a group "
-            f"thread ({desc}). Send one message per unit instead — or use "
-            "mass_text_tenants, which shards by unit automatically."
-        )
-
-    all_internal = all(r.is_internal for r in routings)
-    has_external = any(not r.is_internal for r in routings)
-
-    # Deterministic internal/external separation: a group can be all-internal
-    # or all-external, never a mix — a mixed group would expose internal team
-    # numbers to external recipients. Hard block; approval cannot override.
-    if has_external and not all_internal and any(r.is_internal for r in routings):
-        internal_names = ", ".join(r.contact_name for r in routings if r.is_internal)
-        external_names = ", ".join(r.contact_name for r in routings if not r.is_internal)
-        return (
-            "Blocked: internal team members and external contacts can never "
-            f"share a group thread (internal: {internal_names}; external: "
-            f"{external_names}). Send separate messages instead."
-        )
-
-    return GroupSmsRouting(
-        routings=routings,
-        phones=unique_phones,
-        all_internal=all_internal,
-        has_external=has_external,
-        from_phone_id=QUO_SERNIA_AI_PHONE_ID if all_internal else QUO_SHARED_EXTERNAL_PHONE_ID,
-        line_name="Sernia AI" if all_internal else "Sernia Capital Team",
+async def deliver_sms(
+    client: httpx.AsyncClient,
+    phone: str | list[str],
+    message: str,
+    from_phone_id: str,
+    line_name: str,
+    conversation_id: str = "",
+    tool_name: str = "send_sms",
+    *,
+    ctx: RunContext[SerniaDeps] | None = None,
+) -> SmsResult | str:
+    """Only a positive receipt for every part permits seeding hidden context."""
+    recipients = (phone,) if isinstance(phone, str) else tuple(phone)
+    # Existing scheduled jobs can contain longer texts. Their threshold
+    # applies per part. Immediate and bulk sends retain the 1,000-char cap.
+    delivery = SmsDelivery(
+        client,
+        recipients,
+        from_phone_id,
+        line_name,
+        max_length=None if tool_name == "scheduled_sms" and ctx is None else SMS_MAX_LENGTH,
     )
+    try:
+        if ctx is not None:
+            return await call_tool(ctx, delivery.quo_send_sms, to_phone=phone, message=message)
+        # Scheduled and bulk operations own their routing, gates and timing.
+        return await delivery.quo_send_sms(phone, message)
+    except (ExternalServiceError, ValidationError) as error:
+        log_tool_error(tool_name, error, conversation_id=conversation_id)
+        return str(error)
+
+
+def _sms_summary(receipt: SmsResult, group: bool) -> str:
+    parts = f" ({receipt.parts_sent} parts)" if receipt.parts_sent > 1 else ""
+    label = "Group message" if group else "Message"
+    return f"{label} sent to {receipt.to_phone} from {receipt.line_name}.{parts}"
 
 
 async def execute_sms(
@@ -430,23 +358,14 @@ async def execute_sms(
     conversation_id: str = "",
     tool_name: str = "send_sms",
 ) -> str:
-    """Send an SMS via Quo API, auto-splitting if over SMS_SPLIT_THRESHOLD.
-
-    ``phone`` may be a single number (1:1 thread) or a list of numbers —
-    the Quo API supports up to ``GROUP_SMS_MAX_RECIPIENTS`` recipients per
-    message, which land in one shared group thread.
-
-    Public API — used by send_sms tool and scheduling executor.
-    Delegates to ``_send_sms`` which handles chunking.
-    """
-    return await _send_sms(
-        client,
-        tool_name,
-        phone,
-        message,
-        from_phone_id,
-        line_name,
-        conversation_id,
+    """Direct adapter used for each independently approved bulk notification."""
+    result = await deliver_sms(
+        client, phone, message, from_phone_id, line_name, conversation_id, tool_name
+    )
+    return (
+        result
+        if isinstance(result, str)
+        else _sms_summary(result, isinstance(phone, list) and len(phone) > 1)
     )
 
 
@@ -472,103 +391,23 @@ def _build_phone_map(contacts: list[dict]) -> dict[str, str]:
             prefix = f"{prop}-{unit}"
             if prefix not in name:
                 name = f"{prefix} {name}"
-        for pn in c.get("defaultFields", {}).get("phoneNumbers", []):
-            val = pn.get("value")
+        for pn in c.get("defaultFields", {}).get("phoneNumbers", []) or []:
+            val = pn.get("value") if isinstance(pn, dict) else pn
             if val:
                 phone_map[val] = name
     return phone_map
 
 
-def _thread_phone_id(contacts: list[dict], phone: str) -> str:
-    """Use the same company-based line selection as SMS sending."""
-    for contact in contacts:
-        fields = contact.get("defaultFields", {})
-        if fields.get("company") != QUO_INTERNAL_COMPANY:
-            continue
-        if any(
-            (p.get("value") if isinstance(p, dict) else p) == phone
-            for p in fields.get("phoneNumbers", []) or []
-        ):
-            return QUO_SERNIA_AI_PHONE_ID
-    return QUO_SHARED_EXTERNAL_PHONE_ID
-
-
-def _line_name(phone_id: str) -> str:
-    return "Sernia AI Intern" if phone_id == QUO_SERNIA_AI_PHONE_ID else "Sernia Capital Team"
-
-
-def _is_done_conversation(conv: dict) -> bool:
-    """Check if a conversation is marked as done (snoozed 100+ years)."""
-    snoozed = conv.get("snoozedUntil")
-    if not snoozed:
-        return False
-    # OpenPhone marks "done" by snoozing 100 years into the future
-    try:
-        return snoozed[:4] > "2100"
-    except (TypeError, IndexError):
-        return False
-
-
-# Threads whose most recent activity is older than this are flagged as stale in
-# ``list_active_threads_impl``. Quo only auto-archives a thread when someone
-# marks it "done" (snoozed 100+ years); an un-actioned thread stays "active"
-# forever. Without an explicit age signal the agent has read a year-old message
-# as a fresh report — see the ``_relative_age`` docstring.
-STALE_THREAD_DAYS = 30
-
-
-def _parse_iso(created: str | None) -> datetime | None:
-    """Parse a Quo ISO-8601 timestamp to an aware UTC datetime, or None."""
-    if not created or not isinstance(created, str):
-        return None
-    try:
-        ts = datetime.fromisoformat(created.replace("Z", "+00:00"))
-    except (ValueError, TypeError):
-        return None
-    return ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts
-
-
-def _relative_age(created: str | None, now: datetime | None = None) -> str:
-    """Human-readable age of an ISO-8601 timestamp, e.g. "3 hours ago",
-    "2 days ago", "1 year ago". Returns "" when ``created`` can't be parsed.
-
-    Every activity timestamp the Quo read tools render is annotated with this
-    so the agent never has to diff raw ISO dates against "today" in its head.
-    That date math is exactly where it has failed before: a message dated
-    ``2025-07-23`` that says "leak this morning", surfaced on ``2026-07-23``
-    (an *exact* one-year collision), got logged as a brand-new maintenance
-    report. A literal "1 year ago" on the line removes that ambiguity.
-    """
-    ts = _parse_iso(created)
-    if ts is None:
-        return ""
-    now = now or datetime.now(UTC)
-    secs = (now - ts).total_seconds()
-    if secs < -60:
-        return "in the future"
-    minutes, hours = secs / 60, secs / 3600
-    days = hours / 24
-    if secs < 90:
-        return "just now"
-    if minutes < 90:
-        return f"{round(minutes)} minutes ago"
-    if hours < 36:
-        return f"{round(hours)} hours ago"
-    if days < 45:
-        return f"{round(days)} days ago"
-    if days < 365:
-        return f"{round(days / 30)} months ago"
-    years = round(days / 365)
-    return f"{years} year{'s' if years != 1 else ''} ago"
-
-
-def _ts(created: str | None, now: datetime | None = None) -> str:
-    """Render a timestamp with its relative age for a thread/activity line:
-    ``2025-07-23T08:58:00Z · 1 year ago``. Falls back to the raw value (or
-    ``?``) when the timestamp is missing or unparseable."""
-    label = created or "?"
-    age = _relative_age(created, now)
-    return f"{label} · {age}" if age else label
+def _contact_reads(client: httpx.AsyncClient) -> QuoContactReads:
+    return QuoContactReads(
+        client=client,
+        contacts=get_all_contacts,
+        fuzzy=fuzzy_filter_json,
+        phone_map=_build_phone_map,
+        timestamp=threads._ts,
+        call_tool_name="get_call_details",
+        trace_context=logfire.suppress_instrumentation,
+    )
 
 
 async def search_contacts_impl(
@@ -576,128 +415,7 @@ async def search_contacts_impl(
     query: str,
 ) -> str:
     """Core implementation of contact search (no RunContext dependency)."""
-    contacts = await get_all_contacts(client)
-    return fuzzy_filter_json(contacts, query, top_n=5)
-
-
-def _format_call_snippet(call: dict) -> str:
-    """One-line snippet for a call activity, including the call ID so the agent
-    can pass it to ``get_call_details`` for the summary + transcript."""
-    direction = call.get("direction") or "?"
-    duration = call.get("duration")
-    status = call.get("status") or ""
-    dur_str = f"{duration}s" if isinstance(duration, int) else "?s"
-    bits = [direction, dur_str]
-    if status and status != "completed":
-        bits.append(status)
-    return f"Call ({', '.join(bits)}) — Call ID {call.get('id', '?')}"
-
-
-async def _fetch_latest_message(
-    client: httpx.AsyncClient,
-    phone: str,
-    phone_number_id: str = QUO_SHARED_EXTERNAL_PHONE_ID,
-) -> dict | None:
-    """Fetch the most recent SMS for a phone on the selected line."""
-    try:
-        resp = await client.get(
-            "/v1/messages",
-            params={
-                "phoneNumberId": phone_number_id,
-                "participants": phone,
-                "maxResults": "1",
-            },
-        )
-        resp.raise_for_status()
-    except httpx.HTTPError:
-        return None
-    msgs = resp.json().get("data", [])
-    return msgs[0] if msgs else None
-
-
-async def _fetch_latest_call(
-    client: httpx.AsyncClient,
-    phone: str,
-    phone_number_id: str = QUO_SHARED_EXTERNAL_PHONE_ID,
-) -> dict | None:
-    """Fetch the most recent call for a phone on the selected line."""
-    try:
-        resp = await client.get(
-            "/v1/calls",
-            params={
-                "phoneNumberId": phone_number_id,
-                "participants": phone,
-                "maxResults": "1",
-            },
-        )
-        resp.raise_for_status()
-    except httpx.HTTPError:
-        return None
-    calls = resp.json().get("data", [])
-    return calls[0] if calls else None
-
-
-async def _fetch_message_by_id(
-    client: httpx.AsyncClient,
-    activity_id: str,
-) -> dict | None:
-    # Suppress instrumentation: this is a probe call that may return 404/400
-    # when the ID is a call, not a message. Expected failures shouldn't log.
-    with logfire.suppress_instrumentation():
-        try:
-            resp = await client.get(f"/v1/messages/{activity_id}")
-            resp.raise_for_status()
-        except httpx.HTTPError:
-            return None
-    return resp.json().get("data")
-
-
-async def _fetch_call_by_id(
-    client: httpx.AsyncClient,
-    activity_id: str,
-) -> dict | None:
-    # Suppress instrumentation: this is a probe call that may return 404/400
-    # when the ID is a message, not a call. Expected failures shouldn't log.
-    with logfire.suppress_instrumentation():
-        try:
-            resp = await client.get(f"/v1/calls/{activity_id}")
-            resp.raise_for_status()
-        except httpx.HTTPError:
-            return None
-    return resp.json().get("data")
-
-
-async def _fetch_activity_by_id(
-    client: httpx.AsyncClient,
-    activity_id: str,
-) -> dict | None:
-    """Fetch a Quo activity (message or call) by its ``AC...`` ID.
-
-    Both share the same ID prefix and the conversation object exposes only
-    ``lastActivityId`` (no type marker), so we probe both endpoints in
-    parallel and return whichever succeeds. Also useful as a fallback when
-    group history is temporarily unavailable.
-    """
-    import asyncio
-
-    msg, call = await asyncio.gather(
-        _fetch_message_by_id(client, activity_id),
-        _fetch_call_by_id(client, activity_id),
-    )
-    if call is not None:
-        # Calls have a ``duration`` field; messages don't. Be defensive in
-        # case both endpoints accidentally accept the same ID.
-        return call | {"_kind": "call"}
-    if msg is not None:
-        return msg | {"_kind": "message"}
-    return None
-
-
-# ---------------------------------------------------------------------------
-# Group thread workaround — read from open_phone_events webhook table
-# ---------------------------------------------------------------------------
-# Webhook history is a fallback for group API failures and indexing delays.
-# Keep the same normalized activity shape as the current Quo messages API.
+    return await _contact_reads(client).quo_search_contacts(query)
 
 
 async def _fetch_group_thread_from_events_table(
@@ -771,436 +489,46 @@ async def _fetch_group_thread_from_events_table(
     return activities[-max_results:]
 
 
-def _render_group_thread_from_db(
-    activities: list[dict],
-    participants: list[str],
-    phone_map: dict[str, str],
-    now: datetime | None = None,
-) -> str:
-    """Format a sequence of group-thread activities (from the events table)
-    as a single chronological thread, similar to ``_render_thread`` but
-    aware that messages can have multiple recipients."""
-    now = now or datetime.now(UTC)
-    lines: list[str] = []
-    msg_count = sum(1 for a in activities if a.get("_kind") == "message")
-    call_count = sum(1 for a in activities if a.get("_kind") == "call")
-    label = ", ".join(
-        f"{phone_map.get(p, p)} ({p})" if phone_map.get(p, p) != p else p for p in participants
-    )
-    lines.append(
-        f"Group thread with {label} — "
-        f"{msg_count} message{'s' if msg_count != 1 else ''}, "
-        f"{call_count} call{'s' if call_count != 1 else ''}\n"
-    )
-
-    for item in activities:
-        created = _ts(item.get("createdAt"), now)
-        if item.get("_kind") == "call":
-            direction = item.get("direction") or "?"
-            dur = item.get("duration")
-            dur_str = f"{dur}s" if isinstance(dur, int) else "?s"
-            lines.append(
-                f"[{created}] CALL ({direction}, {dur_str}) — Call ID {item.get('id', '?')}"
-            )
-        else:
-            sender_phone = item.get("from") or ""
-            sender_name = phone_map.get(sender_phone, sender_phone) if sender_phone else "?"
-            to_phones = item.get("to") or []
-            to_names = ", ".join(
-                phone_map.get(p, p) if phone_map.get(p, p) != p else p for p in to_phones
-            )
-            text = (item.get("text") or "(no text)")[:500]
-            lines.append(f"[{created}]{_message_ids(item)} {sender_name} → {to_names}: {text}")
-
-    return "\n".join(lines)
-
-
-async def _fetch_group_messages(
-    client: httpx.AsyncClient,
-    conversation: dict,
-    participants: list[str],
-    max_results: int,
-) -> list[dict] | None:
-    """Read a group using Quo's repeated, unbracketed participants filter.
-
-    Since June 18, 2026 Quo supports group history and returns conversationId.
-    Reject mismatched results instead of mistaking a 1:1 thread for the group.
-    None means unavailable/untrusted; [] means a successful empty response.
-    """
-    if not conversation.get("id") or not conversation.get("phoneNumberId"):
-        return None
-    params = [
-        ("phoneNumberId", conversation["phoneNumberId"]),
-        ("maxResults", str(max(1, min(max_results, 100)))),
-        *(("participants", p) for p in sorted(set(participants))),
-    ]
+async def _history_events(conversation_id: str, max_results: int) -> list[dict]:
     try:
-        response = await client.get("/v1/messages", params=params)
-        response.raise_for_status()
-    except httpx.HTTPError:
-        return None
-    messages = response.json().get("data", [])
-    if any(m.get("conversationId") != conversation["id"] for m in messages):
-        return None
-    return sorted(
-        (m | {"_kind": "message"} for m in messages),
-        key=lambda m: m.get("createdAt", ""),
-    )
+        return await _fetch_group_thread_from_events_table(conversation_id, max_results=max_results)
+    except Exception:
+        logfire.exception(
+            "group thread: db fetch failed, falling back to lastActivityId", conv_id=conversation_id
+        )
+        return []
 
 
 async def _find_group_conversation(
-    client: httpx.AsyncClient,
-    participants: list[str],
-    phone_number_id: str | None = None,
+    client: httpx.AsyncClient, participants: list[str], phone_number_id: str | None = None
 ) -> dict | None:
-    """Find the OpenPhone conversation whose participants exactly match
-    the given set (regardless of ordering). Returns None if none found.
-    Pages through up to 5 pages of conversations (~500) per line — enough
-    for an active inbox of any realistic size.
-
-    Searches the shared team number first, then the AI line: all-internal
-    group texts are created on the AI line (see ``resolve_group_sms_routing``),
-    so a shared-line-only lookup would never find them.
-    """
-    target = frozenset(participants)
-    phone_ids = (
-        (phone_number_id,)
-        if phone_number_id
-        else (QUO_SHARED_EXTERNAL_PHONE_ID, QUO_SERNIA_AI_PHONE_ID)
+    return await threads._find_group_conversation(
+        client,
+        participants,
+        phone_number_id,
+        lines=(QUO_SHARED_EXTERNAL_PHONE_ID, QUO_SERNIA_AI_PHONE_ID),
     )
-    for phone_id in phone_ids:
-        page_token: str | None = None
-        for _ in range(5):
-            params: list[tuple[str, str]] = [
-                ("phoneNumbers", phone_id),
-                ("maxResults", "100"),
-            ]
-            if page_token:
-                params.append(("pageToken", page_token))
-            try:
-                resp = await client.get("/v1/conversations", params=params)
-                resp.raise_for_status()
-            except httpx.HTTPError:
-                break  # try the next line rather than giving up entirely
-            data = resp.json()
-            for conv in data.get("data", []):
-                if frozenset(conv.get("participants") or []) == target:
-                    return conv
-            page_token = data.get("nextPageToken")
-            if not page_token:
-                break
-    return None
+
+
+def _thread_reads(client: httpx.AsyncClient) -> threads.QuoThreads:
+    return threads.QuoThreads(
+        client,
+        get_all_contacts,
+        _build_phone_map,
+        _find_group_conversation,
+        QUO_SHARED_EXTERNAL_PHONE_ID,
+        QUO_SERNIA_AI_PHONE_ID,
+        QUO_INTERNAL_COMPANY,
+        events=_history_events,
+        trace_context=logfire.suppress_instrumentation,
+        clock=lambda: datetime.now(UTC),
+    )
 
 
 async def list_active_threads_impl(
-    client: httpx.AsyncClient,
-    max_results: int = 20,
-    updated_after_days: int | None = None,
+    client: httpx.AsyncClient, max_results: int = 20, updated_after_days: int | None = None
 ) -> str:
-    """Core implementation of active threads listing (no RunContext dependency).
-
-    Scans both the shared team and AI lines: returns non-done conversations, sorted by
-    most recent activity.  An optional ``updated_after_days`` narrows the window.
-
-    For each thread, the snippet line shows whichever activity is more recent —
-    SMS or call. Call snippets include the call ID so the agent can pass it to
-    ``get_call_details`` for the summary + transcript.
-    """
-    # Paginate through results to collect enough active threads.
-    # ~95% of conversations are "done" (snoozed 100yr), so we must page past them.
-    active: list[dict] = []
-    page_token: str | None = None
-    max_pages = 5  # safety limit
-
-    for _ in range(max_pages):
-        params: list[tuple[str, str]] = [
-            ("phoneNumbers", QUO_SHARED_EXTERNAL_PHONE_ID),
-            ("phoneNumbers", QUO_SERNIA_AI_PHONE_ID),
-            ("maxResults", "100"),
-            ("excludeInactive", "true"),
-        ]
-        if updated_after_days is not None:
-            cutoff = (datetime.now(UTC) - timedelta(days=updated_after_days)).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            )
-            params.append(("updatedAfter", cutoff))
-        if page_token:
-            params.append(("pageToken", page_token))
-
-        try:
-            resp = await client.get("/v1/conversations", params=params)
-            resp.raise_for_status()
-        except httpx.HTTPError as exc:
-            return f"Error fetching conversations: {exc}"
-
-        data = resp.json()
-        for conv in data.get("data", []):
-            if not _is_done_conversation(conv):
-                active.append(conv)
-
-        page_token = data.get("nextPageToken")
-        if not page_token:
-            break
-
-    # Sort by most recent activity
-    active.sort(key=lambda c: c.get("lastActivityAt", ""), reverse=True)
-    conversations = active[:max_results]
-
-    if not conversations:
-        return "No active conversation threads found."
-
-    contacts = await get_all_contacts(client)
-    phone_map = _build_phone_map(contacts)
-
-    # Resolve group snippets by lastActivityId so they cannot accidentally
-    # display a participant's private 1:1 conversation.
-    import asyncio
-
-    async def _fetch_snippet_1to1(phone: str, phone_id: str) -> dict | None:
-        msg, call = await asyncio.gather(
-            _fetch_latest_message(client, phone, phone_id),
-            _fetch_latest_call(client, phone, phone_id),
-            return_exceptions=False,
-        )
-        if msg and call:
-            return (
-                msg | {"_kind": "message"}
-                if msg.get("createdAt", "") >= call.get("createdAt", "")
-                else call | {"_kind": "call"}
-            )
-        if call:
-            return call | {"_kind": "call"}
-        if msg:
-            return msg | {"_kind": "message"}
-        return None
-
-    async def _fetch_snippet_for_conv(conv: dict) -> dict | None:
-        participants = conv.get("participants") or []
-        if len(participants) > 1:
-            last_id = conv.get("lastActivityId")
-            if last_id:
-                return await _fetch_activity_by_id(client, last_id)
-            return None
-        if participants:
-            return await _fetch_snippet_1to1(
-                participants[0], conv.get("phoneNumberId") or QUO_SHARED_EXTERNAL_PHONE_ID
-            )
-        return None
-
-    snippet_results = await asyncio.gather(
-        *(_fetch_snippet_for_conv(c) for c in conversations),
-        return_exceptions=True,
-    )
-    # Index by conversation id so we don't lose group-thread snippets to
-    # phone-key collisions when two conversations share a participant.
-    snippet_map: dict[str, dict] = {}
-    for conv, result in zip(conversations, snippet_results, strict=False):
-        if isinstance(result, dict):
-            snippet_map[conv.get("id", "")] = result
-
-    now = datetime.now(UTC)
-    lines: list[str] = []
-    stale_count = 0
-    for conv in conversations:
-        participants = conv.get("participants", [])
-        last_activity = conv.get("lastActivityAt", "?")
-        conv_id = conv.get("id", "?")
-
-        # A thread only leaves the Quo "active" set when someone marks it
-        # "done"; nothing ages out on its own. Flag threads whose newest
-        # activity is older than STALE_THREAD_DAYS so the agent doesn't treat
-        # a long-dormant thread as something that needs attention right now.
-        last_ts = _parse_iso(last_activity if last_activity != "?" else None)
-        is_stale = last_ts is not None and (now - last_ts) > timedelta(days=STALE_THREAD_DAYS)
-        if is_stale:
-            stale_count += 1
-        stale_prefix = "⚠️ STALE — " if is_stale else ""
-
-        enriched = []
-        for phone in participants:
-            name = phone_map.get(phone, phone)
-            enriched.append(f"{name} ({phone})" if name != phone else phone)
-
-        snippet_line = ""
-        latest = snippet_map.get(conv_id)
-        if latest:
-            if latest.get("_kind") == "call":
-                snippet_line = f"\n  Snippet: {_format_call_snippet(latest)}"
-            else:
-                direction = latest.get("direction", "")
-                text = latest.get("text") or latest.get("body") or ""
-                if text:
-                    preview = text[:80] + "..." if len(text) > 80 else text
-                    if direction == "outgoing":
-                        snippet_line = f"\n  Snippet: You: {preview}"
-                    else:
-                        sender_phone = latest.get("from_") or latest.get("from") or ""
-                        sender_label = (
-                            phone_map.get(sender_phone, sender_phone).split(" (")[0]
-                            if sender_phone
-                            else "Them"
-                        )
-                        snippet_line = f"\n  Snippet: {sender_label}: {preview}"
-
-        lines.append(
-            f"{stale_prefix}Thread: {', '.join(enriched)}{snippet_line}\n"
-            f"  Last activity: {_ts(last_activity if last_activity != '?' else None, now)}\n"
-            f"  Conversation ID: {conv_id}\n"
-            f"  Inbox: {_line_name(conv.get('phoneNumberId') or QUO_SHARED_EXTERNAL_PHONE_ID)}"
-        )
-
-    header = f"Active threads ({len(conversations)}):"
-    if page_token:
-        header += "\nPartial inbox scan (500 conversations); narrow updated_after_days before concluding nothing needs attention."
-    if stale_count:
-        header += (
-            f"\n\n⚠️ {stale_count} of these thread{'s' if stale_count != 1 else ''} "
-            f"had no activity in over {STALE_THREAD_DAYS} days (marked STALE below). "
-            "Their newest message is old — do NOT treat it as a new report. Check the "
-            "'Last activity' age before acting, and open the thread only to follow up "
-            "on something genuinely unresolved."
-        )
-    return f"{header}\n\n" + "\n\n".join(lines)
-
-
-async def _fetch_one_to_one_thread(
-    client: httpx.AsyncClient,
-    phone_number: str,
-    max_results: int,
-    phone_number_id: str = QUO_SHARED_EXTERNAL_PHONE_ID,
-) -> tuple[list[dict], list[dict]] | str:
-    """Fetch SMS + call list for a single phone (1:1 thread).
-
-    Returns ``(messages, calls)`` on success, or an error string on failure.
-    """
-    import asyncio
-
-    # OpenPhone rejects maxResults > 100 with a 400; clamp so any caller-chosen
-    # value stays within the API's per-page limit.
-    page_size = max(1, min(max_results, OPENPHONE_MAX_RESULTS_PER_PAGE))
-
-    async def _fetch(path: str) -> dict:
-        resp = await client.get(
-            path,
-            params={
-                "phoneNumberId": phone_number_id,
-                "participants": phone_number,
-                "maxResults": str(page_size),
-            },
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    try:
-        msg_data, call_data = await asyncio.gather(
-            _fetch("/v1/messages"),
-            _fetch("/v1/calls"),
-        )
-    except httpx.HTTPError as exc:
-        return f"Error fetching thread for {phone_number}: {exc}"
-
-    return msg_data.get("data", []), call_data.get("data", [])
-
-
-def _message_ids(item: dict) -> str:
-    """Identify the source SMS and thread for Quo task links."""
-    labels = []
-    if isinstance(activity_id := item.get("id"), str) and activity_id.startswith("AC"):
-        labels.append(f"Message ID {activity_id}")
-    if conversation_id := item.get("conversationId"):
-        labels.append(f"Conversation ID {conversation_id}")
-    return f" [{' · '.join(labels)}]" if labels else ""
-
-
-def _render_thread(
-    messages: list[dict],
-    calls: list[dict],
-    contact_name: str,
-    phone_number: str,
-    phone_map: dict[str, str],
-    *,
-    header_prefix: str = "Thread with",
-    now: datetime | None = None,
-) -> str:
-    """Render a chronological thread (SMS + calls interleaved)."""
-    now = now or datetime.now(UTC)
-    items: list[tuple[str, dict]] = [("message", m) for m in messages] + [
-        ("call", c) for c in calls
-    ]
-    items.sort(key=lambda kv: kv[1].get("createdAt", ""))
-
-    lines: list[str] = [
-        f"{header_prefix} {contact_name} ({phone_number}) — "
-        f"{len(messages)} message{'s' if len(messages) != 1 else ''}, "
-        f"{len(calls)} call{'s' if len(calls) != 1 else ''}\n"
-    ]
-
-    for kind, item in items:
-        created = _ts(item.get("createdAt"), now)
-        if kind == "call":
-            direction = item.get("direction", "?")
-            duration = item.get("duration")
-            dur_str = f"{duration}s" if isinstance(duration, int) else "?s"
-            status = item.get("status") or ""
-            status_str = f", {status}" if status and status != "completed" else ""
-            arrow = (
-                f"{contact_name} → Sernia Capital"
-                if direction == "incoming"
-                else f"Sernia Capital → {contact_name}"
-            )
-            lines.append(
-                f"[{created}] CALL {arrow} ({direction}, {dur_str}{status_str}) "
-                f"— Call ID {item.get('id', '?')}"
-            )
-        else:
-            direction = item.get("direction", "?")
-            text = item.get("text") or item.get("body") or "(no text)"
-            sender_phone = item.get("from_") or item.get("from", "?")
-
-            if direction == "outgoing":
-                sender_name = "Sernia Capital"
-                recipient_name = contact_name
-            else:
-                sender_name = (
-                    phone_map.get(sender_phone, sender_phone)
-                    if isinstance(sender_phone, str)
-                    else "?"
-                )
-                recipient_name = "Sernia Capital"
-
-            if len(text) > 500:
-                text = text[:500] + "..."
-
-            lines.append(
-                f"[{created}]{_message_ids(item)} {sender_name} → {recipient_name}: {text}"
-            )
-
-    return "\n".join(lines)
-
-
-def _format_group_activity_line(
-    item: dict,
-    phone_map: dict[str, str],
-    now: datetime | None = None,
-) -> str:
-    """Render a single group-thread activity (message or call) as one line."""
-    created = _ts(item.get("createdAt"), now)
-    if item.get("_kind") == "call":
-        direction = item.get("direction", "?")
-        duration = item.get("duration")
-        dur_str = f"{duration}s" if isinstance(duration, int) else "?s"
-        return f"[{created}] CALL ({direction}, {dur_str}) — Call ID {item.get('id', '?')}"
-    text = (item.get("text") or item.get("body") or "(no text)")[:500]
-    sender_phone = item.get("from_") or item.get("from") or ""
-    sender_name = (
-        phone_map.get(sender_phone, sender_phone) if isinstance(sender_phone, str) else "?"
-    )
-    to_phones = item.get("to") or []
-    to_names = ", ".join(phone_map.get(p, p) if phone_map.get(p, p) != p else p for p in to_phones)
-    return f"[{created}]{_message_ids(item)} {sender_name} → {to_names}: {text}"
-
-
-_E164_RE = re.compile(r"\+[1-9]\d{7,14}")
+    return await _thread_reads(client).quo_list_active_sms_threads(max_results, updated_after_days)
 
 
 async def get_thread_messages_impl(
@@ -1209,173 +537,7 @@ async def get_thread_messages_impl(
     max_results: int = 20,
     inbox: Literal["team", "ai"] | None = None,
 ) -> str:
-    """Core implementation of thread retrieval (no RunContext dependency).
-
-    Returns SMS messages **and calls** interleaved in chronological order.
-
-    Accepts either a single phone (1:1 thread) or a list of phones (group
-    thread). Group history comes from the Quo messages API, verified against
-    the conversation ID. Webhook history is the fallback during API failures
-    or indexing delays; last activity and labeled 1:1 context are the final fallback.
-
-    Call entries include the call ID — pass it to ``get_call_details`` for
-    the summary + transcript.
-    """
-    import asyncio
-
-    participants_in: list[str] = (
-        [phone_number] if isinstance(phone_number, str) else list(phone_number)
-    )
-    if len(participants_in) == 0:
-        return "No phone numbers provided."
-
-    # Reject malformed numbers before calling Quo, which answers them with a
-    # 400 that surfaces as an error-level span. Agents occasionally pass
-    # truncated or placeholder values (e.g. "+141234?").
-    invalid = sorted({p for p in participants_in if not _E164_RE.fullmatch(p)})
-    if invalid:
-        return (
-            f"Invalid phone number(s): {', '.join(invalid)}. "
-            'Use full E.164 format, e.g. "+14125551234". '
-            "Look the number up with quo_search_contacts or quo_list_active_sms_threads "
-            "instead of guessing."
-        )
-
-    contacts = await get_all_contacts(client)
-    phone_map = _build_phone_map(contacts)
-
-    # Deduplicate + sort so that [A, B] and [B, A] produce byte-identical
-    # output. The OpenPhone conversation lookup is already order-insensitive
-    # (frozenset match), but the rendered labels and per-participant sections
-    # would otherwise vary by input order.
-    participants_in = sorted(set(participants_in))
-
-    if len(participants_in) == 1:
-        only_phone = participants_in[0]
-        phone_id = {"team": QUO_SHARED_EXTERNAL_PHONE_ID, "ai": QUO_SERNIA_AI_PHONE_ID}.get(
-            inbox
-        ) or _thread_phone_id(contacts, only_phone)
-        result = await _fetch_one_to_one_thread(client, only_phone, max_results, phone_id)
-        if isinstance(result, str):
-            return result
-        messages, calls = result
-        if not messages and not calls:
-            return f"No messages or calls found with {only_phone}."
-        return f"Inbox: {_line_name(phone_id)}\n" + _render_thread(
-            messages,
-            calls,
-            phone_map.get(only_phone, only_phone),
-            only_phone,
-            phone_map,
-        )
-
-    # ---- Group thread path ----
-    conv = await _find_group_conversation(
-        client,
-        participants_in,
-        {"team": QUO_SHARED_EXTERNAL_PHONE_ID, "ai": QUO_SERNIA_AI_PHONE_ID}.get(inbox),
-    )
-    conv_id = "?"
-    db_activities: list[dict] = []
-    if conv is not None:
-        conv_id = conv.get("id", "?")
-        api_activities = await _fetch_group_messages(client, conv, participants_in, max_results)
-        if api_activities:
-            return _render_group_thread_from_db(api_activities, participants_in, phone_map)
-        # Webhook history covers API outages and indexing delays.
-        try:
-            db_activities = await _fetch_group_thread_from_events_table(
-                conv_id,
-                max_results=max_results,
-            )
-        except Exception:
-            logfire.exception(
-                "group thread: db fetch failed, falling back to lastActivityId",
-                conv_id=conv_id,
-            )
-
-    if db_activities:
-        # Happy path: full group thread history from DB.
-        return _render_group_thread_from_db(
-            db_activities,
-            participants_in,
-            phone_map,
-        )
-
-    # Fallback path: DB empty for this conv (older than webhook ingestion,
-    # or unconfigured env). Surface what we can — last activity via API +
-    # per-participant 1:1 history.
-    last_activity: dict | None = None
-    if conv is not None:
-        last_id = conv.get("lastActivityId")
-        if last_id:
-            last_activity = await _fetch_activity_by_id(client, last_id)
-
-    per_participant = await asyncio.gather(
-        *(
-            _fetch_one_to_one_thread(client, p, max_results, _thread_phone_id(contacts, p))
-            for p in participants_in
-        ),
-    )
-
-    participant_labels = ", ".join(
-        f"{phone_map.get(p, p)} ({p})" if phone_map.get(p, p) != p else p for p in participants_in
-    )
-    out: list[str] = [
-        f"Group thread: {participant_labels}",
-        f"Conversation ID: {conv_id}",
-        "",
-        "**Caveat:** This conversation has no entries in the local webhook "
-        "events table, so we're falling back to OpenPhone's public API. "
-        "Group history was empty, unavailable, or returned another conversation. "
-        "This is partial context, not evidence that the group has no messages. What follows "
-        "is (1) the most recent group activity (via the conversation's "
-        "lastActivityId), and (2) each participant's 1:1 thread for context. "
-        "For full group-thread history, view it in the OpenPhone app.",
-        "",
-        "## Most recent group activity",
-    ]
-    if last_activity is not None:
-        out.append(_format_group_activity_line(last_activity, phone_map))
-    else:
-        out.append("_(no recent group activity available)_")
-
-    out.append("")
-    for phone, result in zip(participants_in, per_participant, strict=False):
-        contact_name = phone_map.get(phone, phone)
-        out.append(f"## 1:1 thread with {contact_name}")
-        if isinstance(result, str):
-            out.append(result)
-        else:
-            messages, calls = result
-            if not messages and not calls:
-                out.append(f"_(no 1:1 messages or calls with {phone})_")
-            else:
-                out.append(
-                    _render_thread(
-                        messages,
-                        calls,
-                        contact_name,
-                        phone,
-                        phone_map,
-                        header_prefix="1:1 with",
-                    )
-                )
-        out.append("")
-
-    return "\n".join(out).rstrip()
-
-
-def _format_call_timestamp(seconds: float | int | None) -> str:
-    """Render dialogue offsets as ``M:SS`` (or ``H:MM:SS`` for long calls)."""
-    if not isinstance(seconds, (int, float)):
-        return "?:??"
-    total = int(seconds)
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
+    return await _thread_reads(client).quo_get_thread_messages(phone_number, max_results, inbox)
 
 
 async def get_call_details_impl(
@@ -1391,134 +553,7 @@ async def get_call_details_impl(
     ``transcript_max_chars`` (default 4000 chars) — the caller can pass a
     larger value when they need the full text.
     """
-    import asyncio
-
-    async def _fetch_call() -> dict | None:
-        # Suppress instrumentation: may return 404/400 for invalid call IDs
-        # or when the agent passes a message ID by mistake.
-        with logfire.suppress_instrumentation():
-            try:
-                resp = await client.get(f"/v1/calls/{call_id}")
-                resp.raise_for_status()
-                return resp.json().get("data")
-            except httpx.HTTPError:
-                return None
-
-    async def _fetch_summary() -> dict | None:
-        # Suppress instrumentation: summary may not exist yet (Quo generates
-        # it async) — 404/400 is expected for recent or short calls.
-        with logfire.suppress_instrumentation():
-            try:
-                resp = await client.get(f"/v1/call-summaries/{call_id}")
-                resp.raise_for_status()
-                return resp.json().get("data")
-            except httpx.HTTPError:
-                return None
-
-    async def _fetch_transcript() -> dict | None:
-        # Suppress instrumentation: transcript may not exist yet (Quo generates
-        # it async) — 404/400 is expected for recent or short calls.
-        with logfire.suppress_instrumentation():
-            try:
-                resp = await client.get(f"/v1/call-transcripts/{call_id}")
-                resp.raise_for_status()
-                return resp.json().get("data")
-            except httpx.HTTPError:
-                return None
-
-    call, summary, transcript = await asyncio.gather(
-        _fetch_call(),
-        _fetch_summary(),
-        _fetch_transcript(),
-    )
-
-    if call is None and summary is None and transcript is None:
-        return f"No call found with ID {call_id} (or transcript/summary not yet ready)."
-
-    # Build phone → name map for speaker attribution.
-    try:
-        contacts = await get_all_contacts(client)
-        phone_map = _build_phone_map(contacts)
-    except httpx.HTTPError:
-        phone_map = {}
-
-    parts: list[str] = [f"# Call {call_id}\n"]
-
-    # --- Call metadata ---
-    if call:
-        meta_bits = []
-        direction = call.get("direction")
-        if direction:
-            meta_bits.append(f"**Direction:** {direction}")
-        duration = call.get("duration")
-        if isinstance(duration, int):
-            meta_bits.append(f"**Duration:** {duration}s")
-        status = call.get("status")
-        if status:
-            meta_bits.append(f"**Status:** {status}")
-        created = call.get("createdAt")
-        if created:
-            meta_bits.append(f"**Created:** {_ts(created)}")
-        participants = call.get("participants") or []
-        if participants:
-            named = [
-                f"{phone_map.get(p, p)} ({p})" if phone_map.get(p, p) != p else p
-                for p in participants
-            ]
-            meta_bits.append(f"**Participants:** {', '.join(named)}")
-        if meta_bits:
-            parts.append("\n".join(meta_bits) + "\n")
-
-    # --- Summary section ---
-    parts.append("## Summary\n")
-    if summary:
-        bullets = summary.get("summary") or []
-        if bullets:
-            parts.append("\n".join(f"- {b}" for b in bullets))
-        else:
-            parts.append("_(no summary text available)_")
-
-        next_steps = summary.get("nextSteps") or []
-        if next_steps:
-            parts.append("\n\n### Next Steps\n")
-            parts.append("\n".join(f"- {s}" for s in next_steps))
-        parts.append("\n")
-    else:
-        parts.append("_(summary not available — Quo may still be generating it)_\n")
-
-    # --- Transcript section ---
-    parts.append("## Transcript\n")
-    if transcript:
-        dialogue = transcript.get("dialogue") or []
-        if not dialogue:
-            parts.append("_(transcript empty)_")
-        else:
-            lines: list[str] = []
-            running = 0
-            truncated = False
-            for turn in dialogue:
-                ts = _format_call_timestamp(turn.get("start"))
-                speaker_phone = turn.get("identifier") or "?"
-                speaker_name = phone_map.get(speaker_phone, speaker_phone)
-                team_tag = " (team)" if turn.get("userId") else ""
-                content = (turn.get("content") or "").strip()
-                line = f"[{ts}] {speaker_name}{team_tag}: {content}"
-                if running + len(line) + 1 > transcript_max_chars:
-                    truncated = True
-                    break
-                lines.append(line)
-                running += len(line) + 1
-            parts.append("\n".join(lines))
-            if truncated:
-                parts.append(
-                    f"\n\n_(transcript truncated at {transcript_max_chars} chars; "
-                    f"call ``get_call_details`` with a larger ``transcript_max_chars`` "
-                    f"to see more)_"
-                )
-    else:
-        parts.append("_(transcript not available — Quo may still be generating it)_")
-
-    return "\n".join(parts)
+    return await _contact_reads(client).quo_get_call_details(call_id, transcript_max_chars)
 
 
 # ---------------------------------------------------------------------------
@@ -1598,113 +633,12 @@ async def _seed_sms_conversation(
 
 
 # ---------------------------------------------------------------------------
-# Contact Pydantic models & helpers
+# Quo contacts
 # ---------------------------------------------------------------------------
 
-# Custom field keys — kept in sync with Quo account settings.
-# Run `GET /v1/contact-custom-fields` to refresh.
-_CF_KEY_PROPERTY = "67a69fc2ea4fe3a7edd09276"
-_CF_KEY_UNIT = "67e1f12cd6d6910515ec7ca2"
-_CF_KEY_TAGS = "6827a195fe60ba0130f30b92"
-_CF_KEY_LEASE_START = "68e3c2314fa9b10d97c5e294"
-_CF_KEY_LEASE_END = "68e3c23f4fa9b10d97c5e296"
-_CF_KEY_EXTERNAL_ID = "67a3fe231c0f12583994d994"
 
-
-class PhoneNumber(BaseModel):
-    """A phone number entry on a Quo contact."""
-
-    name: str = Field(
-        default="Phone Number", description='Label, e.g. "Phone Number", "Work", "mobile".'
-    )
-    value: str = Field(description="Phone number in E.164 format, e.g. +14125551234.")
-
-
-class Email(BaseModel):
-    """An email entry on a Quo contact."""
-
-    name: str = Field(default="Email", description='Label, e.g. "Email", "Work".')
-    value: str = Field(description="Email address.")
-
-
-class CustomField(BaseModel):
-    """A custom field entry. Use getContactCustomFields_v1 to look up keys."""
-
-    key: str = Field(description="The 24-char hex custom field key.")
-    value: str | list[str] | None = Field(
-        description="Value — string for text/date fields, list of strings for multi-select (e.g. Tags)."
-    )
-
-
-def _build_custom_fields(
-    tags: list[str] | None,
-    custom_fields: list[CustomField | dict] | None,
-) -> list[dict]:
-    """Merge first-class tag param with raw custom fields list."""
-    cf_map: dict[str, dict] = {}
-    if custom_fields:
-        for cf in custom_fields:
-            d = cf.model_dump() if isinstance(cf, CustomField) else cf
-            cf_map[d["key"]] = d
-    if tags is not None:
-        cf_map[_CF_KEY_TAGS] = {"key": _CF_KEY_TAGS, "value": tags}
-    return list(cf_map.values())
-
-
-def _build_contact_payload(
-    *,
-    first_name: str | None = None,
-    last_name: str | None = None,
-    company: str | None = None,
-    role: str | None = None,
-    phone_numbers: list[PhoneNumber | dict] | None = None,
-    emails: list[Email | dict] | None = None,
-    tags: list[str] | None = None,
-    custom_fields: list[CustomField | dict] | None = None,
-    existing: dict | None = None,
-) -> dict:
-    """Build an API payload for create or update.
-
-    For create (existing=None): builds from scratch.
-    For update (existing=contact dict): merges only provided fields.
-    """
-    if existing:
-        merged = json.loads(json.dumps(existing))  # deep copy
-    else:
-        merged = {"defaultFields": {}, "customFields": []}
-
-    df = merged.setdefault("defaultFields", {})
-
-    # Scalar defaultFields — set if provided (or always for create)
-    for field_name, value in [
-        ("firstName", first_name),
-        ("lastName", last_name),
-        ("company", company),
-        ("role", role),
-    ]:
-        if value is not None:
-            df[field_name] = value
-
-    # List defaultFields — replace when provided
-    if phone_numbers is not None:
-        df["phoneNumbers"] = [
-            pn.model_dump() if isinstance(pn, PhoneNumber) else pn for pn in phone_numbers
-        ]
-    if emails is not None:
-        df["emails"] = [em.model_dump() if isinstance(em, Email) else em for em in emails]
-
-    # Custom fields — merge by key
-    new_cfs = _build_custom_fields(tags, custom_fields)
-    if new_cfs:
-        existing_cf = {cf["key"]: cf for cf in merged.get("customFields", [])}
-        for cf in new_cfs:
-            existing_cf[cf["key"]] = cf
-        merged["customFields"] = list(existing_cf.values())
-
-    return {
-        "defaultFields": merged["defaultFields"],
-        "customFields": merged.get("customFields", []),
-    }
+def _contact_error(response: httpx.Response) -> str:
+    return f"Failed to create contact (HTTP {response.status_code}): {response.text[:500]}"
 
 
 async def _get_contact_by_id(client: httpx.AsyncClient, contact_id: str) -> dict:
@@ -1736,120 +670,6 @@ def _build_quo_client() -> httpx.AsyncClient:
     )
 
 
-def split_sms(text: str, limit: int = SMS_SPLIT_THRESHOLD) -> list[str]:
-    """Split a message into chunks at sentence/newline boundaries."""
-    if len(text) <= limit:
-        return [text]
-    chunks: list[str] = []
-    remaining = text
-    while remaining:
-        if len(remaining) <= limit:
-            chunks.append(remaining)
-            break
-        candidate = remaining[:limit]
-        split_idx = -1
-        for match in re.finditer(r"[.!?]\s", candidate):
-            split_idx = match.end()
-        if split_idx == -1:
-            nl = candidate.rfind("\n")
-            if nl > 0:
-                split_idx = nl + 1
-        if split_idx == -1:
-            sp = candidate.rfind(" ")
-            if sp > 0:
-                split_idx = sp + 1
-        if split_idx == -1:
-            split_idx = limit
-        chunks.append(remaining[:split_idx].rstrip())
-        remaining = remaining[split_idx:].lstrip()
-    return chunks
-
-
-async def _send_single_sms(
-    client: httpx.AsyncClient,
-    tool_name: str,
-    recipients: list[str],
-    message: str,
-    from_phone_id: str,
-    conversation_id: str,
-) -> tuple[bool, str]:
-    """Send one SMS via Quo API (1:1 or group). Returns (success, detail)."""
-    payload = {"content": message, "from": from_phone_id, "to": recipients}
-    logfire.info(
-        "{tool_name} request",
-        tool_name=tool_name,
-        to=recipients,
-        from_phone_id=from_phone_id,
-        message_length=len(message),
-        payload=payload,
-    )
-    try:
-        resp = await client.post("/v1/messages", json=payload)
-    except httpx.HTTPError as exc:
-        log_tool_error(tool_name, exc, conversation_id=conversation_id)
-        return False, f"Error sending message: {exc}"
-
-    if resp.status_code in (200, 201, 202):
-        logfire.info(
-            "{tool_name} success",
-            tool_name=tool_name,
-            to=recipients,
-            status=resp.status_code,
-            response_body=resp.text[:500],
-        )
-        return True, ""
-
-    logfire.error(
-        "sernia tool error: {tool_name}",
-        tool_name=tool_name,
-        status=resp.status_code,
-        body=resp.text[:500],
-        conversation_id=conversation_id,
-    )
-    return False, f"Failed to send message (HTTP {resp.status_code}): {resp.text}"
-
-
-async def _send_sms(
-    client: httpx.AsyncClient,
-    tool_name: str,
-    phone: str | list[str],
-    message: str,
-    from_phone_id: str,
-    line_name: str,
-    conversation_id: str,
-) -> str:
-    """Send an SMS via Quo API, auto-splitting if over SMS_SPLIT_THRESHOLD.
-
-    ``phone`` may be a single number or a list — a list sends every chunk
-    to all recipients in one shared group thread.
-    """
-    recipients = [phone] if isinstance(phone, str) else list(phone)
-    chunks = split_sms(message)
-    if len(chunks) > 1:
-        logfire.info(
-            "{tool_name} auto-splitting message",
-            tool_name=tool_name,
-            original_length=len(message),
-            chunk_count=len(chunks),
-        )
-    for i, chunk in enumerate(chunks):
-        ok, err = await _send_single_sms(
-            client,
-            tool_name,
-            recipients,
-            chunk,
-            from_phone_id,
-            conversation_id,
-        )
-        if not ok:
-            part_info = f" (part {i + 1}/{len(chunks)})" if len(chunks) > 1 else ""
-            return f"{err}{part_info}"
-    parts_note = f" ({len(chunks)} parts)" if len(chunks) > 1 else ""
-    if len(recipients) > 1:
-        return f"Group message sent to {', '.join(recipients)} from {line_name}.{parts_note}"
-    return f"Message sent to {recipients[0]} from {line_name}.{parts_note}"
-
-
 def _build_quo_toolset():
     spec = _fetch_and_patch_spec()
     client = _build_quo_client()
@@ -1876,32 +696,40 @@ def _build_quo_toolset():
     # --- Custom tools (search_contacts + SMS tools) ---
     custom_toolset = FunctionToolset[SerniaDeps]()
 
-    @custom_toolset.tool_plain
-    async def list_tasks(max_results: tasks.PageSize = 25, page_token: str | None = None) -> dict:
+    task_tools = tasks.TaskTools(client)
+
+    @custom_toolset.tool
+    async def list_tasks(
+        ctx: RunContext[SerniaDeps], max_results: tasks.PageSize = 25, page_token: str | None = None
+    ) -> dict:
         """List one page of Quo tasks, including task IDs and the next page token."""
-        return await tasks.list_tasks(client, max_results, page_token)
+        return await call_tool(
+            ctx, task_tools.quo_list_tasks, max_results=max_results, page_token=page_token
+        )
 
-    @custom_toolset.tool_plain
-    async def get_task(task_id: tasks.TaskId) -> dict:
+    @custom_toolset.tool
+    async def get_task(ctx: RunContext[SerniaDeps], task_id: tasks.TaskId) -> dict:
         """Read a Quo task by its TK ID, including current title and description."""
-        return await tasks.get_task(client, task_id)
+        return await call_tool(ctx, task_tools.quo_get_task, task_id=task_id)
 
-    @custom_toolset.tool_plain
-    async def create_task(task: tasks.NewTask) -> dict:
+    @custom_toolset.tool
+    async def create_task(ctx: RunContext[SerniaDeps], task: tasks.NewTask) -> dict:
         """Create a task when the user chooses Quo. Omit link IDs for an organization-wide task."""
-        return await tasks.create_task(client, task)
+        return await call_tool(ctx, task_tools.quo_create_task, task=task)
 
-    @custom_toolset.tool_plain
-    async def update_task(task_id: tasks.TaskId, change: tasks.TaskChange) -> dict:
+    @custom_toolset.tool
+    async def update_task(
+        ctx: RunContext[SerniaDeps], task_id: tasks.TaskId, change: tasks.TaskChange
+    ) -> dict:
         """Update one aspect of a Quo task per call. For text edits supply both title and
         description, reading the task first to preserve whichever field the user wants to keep.
         """
-        return await tasks.update_task(client, task_id, change)
+        return await call_tool(ctx, task_tools.quo_update_task, task_id=task_id, change=change)
 
-    @custom_toolset.tool_plain(requires_approval=True)
-    async def delete_task(task_id: tasks.TaskId) -> str:
+    @custom_toolset.tool(requires_approval=True)
+    async def delete_task(ctx: RunContext[SerniaDeps], task_id: tasks.TaskId) -> str:
         """Delete a Quo task by its TK ID after human approval."""
-        return await tasks.delete_task(client, task_id)
+        return await call_tool(ctx, task_tools.quo_delete_task, task_id=task_id)
 
     @custom_toolset.tool
     async def search_contacts(
@@ -1916,7 +744,7 @@ def _build_quo_toolset():
         Args:
             query: Search term — a name, phone number, or company name.
         """
-        return await search_contacts_impl(client, query)
+        return await call_tool(ctx, _contact_reads(client).quo_search_contacts, query=query)
 
     # ------------------------------------------------------------------
     # send_sms — unified SMS with conditional approval
@@ -1961,7 +789,8 @@ def _build_quo_toolset():
                 Not included in the SMS — saved to each recipient's conversation
                 history so the AI has context if they reply later.
         """
-        logfire.info("send_sms called", to=to, message_length=len(message))
+        require_if_selected(ctx, "quo_send_sms")
+        logfire.info("send_sms called", message_length=len(message))
 
         recipients = [to] if isinstance(to, str) else to
         if ctx.deps.sms_reply_recipients and {re.sub(r"\D", "", p) for p in recipients} == {
@@ -1989,6 +818,11 @@ def _build_quo_toolset():
         if isinstance(to, list) and len(to) == 1:
             to = to[0]
 
+        if ctx.tool_call_approved:
+            # Re-evaluate the contact and group gates after the approval delay.
+            # Only external sends can pause, so never switch to the AI line.
+            invalidate_contact_cache()
+
         # ---- Group send path ----
         if isinstance(to, list):
             group = await resolve_group_sms_routing(to, client, ctx.deps.conversation_id)
@@ -1998,6 +832,8 @@ def _build_quo_toolset():
             # Conditional approval: any external recipient requires HITL.
             if include_chat_link and group.has_external:
                 return "Blocked: include_chat_link is for internal team recipients."
+            if ctx.tool_call_approved and group.all_internal:
+                return "Blocked: the approved SMS group changed lines. Review the recipients again."
             if group.has_external and not ctx.tool_call_approved:
                 raise ApprovalRequired()
 
@@ -2009,14 +845,17 @@ def _build_quo_toolset():
                 from_phone_id=group.from_phone_id,
             )
 
-            send_result = await execute_sms(
+            send_result = await deliver_sms(
                 client,
                 group.phones,
                 message,
                 group.from_phone_id,
                 group.line_name,
                 ctx.deps.conversation_id,
+                ctx=ctx,
             )
+            if isinstance(send_result, str):
+                return send_result
 
             # Seed the GROUP conversation with hidden context: look up the
             # Quo conversation the send created/reused so the seed lands in
@@ -2025,7 +864,7 @@ def _build_quo_toolset():
             # created conversation can lag in /v1/conversations. No 1:1
             # fallback: the group trigger never reads ``ai_sms_from_*``
             # conversations, so seeding them would silently lose the context.
-            if context and "Failed" not in send_result:
+            if context:
                 try:
                     import asyncio
 
@@ -2033,7 +872,9 @@ def _build_quo_toolset():
                     for delay in (0, 2, 4):
                         if delay:
                             await asyncio.sleep(delay)
-                        conv = await _find_group_conversation(client, group.phones)
+                        conv = await _find_group_conversation(
+                            client, group.phones, group.from_phone_id
+                        )
                         if conv and conv.get("id"):
                             break
                     if conv and conv.get("id"):
@@ -2053,13 +894,11 @@ def _build_quo_toolset():
                 except Exception:
                     logfire.exception("send_sms: failed to seed group conversation")
 
-            if send_result.startswith("Group message sent"):
-                named = ", ".join(
-                    f"{name} ({phone})"
-                    for name, phone in zip(group.recipient_names, group.phones, strict=False)
-                )
-                return f"Group message sent to {named} from {group.line_name} (one shared thread)."
-            return send_result
+            named = ", ".join(
+                f"{name} ({phone})"
+                for name, phone in zip(group.recipient_names, group.phones, strict=True)
+            )
+            return f"Group message sent to {named} from {group.line_name} (one shared thread)."
 
         # ---- Single-recipient path ----
         routing = await resolve_sms_routing(to, client, ctx.deps.conversation_id)
@@ -2069,6 +908,8 @@ def _build_quo_toolset():
         # Conditional approval: external recipients require HITL
         if include_chat_link and not routing.is_internal:
             return "Blocked: include_chat_link is for internal team recipients."
+        if ctx.tool_call_approved and routing.is_internal:
+            return "Blocked: the approved SMS contact changed lines. Review the recipient again."
         if not routing.is_internal and not ctx.tool_call_approved:
             raise ApprovalRequired()
 
@@ -2080,23 +921,26 @@ def _build_quo_toolset():
             from_phone_id=routing.from_phone_id,
         )
 
-        send_result = await execute_sms(
+        send_result = await deliver_sms(
             client,
             to,
             message,
             routing.from_phone_id,
             routing.line_name,
             ctx.deps.conversation_id,
+            ctx=ctx,
         )
+        if isinstance(send_result, str):
+            return send_result
 
         # Seed recipient's AI SMS conversation with hidden context
-        if context and "Failed" not in send_result:
+        if context:
             try:
                 await _seed_sms_conversation(to, message, context)
             except Exception:
                 logfire.exception("send_sms: failed to seed conversation", to=to)
 
-        return send_result
+        return _sms_summary(send_result, group=False)
 
     # ------------------------------------------------------------------
     # mass_text_tenants — per-unit sharding, requires HITL
@@ -2256,7 +1100,12 @@ def _build_quo_toolset():
                 this many days. Omit for all active threads (matches Quo inbox);
                 set it for scheduled checks to exclude dormant threads.
         """
-        return await list_active_threads_impl(client, max_results, updated_after_days)
+        return await call_tool(
+            ctx,
+            _thread_reads(client).quo_list_active_sms_threads,
+            max_results=max_results,
+            updated_after_days=updated_after_days,
+        )
 
     # ------------------------------------------------------------------
     # get_thread_messages — enriched listMessages for a phone number
@@ -2278,7 +1127,12 @@ def _build_quo_toolset():
                 include (default 4000). Pass a larger value when you need the
                 full transcript of a long call.
         """
-        return await get_call_details_impl(client, call_id, transcript_max_chars)
+        return await call_tool(
+            ctx,
+            _contact_reads(client).quo_get_call_details,
+            call_id=call_id,
+            transcript_max_chars=transcript_max_chars,
+        )
 
     @custom_toolset.tool
     async def get_thread_messages(
@@ -2317,7 +1171,13 @@ def _build_quo_toolset():
                 (default 20 messages + 20 calls). Capped at 100 — OpenPhone's
                 per-page limit; higher values are clamped to 100.
         """
-        return await get_thread_messages_impl(client, phone_number, max_results, inbox)
+        return await call_tool(
+            ctx,
+            _thread_reads(client).quo_get_thread_messages,
+            phone_number=phone_number,
+            max_results=max_results,
+            inbox=inbox,
+        )
 
     # ------------------------------------------------------------------
     # create_contact — replaces MCP createContact_v1
@@ -2335,7 +1195,8 @@ def _build_quo_toolset():
         tags: list[str] | None = None,
         custom_fields: list[CustomField] | None = None,
     ) -> str:
-        """Create a new Quo contact.
+        """Create a new Quo contact. An internal company requires approval because
+        its numbers may gain SMS access to Sernia AI. Use the actual company.
 
         Args:
             first_name: Contact's first name.
@@ -2349,7 +1210,7 @@ def _build_quo_toolset():
                 Use getContactCustomFields_v1 to look up field keys.
         """
 
-        payload = _build_contact_payload(
+        contact = NewContact(
             first_name=first_name,
             last_name=last_name,
             company=company,
@@ -2359,14 +1220,16 @@ def _build_quo_toolset():
             tags=tags,
             custom_fields=custom_fields,
         )
-        resp = await client.post("/v1/contacts", json=payload)
-
-        if resp.status_code in (200, 201):
-            invalidate_contact_cache()
-            created = resp.json().get("data", {})
-            return f"Contact created: {first_name} {last_name} (id: {created.get('id', '?')})"
-
-        return f"Failed to create contact (HTTP {resp.status_code}): {resp.text[:500]}"
+        if contact.needs_review(QUO_INTERNAL_COMPANY) and not ctx.tool_call_approved:
+            raise ApprovalRequired()
+        writer = ContactWrites(
+            client,
+            invalidate_contact_cache,
+            QUO_INTERNAL_COMPANY,
+            ctx.tool_call_approved,
+            _contact_error,
+        )
+        return await call_tool(ctx, writer.quo_create_contact, contact=contact)
 
     # ------------------------------------------------------------------
     # update_contact — safe read-merge-write (replaces MCP updateContactById_v1)

@@ -6,21 +6,21 @@ and Google Drive/Docs/Sheets APIs.
 All operations delegate as ctx.deps.user_email via service account credentials.
 """
 
-import io
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
+from functools import partial
 from typing import Annotated
-from urllib.parse import quote
 
 import logfire
 import pytz
-from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaIoBaseDownload
 from pydantic import EmailStr
 from pydantic.fields import Field
 from pydantic_ai import Agent, ApprovalRequired, FunctionToolset, RunContext
 from pydantic_ai.capabilities import Instrumentation
+from sernia_mcp.core.google.calendar import CalendarReads
+from sernia_mcp.core.google.drive import DriveReads
+from sernia_mcp.core.google.gmail import GmailDraft, GmailReads, GmailSend
 
 from api.src.agent_conversations.delivery import claim_auto_approved_send
 from api.src.google.calendar.service import (
@@ -36,10 +36,7 @@ from api.src.google.calendar.service import (
 from api.src.google.common.config import INTERNAL_EMAIL_DOMAIN, SHARED_EXTERNAL_EMAIL
 from api.src.google.common.service_account_auth import get_delegated_credentials
 from api.src.google.gmail.content import (
-    _clean_zillow_email,
-    _html_to_markdown,
     _is_zillow_content,
-    _strip_quoted_replies,
 )
 from api.src.google.gmail.service import (
     extract_email_body,
@@ -55,6 +52,7 @@ from api.src.google.gmail.service import (
 from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
 from api.src.sernia_ai.config import SUB_AGENT_MODEL
 from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils.openrouter_models import resolve_model
 
 # Reusable annotated type for tools that accept an email account override
@@ -206,34 +204,44 @@ def is_auto_approved_reply(
 google_toolset = FunctionToolset()
 
 
-DRIVE_SCOPES = [
-    "https://www.googleapis.com/auth/drive",
-]
+def _export_sheet(conversation_id: str, sheet_name: str | None, rows: list) -> str:
+    """Sernia AI alone gets a conversation-scoped CSV with the full range."""
+    dataset_info = ""
+    if conversation_id:
+        from api.src.sernia_ai.tools.data_export import _sanitize_name, write_dataset
 
-SHEETS_SCOPES = [
-    "https://www.googleapis.com/auth/spreadsheets",
-]
+        ds_name = _sanitize_name(sheet_name or "sheet")
+        try:
+            _, rows_written = write_dataset(
+                conversation_id, ds_name, headers=rows[0], rows=rows[1:]
+            )
+            # Build a sample row for context
+            sample = rows[1] if len(rows) > 1 else []
+            sample_padded = sample + [""] * (len(rows[0]) - len(sample))
+            sample_pairs = ", ".join(
+                f"{h}={v!r}" for h, v in zip(rows[0][:6], sample_padded[:6], strict=False)
+            )
+            if len(rows[0]) > 6:
+                sample_pairs += ", ..."
+            dataset_info = (
+                f"[Dataset saved as '{ds_name}' ({rows_written} rows, "
+                f'{len(rows[0])} cols). Use load_dataset("{ds_name}") then '
+                f"run_sql() for filtering/aggregation.]\n"
+                f"[Columns: {', '.join(rows[0])}]\n"
+                f"[Sample: {sample_pairs}]\n\n"
+            )
+        except Exception:
+            pass
 
-# Max text content to return from a single document read
-_DOC_CONTENT_CAP = 8_000
+    return dataset_info
 
 
-def _get_drive_service(user_email: str):
-    creds = get_delegated_credentials(user_email=user_email, scopes=DRIVE_SCOPES)
-    return build("drive", "v3", credentials=creds)
-
-
-def _get_sheets_service(user_email: str):
-    creds = get_delegated_credentials(user_email=user_email, scopes=SHEETS_SCOPES)
-    return build("sheets", "v4", credentials=creds)
-
-
-def _get_docs_service(user_email: str):
-    creds = get_delegated_credentials(
-        user_email=user_email,
-        scopes=["https://www.googleapis.com/auth/drive"],
+def _drive(ctx: RunContext[SerniaDeps]) -> DriveReads:
+    return DriveReads(
+        ctx.deps.user_email,
+        get_delegated_credentials,
+        export=partial(_export_sheet, ctx.deps.conversation_id),
     )
-    return build("docs", "v1", credentials=creds)
 
 
 async def _resolve_reply_threading(
@@ -308,6 +316,7 @@ async def send_email(
         subject: Email subject line.
         reply_to_message_id: Optional Gmail message ID to reply to (threads the email).
     """
+    require_if_selected(ctx, "google_send_email")
     logfire.info("send_email called", to=to, subject=subject[:80], html=bool(body_html))
 
     if not to:
@@ -348,31 +357,23 @@ async def send_email(
             else {}
         )
 
-    to_str = ", ".join(addr.strip() for addr in to)
-    credentials = get_delegated_credentials(
-        user_email=routing.send_as_email,
-        scopes=GMAIL_SCOPES,
-    )
-    result = await _send_email(
-        to=to_str,
+    async def submit(**fields) -> dict:
+        credentials = get_delegated_credentials(
+            user_email=routing.send_as_email, scopes=GMAIL_SCOPES
+        )
+        return await _send_email(**fields, credentials=credentials, **thread_kwargs)
+
+    sent = await call_tool(
+        ctx,
+        GmailSend(routing.sender_display, submit).google_send_email,
+        to=to,
         subject=subject,
-        message_text=body,
-        message_html=body_html or None,
-        sender=routing.sender_display,
-        credentials=credentials,
-        **thread_kwargs,
+        body=body,
+        body_html=body_html,
     )
+    to_str = ", ".join(addr.strip() for addr in sent.to)
     logfire.info("send_email success", to=to_str, is_internal=routing.is_internal)
-    return f"Email sent to {to_str} (message ID: {result.get('id', 'unknown')})."
-
-
-def _gmail_link(mailbox: str, place: str) -> str:
-    """A link into ``mailbox`` in Gmail on the web, e.g. ``place="drafts"``.
-
-    ``authuser`` picks the mailbox out of the accounts the browser is signed in
-    to, so the link opens the right one whatever order they were added in.
-    """
-    return f"https://mail.google.com/mail/?authuser={quote(mailbox)}#{place}"
+    return f"Email sent to {to_str} (message ID: {sent.message_id or 'unknown'})."
 
 
 async def _find_message_to_reply_to(message_id: str, mailboxes: list[str]) -> tuple[str, dict]:
@@ -428,6 +429,7 @@ async def save_email_draft(
             not only what changed. Use it to revise a draft instead of
             leaving a second one beside it.
     """
+    require_if_selected(ctx, "google_save_email_draft")
     user_email = ctx.deps.user_email
     mailbox = str(user_email_account or user_email)
     logfire.info(
@@ -451,17 +453,20 @@ async def save_email_draft(
                 "user_email_account for the mailbox that holds it."
             )
 
+    async def save(**fields) -> dict:
+        credentials = get_delegated_credentials(user_email=mailbox, scopes=GMAIL_SCOPES)
+        return await _save_draft(**fields, credentials=credentials)
+
     try:
-        draft = await _save_draft(
-            to=", ".join(addr.strip() for addr in to),
-            cc=", ".join(addr.strip() for addr in cc or []) or None,
+        draft = await call_tool(
+            ctx,
+            GmailDraft(mailbox, thread_kwargs, save).google_save_email_draft,
+            to=to,
             subject=subject,
-            message_text=body,
-            message_html=body_html or None,
-            sender=mailbox,
-            credentials=get_delegated_credentials(user_email=mailbox, scopes=GMAIL_SCOPES),
-            draft_id=draft_id or None,
-            **thread_kwargs,
+            body=body,
+            body_html=body_html,
+            cc=cc,
+            draft_id=draft_id,
         )
     except HttpError as e:
         if draft_id and e.resp.status == 404:
@@ -472,13 +477,26 @@ async def save_email_draft(
             )
         raise
 
-    thread_id = (draft.get("message") or {}).get("threadId")
-    link = _gmail_link(mailbox, f"all/{thread_id}" if thread_kwargs and thread_id else "drafts")
-    logfire.info("save_email_draft success", mailbox=mailbox, draft_id=draft.get("id"))
+    logfire.info("save_email_draft success", mailbox=mailbox, draft_id=draft.draft_id)
     return (
-        f"Draft {'replaced' if draft_id else 'saved'} in {mailbox} "
-        f"(draft ID: {draft.get('id', 'unknown')}). Nothing was sent.\n"
-        f"{'It is at the bottom of the thread' if thread_kwargs else 'It is in Drafts'}: {link}"
+        f"Draft {'replaced' if draft.replaced else 'saved'} in {mailbox} "
+        f"(draft ID: {draft.draft_id or 'unknown'}). Nothing was sent.\n"
+        f"{'It is at the bottom of the thread' if draft.in_thread else 'It is in Drafts'}: {draft.link}"
+    )
+
+
+def _mailbox(account: str) -> GmailReads:
+    def service(address: str):
+        credentials = get_delegated_credentials(user_email=address, scopes=GMAIL_SCOPES)
+        return get_gmail_service(credentials)
+
+    return GmailReads(
+        account,
+        service,
+        get_email_content,
+        extract_email_body,
+        _is_zillow_content,
+        _summarize_if_long,
     )
 
 
@@ -499,78 +517,8 @@ async def search_emails(
             "in:inbox newer_than:7d", "in:sent to:tenant@gmail.com").
         max_results: Maximum number of results to return (default 10).
     """
-    if not user_email_account:
-        user_email_account = ctx.deps.user_email
-    credentials = get_delegated_credentials(
-        user_email=user_email_account,
-        scopes=GMAIL_SCOPES,
-    )
-    service = get_gmail_service(credentials)
-
-    results = (
-        service.users().messages().list(userId="me", q=query, maxResults=max_results).execute()
-    )
-    messages = results.get("messages", [])
-    if not messages:
-        return f"No emails found for query: {query}"
-
-    lines = []
-    for msg_ref in messages:
-        msg = (
-            service.users()
-            .messages()
-            .get(
-                userId="me",
-                id=msg_ref["id"],
-                format="metadata",
-                metadataHeaders=["Subject", "From", "Date"],
-            )
-            .execute()
-        )
-        headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
-        lines.append(
-            f"[{headers.get('date', '?')}] From: {headers.get('from', '?')}\n"
-            f"  Subject: {headers.get('subject', '(no subject)')}\n"
-            f"  Snippet: {msg.get('snippet', '')}\n"
-            f"  ID: {msg_ref['id']}  Thread: {msg_ref.get('threadId', '?')}"
-        )
-    return "\n\n".join(lines)
-
-
-async def _read_email(message_id: str, user_email: str, text_only: bool = True) -> str:
-    credentials = get_delegated_credentials(
-        user_email=user_email,
-        scopes=GMAIL_SCOPES,
-    )
-    service = get_gmail_service(credentials)
-    message = await get_email_content(service, message_id)
-
-    if not message:
-        return f"Email {message_id} not found (may have been deleted)."
-
-    headers = {h["name"].lower(): h["value"] for h in message.get("payload", {}).get("headers", [])}
-    body = extract_email_body(message)
-    content = body.get("text") or body.get("html") or "(no body)"
-
-    if text_only and content == body.get("html"):
-        content = _html_to_markdown(content)
-
-    # Strip Zillow boilerplate when applicable
-    from_addr = headers.get("from", "")
-    if _is_zillow_content(from_addr, content):
-        content = _clean_zillow_email(content)
-
-    thread_id = message.get("threadId", "?")
-
-    return (
-        f"From: {from_addr}\n"
-        f"To: {headers.get('to', '?')}\n"
-        f"Date: {headers.get('date', '?')}\n"
-        f"Subject: {headers.get('subject', '(no subject)')}\n"
-        f"Message ID: {message_id}\n"
-        f"Thread ID: {thread_id}\n\n"
-        f"{content}"
-    )
+    mailbox = _mailbox(user_email_account or ctx.deps.user_email)
+    return await call_tool(ctx, mailbox.google_search_emails, query=query, max_results=max_results)
 
 
 @google_toolset.tool
@@ -588,13 +536,8 @@ async def read_email(
     Args:
         message_id: The Gmail message ID (returned by search_emails).
     """
-    result = await _read_email(message_id, user_email_account or ctx.deps.user_email)
-
-    # Summarize instead of hard truncation
-    if len(result) > 5000:
-        result = await _summarize_if_long(result, 5000)
-
-    return result
+    mailbox = _mailbox(user_email_account or ctx.deps.user_email)
+    return await call_tool(ctx, mailbox.google_read_email, message_id=message_id)
 
 
 @google_toolset.tool
@@ -616,59 +559,8 @@ async def read_email_thread(
     Args:
         thread_id: The Gmail thread ID.
     """
-    account = user_email_account or ctx.deps.user_email
-    credentials = get_delegated_credentials(user_email=account, scopes=GMAIL_SCOPES)
-    service = get_gmail_service(credentials)
-
-    try:
-        thread = service.users().threads().get(userId="me", id=thread_id, format="full").execute()
-    except HttpError as e:
-        if e.resp.status == 404:
-            return (
-                f"Thread {thread_id} not found in {account}. "
-                "Thread IDs are mailbox-specific — try with a different user_email_account "
-                "(e.g. emilio@serniacapital.com or all@serniacapital.com)."
-            )
-        raise
-    messages = thread.get("messages", [])
-    if not messages:
-        return f"Thread {thread_id} has no messages."
-
-    parts: list[str] = []
-    for i, msg in enumerate(messages, 1):
-        headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
-        body = extract_email_body(msg)
-        content = body.get("text") or body.get("html") or "(no body)"
-        if content == body.get("html"):
-            content = _html_to_markdown(content)
-
-        # Strip Zillow boilerplate when applicable
-        from_addr = headers.get("from", "")
-        if _is_zillow_content(from_addr, content):
-            content = _clean_zillow_email(content)
-
-        # Strip redundant quoted replies (each message already shown in full)
-        content = _strip_quoted_replies(content)
-
-        # Summarize individual message if still too long (instead of hard truncation)
-        if len(content) > 3000:
-            content = await _summarize_if_long(content, 3000)
-
-        msg_id = msg.get("id", "?")
-        parts.append(
-            f"--- Message {i}/{len(messages)} (ID: {msg_id}) ---\n"
-            f"From: {from_addr}\n"
-            f"To: {headers.get('to', '?')}\n"
-            f"Date: {headers.get('date', '?')}\n"
-            f"Subject: {headers.get('subject', '(no subject)')}\n\n"
-            f"{content}"
-        )
-
-    result = "\n\n".join(parts)
-    # Cap total output — summarize if oversized
-    if len(result) > 15000:
-        result = await _summarize_if_long(result, 15000)
-    return result
+    mailbox = _mailbox(user_email_account or ctx.deps.user_email)
+    return await call_tool(ctx, mailbox.google_read_email_thread, thread_id=thread_id)
 
 
 @google_toolset.tool
@@ -687,48 +579,14 @@ async def list_calendar_events(
         days_ahead: Number of days ahead to look (default 7).
         days_behind: Number of days in the past to include (default 0, today only).
     """
-    service = await get_calendar_service(user_email=user_email_account or ctx.deps.user_email)
-    et_tz = pytz.timezone("US/Eastern")
-    now = datetime.now(tz=et_tz)
-    # Start from the beginning of today (minus days_behind) to include all
-    # current-day events, not just those starting after "now".
-    start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    time_min = start_of_today - timedelta(days=days_behind)
-    time_max = now + timedelta(days=days_ahead)
-
-    events_result = (
-        service.events()
-        .list(
-            calendarId="primary",
-            timeMin=time_min.isoformat(),
-            timeMax=time_max.isoformat(),
-            maxResults=50,
-            singleEvents=True,
-            orderBy="startTime",
-        )
-        .execute()
+    account = user_email_account or ctx.deps.user_email
+    calendar = CalendarReads(
+        service=lambda: get_calendar_service(user_email=account),
+        clock=lambda: datetime.now(tz=pytz.timezone("US/Eastern")),
     )
-    events = events_result.get("items", [])
-
-    if not events:
-        behind_str = f" (including {days_behind} days back)" if days_behind else ""
-        return f"No calendar events in the next {days_ahead} days{behind_str}."
-
-    lines = []
-    for event in events:
-        start = event["start"].get("dateTime", event["start"].get("date"))
-        end = event["end"].get("dateTime", event["end"].get("date"))
-        summary = event.get("summary", "(no title)")
-        event_id = event.get("id", "?")
-        attendees = event.get("attendees", [])
-        attendee_str = ", ".join(a.get("email", "?") for a in attendees) if attendees else "none"
-        lines.append(
-            f"- {summary}\n"
-            f"  Start: {start} | End: {end}\n"
-            f"  Event ID: {event_id}\n"
-            f"  Attendees: {attendee_str}"
-        )
-    return "\n".join(lines)
+    return await call_tool(
+        ctx, calendar.google_list_calendar_events, days_ahead=days_ahead, days_behind=days_behind
+    )
 
 
 def _has_external_attendee(attendees: list) -> bool:
@@ -805,41 +663,9 @@ async def search_drive(
         query: Search text. Matches file names and content.
         max_results: Maximum number of results to return (default 10).
     """
-    service = _get_drive_service(ctx.deps.user_email)
-    # Drive API query: fullText contains 'query' or name contains 'query'
-    q = f"(name contains '{query}' or fullText contains '{query}') and trashed = false"
-    results = (
-        service.files()
-        .list(
-            q=q,
-            pageSize=max_results,
-            fields="files(id, name, mimeType, modifiedTime, webViewLink)",
-        )
-        .execute()
+    return await call_tool(
+        ctx, _drive(ctx).google_search_drive, query=query, max_results=max_results
     )
-    files = results.get("files", [])
-    if not files:
-        return f"No Drive files found for '{query}'."
-
-    lines = []
-    for f in files:
-        mime = f.get("mimeType", "")
-        # Friendly type label
-        type_label = {
-            "application/vnd.google-apps.document": "Google Doc",
-            "application/vnd.google-apps.spreadsheet": "Google Sheet",
-            "application/vnd.google-apps.presentation": "Google Slides",
-            "application/vnd.google-apps.folder": "Folder",
-            "application/pdf": "PDF",
-        }.get(mime, mime.split("/")[-1] if "/" in mime else mime)
-
-        lines.append(
-            f"- {f['name']} ({type_label})\n"
-            f"  Modified: {f.get('modifiedTime', '?')}\n"
-            f"  ID: {f['id']}\n"
-            f"  Link: {f.get('webViewLink', 'N/A')}"
-        )
-    return "\n".join(lines)
 
 
 @google_toolset.tool
@@ -852,26 +678,7 @@ async def read_google_doc(
     Args:
         file_id: The Google Drive file ID (returned by search_drive).
     """
-    service = _get_docs_service(ctx.deps.user_email)
-    doc = service.documents().get(documentId=file_id).execute()
-    title = doc.get("title", "(untitled)")
-
-    # Extract text from the document body
-    content_parts: list[str] = []
-    for element in doc.get("body", {}).get("content", []):
-        paragraph = element.get("paragraph")
-        if not paragraph:
-            continue
-        for pe in paragraph.get("elements", []):
-            text_run = pe.get("textRun")
-            if text_run:
-                content_parts.append(text_run.get("content", ""))
-
-    text = "".join(content_parts).strip()
-    if len(text) > _DOC_CONTENT_CAP:
-        text = text[:_DOC_CONTENT_CAP] + "\n...(truncated)"
-
-    return f"Title: {title}\n\n{text}" if text else f"Title: {title}\n\n(empty document)"
+    return await call_tool(ctx, _drive(ctx).google_read_doc, file_id=file_id)
 
 
 @google_toolset.tool
@@ -888,100 +695,9 @@ async def read_google_sheet(
         sheet_name: Optional sheet/tab name (defaults to first sheet).
         range: Optional A1 range (e.g. "A1:D20"). Reads entire sheet if omitted.
     """
-    service = _get_sheets_service(ctx.deps.user_email)
-
-    # Build range string
-    if range and sheet_name:
-        range_str = f"'{sheet_name}'!{range}"
-    elif sheet_name:
-        range_str = sheet_name
-    elif range:
-        range_str = range
-    else:
-        range_str = ""
-
-    try:
-        if range_str:
-            result = (
-                service.spreadsheets()
-                .values()
-                .get(spreadsheetId=file_id, range=range_str)
-                .execute()
-            )
-        else:
-            # Get metadata to find first sheet name, then read it
-            meta = service.spreadsheets().get(spreadsheetId=file_id).execute()
-            first_sheet = meta["sheets"][0]["properties"]["title"]
-            result = (
-                service.spreadsheets()
-                .values()
-                .get(spreadsheetId=file_id, range=first_sheet)
-                .execute()
-            )
-    except HttpError as e:
-        # For invalid range/sheet name errors, fetch available sheet names
-        # so the agent can retry with the correct name instead of guessing.
-        if e.resp.status in (400, 404):
-            try:
-                meta = service.spreadsheets().get(spreadsheetId=file_id).execute()
-                available = [s["properties"]["title"] for s in meta["sheets"]]
-                return (
-                    f"Error: {e._get_reason()}. "
-                    f"Available sheets in this spreadsheet: {', '.join(available)}"
-                )
-            except Exception:
-                pass
-        raise  # Re-raise for other HTTP errors (500, auth, etc.)
-
-    rows = result.get("values", [])
-    if not rows:
-        return "Sheet is empty."
-
-    # Export CSV for DuckDB analysis (best-effort, >5 rows threshold)
-    dataset_info = ""
-    if len(rows) > 5 and ctx.deps.conversation_id:
-        from api.src.sernia_ai.tools.data_export import _sanitize_name, write_dataset
-
-        ds_name = _sanitize_name(sheet_name or "sheet")
-        try:
-            _, rows_written = write_dataset(
-                ctx.deps.conversation_id, ds_name, headers=rows[0], rows=rows[1:]
-            )
-            # Build a sample row for context
-            sample = rows[1] if len(rows) > 1 else []
-            sample_padded = sample + [""] * (len(rows[0]) - len(sample))
-            sample_pairs = ", ".join(
-                f"{h}={v!r}" for h, v in zip(rows[0][:6], sample_padded[:6], strict=False)
-            )
-            if len(rows[0]) > 6:
-                sample_pairs += ", ..."
-            dataset_info = (
-                f"[Dataset saved as '{ds_name}' ({rows_written} rows, "
-                f'{len(rows[0])} cols). Use load_dataset("{ds_name}") then '
-                f"run_sql() for filtering/aggregation.]\n"
-                f"[Columns: {', '.join(rows[0])}]\n"
-                f"[Sample: {sample_pairs}]\n\n"
-            )
-        except Exception:
-            pass
-
-    # Format as a readable table
-    lines = []
-    # Header row
-    headers = rows[0]
-    lines.append(" | ".join(str(h) for h in headers))
-    lines.append("-" * len(lines[0]))
-    # Data rows (cap at 100)
-    for row in rows[1:101]:
-        padded = row + [""] * (len(headers) - len(row))
-        lines.append(" | ".join(str(v) for v in padded))
-    if len(rows) > 101:
-        lines.append(f"...(showing 100 of {len(rows) - 1} data rows)")
-
-    text = "\n".join(lines)
-    if len(text) > _DOC_CONTENT_CAP:
-        text = text[:_DOC_CONTENT_CAP] + "\n...(truncated)"
-    return dataset_info + text
+    return await call_tool(
+        ctx, _drive(ctx).google_read_sheet, file_id=file_id, sheet_name=sheet_name, range=range
+    )
 
 
 @google_toolset.tool
@@ -994,48 +710,4 @@ async def read_drive_pdf(
     Args:
         file_id: The Google Drive file ID (returned by search_drive).
     """
-    service = _get_drive_service(ctx.deps.user_email)
-
-    # Get file metadata to check type
-    meta = service.files().get(fileId=file_id, fields="name,mimeType").execute()
-    name = meta.get("name", "unknown")
-    mime = meta.get("mimeType", "")
-
-    # For Google Docs, export as plain text instead
-    if mime == "application/vnd.google-apps.document":
-        return await read_google_doc(ctx, file_id)
-
-    # Download PDF content
-    request = service.files().get_media(fileId=file_id)
-    buffer = io.BytesIO()
-    downloader = MediaIoBaseDownload(buffer, request)
-    done = False
-    while not done:
-        _, done = downloader.next_chunk()
-
-    buffer.seek(0)
-    pdf_bytes = buffer.read()
-
-    # Try to extract text with pypdf
-    try:
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(pdf_bytes))
-        text_parts = []
-        for page in reader.pages:
-            page_text = page.extract_text()
-            if page_text:
-                text_parts.append(page_text)
-        text = "\n\n".join(text_parts)
-    except ImportError:
-        return f"PDF '{name}' downloaded ({len(pdf_bytes)} bytes) but pypdf is not installed for text extraction."
-
-    if not text.strip():
-        return (
-            f"PDF '{name}' appears to be image-based (no extractable text). {len(pdf_bytes)} bytes."
-        )
-
-    if len(text) > _DOC_CONTENT_CAP:
-        text = text[:_DOC_CONTENT_CAP] + "\n...(truncated)"
-
-    return f"PDF: {name}\n\n{text}"
+    return await call_tool(ctx, _drive(ctx).google_read_pdf, file_id=file_id)

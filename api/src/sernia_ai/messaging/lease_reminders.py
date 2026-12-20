@@ -11,6 +11,12 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import logfire
+from sernia_mcp.core.message_templates import (
+    REMINDER_DAYS,
+    TemplateRequest,
+    lease_date,
+    prepare_destinations,
+)
 from sqlalchemy import String, cast, or_, select
 
 from api.src.agent_conversations.delivery import (
@@ -30,12 +36,6 @@ from api.src.sernia_ai.config import (
     QUO_SHARED_EXTERNAL_PHONE_ID,
     QUO_SHARED_TEAM_CONTACT_ID,
     SMS_SPLIT_THRESHOLD,
-)
-from api.src.sernia_ai.messaging.templates import (
-    REMINDER_DAYS,
-    TemplateRequest,
-    lease_date,
-    prepare_destinations,
 )
 from api.src.sernia_ai.tools.quo_tools import _build_quo_client, _get_contact_by_id
 from api.src.sernia_ai.tools.templated_message_tools import deliver_contact_template

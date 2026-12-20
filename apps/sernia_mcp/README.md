@@ -8,9 +8,11 @@ runs [FastMCP](https://gofastmcp.com/) with Clerk OAuth and
 [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) approval
 cards. The development service runs the same Python package standalone.
 
-> **Design intent:** read-mostly with a small, gated surface for writes. What a write needs depends on what a mistake costs. A change that stays inside the team and can be put back (a rental listing, a task, an email draft) is saved at once; whether the person is asked first is the client's setting, not this service's. An action that reaches people outside the team or cannot be undone (an SMS, an email, a deletion) waits for a click on an Approve / Reject card. See [Approval cards](#approval-cards) for what a card does and does not guarantee.
-
-
+Sernia AI can call [shared operations in memory](../../api/src/sernia_ai/tools/README.md#in-process-mcp-tools)
+inside the API process. That path has its own team identity and human review.
+The procedure below applies to HTTP clients. In particular, free-form email
+and SMS always require a [card](#approval-cards) on this surface. The fixed
+reminder tool has its own eligibility rules.
 
 ## Tools
 
@@ -31,6 +33,7 @@ The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that 
 
 | Tool | Kind | Notes |
 |------|------|-------|
+| `quo_create_contact` | conditional | Internal company names require approval because those numbers may gain SMS access. External contacts are created immediately. |
 | `quo_search_contacts` | read | Fuzzy search by name, phone, or company |
 | `quo_get_thread_messages` | read | Recent SMS messages with a specific phone number |
 | `quo_list_active_sms_threads` | read | Mirrors the Quo active inbox — non-'done' threads sorted by recency, with one-line snippet |
@@ -152,7 +155,8 @@ Spawns an MCP server on :8000 and the FastMCP browser inspector on :8080. Choose
 
 ### Approval cards
 
-`tools/approvals.py` holds the SMS, email and Quo task deletion cards, and
+`tools/approvals.py` holds the SMS, email, internal Quo contact
+and Quo task deletion cards, and
 `tools/showing_bookings.py` the booking and cancellation cards, on the same
 approval app:
 
@@ -163,6 +167,15 @@ approval app:
    (`_confirm_send_sms`) with the id and the decision.
 3. The confirm tool carries out the decision once. A card says "sent" only
    when the confirm tool returned; otherwise it shows the reason.
+
+The SMS card records the recipients, units, contact IDs and routing. Confirmation
+refreshes Quo and refuses changed routing or membership. If Quo cannot confirm
+one part of a long text, check the thread before considering another send.
+
+An internal contact card shows the proposed phone numbers and warns that
+they may gain access to Sernia AI. Its callback is `_confirm_create_quo_contact`.
+Clients with a cached tool list may need to refresh it when this callback
+is added. Never put an approval switch in the model-facing arguments.
 
 The confirm tools are marked `visibility: ["app"]`. A client that implements
 MCP Apps shows such a tool to the card and never to its model, and forwards a
@@ -441,8 +454,8 @@ No model-controlled wording, sender, attachments, or headers. The regular auth
 middleware applies; ordinary free-form sends retain their approval cards.
 `sernia_context` advertises the playbook, independent of writable workspace skills.
 
-The policy is vendored from `api/src/sernia_ai/messaging/templates.py`; keep
-`src/sernia_mcp/core/message_templates.py` byte-identical. See the
+The API and server both import [the fixed policy](src/sernia_mcp/core/message_templates.py).
+See the
 [complete policy](../../api/src/sernia_ai/messaging/README.md) for eligibility,
 channel outcomes, duplicate-send limitations, and credential dependencies.
 

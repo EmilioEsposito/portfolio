@@ -1,7 +1,7 @@
 """Verified Sernia team identity shared by operational routers."""
 
 from clerk_backend_api import User
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from api.src.utils.clerk import verify_serniacapital_user
 
@@ -25,11 +25,11 @@ def _display_name(user: User) -> str:
 
 
 def _sernia_email(user: User) -> str:
-    """Extract the @serniacapital.com email from a Clerk User."""
-    for ea in user.email_addresses or []:
-        addr = ea.email_address if hasattr(ea, "email_address") else str(ea)
-        if addr.endswith("@serniacapital.com"):
-            return addr
-    # Fallback: construct from first name (all Sernia users have one)
-    name = (user.first_name or "unknown").lower()
-    return f"{name}@serniacapital.com"
+    """Bind tool and mailbox defaults to the address verified by the team gate."""
+    for address in user.email_addresses or []:
+        if (
+            address.email_address.endswith("@serniacapital.com")
+            and getattr(getattr(address, "verification", None), "status", None) == "verified"
+        ):
+            return address.email_address
+    raise HTTPException(403, "A verified Sernia Capital email is required.")

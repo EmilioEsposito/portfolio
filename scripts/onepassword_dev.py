@@ -277,6 +277,8 @@ def main() -> int:
             }
         else:
             env = dev_config.environment(service, {**values, **local}, host, "1password")
+        if service == "api" and not cloud and os.getenv("SERNIA_AI_LOCAL_MCP_TOOLS"):
+            env["SERNIA_AI_LOCAL_MCP_TOOLS"] = os.environ["SERNIA_AI_LOCAL_MCP_TOOLS"]
         if embed_mcp(service, cloud):
             assert checkout is not None  # local worktrees only
             # Keep the standalone mailbox, phone lines and ClickUp routing.

@@ -118,6 +118,9 @@ export async function submitApprovalDecisions(params: {
 /** Get a short summary for a tool call (e.g., recipient for emails/sms) */
 function getToolSummary(p: PendingApproval): string {
   if (p.toolName === "agent_share") return relayAction(p.args);
+  if (p.toolName === "quo_create_contact") {
+    return [p.args.first_name, p.args.last_name].filter(Boolean).join(" ");
+  }
   // For email tools, show recipient
   if (p.args?.to) {
     const to = Array.isArray(p.args.to) ? p.args.to.join(", ") : p.args.to;
@@ -190,10 +193,11 @@ export function ToolApprovalCard({
   const pendingList = allPending && allPending.length > 0 ? allPending : [pending];
   const hasMultiple = pendingList.length > 1;
   const agentReview = !hasMultiple && pending.toolName === "agent_share";
+  const internalContact = !hasMultiple && pending.toolName === "quo_create_contact";
   const approvedLabel = agentReview
     ? (pending.args.action === "reply" ? "Confirm reply" :
       pending.args.action === "send" ? "Confirm message" : "Confirm board update")
-    : "Approve";
+    : internalContact ? "Create internal contact" : "Approve";
 
   // Track individual decisions for each pending approval
   const [decisions, setDecisions] = useState<Record<string, ApprovalItemDecision>>(() => {
@@ -250,12 +254,8 @@ export function ToolApprovalCard({
       });
     } catch (err) {
       console.error("Approval error:", err);
-      if (agentReview) {
-        setReviewError(err instanceof Error ? err.message : "Could not confirm the result. Check Relay Activity.");
-        setItemDecision(pending.toolCallId, null);
-      } else {
-        alert(err instanceof Error ? err.message : "Failed to process approval");
-      }
+      setReviewError(err instanceof Error ? err.message : "Could not confirm the result. Reload the conversation.");
+      if (agentReview) setItemDecision(pending.toolCallId, null);
     } finally {
       setProcessing(false);
       onProcessingChange?.(false);
@@ -300,19 +300,22 @@ export function ToolApprovalCard({
   // denied, so it gets one button, and that button saves at once.
   if (pendingList.every((p) => p.toolName === LEAD_NEEDS_A_PERSON)) {
     return (
-      <LeadNeedsPersonCard
-        items={pendingList}
-        disabled={isDisabled}
-        saving={processing}
-        onHandled={() =>
-          submitDecisions(
-            pendingList.map((p) => ({
-              tool_call_id: p.toolCallId,
-              approved: true,
-            })),
-          )
-        }
-      />
+      <>
+        <LeadNeedsPersonCard
+          items={pendingList}
+          disabled={isDisabled}
+          saving={processing}
+          onHandled={() =>
+            submitDecisions(
+              pendingList.map((p) => ({
+                tool_call_id: p.toolCallId,
+                approved: true,
+              })),
+            )
+          }
+        />
+        {reviewError && <p role="alert" className="text-sm font-medium">{reviewError}</p>}
+      </>
     );
   }
 
@@ -393,7 +396,7 @@ export function ToolApprovalCard({
             {processing ? "Processing..." : hasMultiple ? "Submit Decisions"
               : !allDecided ? "Choose Action"
               : decisions[pending.toolCallId]?.approved ? approvedLabel
-              : agentReview ? "Confirm denial" : "Deny"}
+              : agentReview || internalContact ? "Confirm denial" : "Deny"}
           </Button>
         </div>
       </CardContent>
@@ -554,6 +557,22 @@ function ApprovalItem({
         )}
       </button>
 
+      {item.toolName === "quo_create_contact" && (
+        <div className="space-y-1 px-3 pb-2 text-sm [overflow-wrap:anywhere]">
+          <p className="font-medium">This internal contact may gain access to Sernia AI by SMS.</p>
+          <p>{item.args.company}</p>
+          {Array.isArray(item.args.phone_numbers) && item.args.phone_numbers.length > 0 ? (
+            <>
+              <p>Verify every number before approving.</p>
+              <ul className="font-mono">
+                {item.args.phone_numbers.map((phone, index) => (
+                  <li key={index}>{phone.value}</li>
+                ))}
+              </ul>
+            </>
+          ) : <p>No phone numbers included.</p>}
+        </div>
+      )}
       {/* Expanded content */}
       {isExpanded && (
         <div className="px-3 pb-3 pt-2 space-y-2 border-t">

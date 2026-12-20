@@ -23,6 +23,7 @@ from pathlib import Path
 import httpx
 import pytest
 import pytest_asyncio
+from sernia_mcp.core.quo.contacts import _render_group_thread_from_db
 
 from api.src.open_phone.service import (
     find_contact_by_phone,
@@ -30,7 +31,6 @@ from api.src.open_phone.service import (
     invalidate_contact_cache,
 )
 from api.src.sernia_ai.tools.quo_tools import (
-    _render_group_thread_from_db,
     get_call_details_impl,
     get_thread_messages_impl,
     list_active_threads_impl,

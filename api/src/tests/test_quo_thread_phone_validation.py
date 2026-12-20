@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from sernia_mcp.core.quo.contacts import _E164_RE
 
 from api.src.sernia_ai.tools import quo_tools
 
@@ -36,4 +37,4 @@ async def test_invalid_phone_returns_message_without_api_calls(monkeypatch, phon
 
 @pytest.mark.parametrize("phone", ["+14125550123", "+447700900123", "+12155550199"])
 def test_e164_pattern_accepts_valid_numbers(phone):
-    assert quo_tools._E164_RE.fullmatch(phone)
+    assert _E164_RE.fullmatch(phone)

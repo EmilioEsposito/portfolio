@@ -39,14 +39,17 @@ import logfire
 from fastmcp.exceptions import ToolError
 from pydantic import AliasChoices, Field
 
+from sernia_mcp import config
 from sernia_mcp.clients.git_sync import commit_and_push, pull_workspace
-from sernia_mcp.config import WORKSPACE_PATH
 from sernia_mcp.core.errors import CoreError, NotFoundError, ValidationError
 from sernia_mcp.core.message_templates import GUIDANCE as TEMPLATE_GUIDANCE
 from sernia_mcp.core.skills import (
+    MEMORY_URI,
+    Knowledge,
     list_skills,
     read_memory,
     read_skill,
+    resolve_uri,
     write_memory,
     write_skill,
 )
@@ -69,54 +72,24 @@ def _schedule_git_sync() -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return  # outside an event loop (e.g. sync test path) — caller can ignore
-    task = loop.create_task(commit_and_push(WORKSPACE_PATH))
+    task = loop.create_task(commit_and_push(config.WORKSPACE_PATH))
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
 
 
-_SKILL_URI_PREFIX = "skill://"
-_MEMORY_URI = "memory://current"
-
-
-def _resolve_uri(uri: str) -> tuple[str, str | None]:
-    """Map a Sernia URI to ``(kind, skill_name)``.
-
-    Returns ``("memory", None)`` for ``memory://current`` or
-    ``("skill", name)`` for ``skill://<name>/SKILL.md``. Raises ``ToolError``
-    for anything else.
-    """
-    if uri == _MEMORY_URI:
-        return ("memory", None)
-
-    if uri.startswith(_SKILL_URI_PREFIX):
-        suffix = uri[len(_SKILL_URI_PREFIX) :]
-        if not suffix.endswith("/SKILL.md"):
-            raise ToolError(f"skill URI must end with /SKILL.md, got {uri!r}")
-        name = suffix[: -len("/SKILL.md")]
-        return ("skill", name)
-
-    raise ToolError(
-        f"unsupported URI {uri!r}. Use 'memory://current' or 'skill://<name>/SKILL.md'."
-    )
-
-
-def _read_uri(uri: str) -> str:
-    """Read the full content for a Sernia URI."""
-    kind, name = _resolve_uri(uri)
-    if kind == "memory":
-        return read_memory()
-    assert name is not None  # narrowing for type checkers
+async def _read_uri(uri: str) -> str:
     try:
-        return read_skill(name)
-    except NotFoundError as e:
-        raise ToolError(str(e)) from e
-    except ValidationError as e:
-        raise ToolError(f"invalid skill name: {e}") from e
+        return await Knowledge(config.WORKSPACE_PATH).read_resource(uri)
+    except CoreError as error:
+        raise ToolError(str(error)) from error
 
 
 def _write_uri(uri: str, content: str) -> str:
     """Overwrite the file for a Sernia URI. Returns a human-readable summary."""
-    kind, name = _resolve_uri(uri)
+    try:
+        kind, name = resolve_uri(uri)
+    except CoreError as error:
+        raise ToolError(str(error)) from error
     if kind == "memory":
         try:
             write_memory(content)
@@ -167,7 +140,7 @@ async def sernia_context() -> str:
     # extra try/except here is belt-and-suspenders against unexpected
     # exceptions inside the function (e.g. import-time failures).
     try:
-        await pull_workspace(WORKSPACE_PATH)
+        await pull_workspace(config.WORKSPACE_PATH)
     except Exception:
         logfire.exception("sernia_context: pre-read pull failed (non-fatal)")
 
@@ -216,7 +189,7 @@ async def read_resource(uri: str) -> str:
     ``resources/read`` to the model. Functionally equivalent to fetching
     the resource via the protocol — both paths read the same files.
     """
-    return _read_uri(uri)
+    return await _read_uri(uri)
 
 
 # =============================================================================
@@ -225,7 +198,7 @@ async def read_resource(uri: str) -> str:
 
 
 @mcp.resource(
-    uri=_MEMORY_URI,
+    uri=MEMORY_URI,
     name="sernia-memory",
     description=(
         "Current Sernia operating memory (MEMORY.md). The single source of "
@@ -236,7 +209,7 @@ async def read_resource(uri: str) -> str:
 )
 async def memory_resource() -> str:
     """Return the full current MEMORY.md content."""
-    return read_memory()
+    return await _read_uri(MEMORY_URI)
 
 
 @mcp.resource(
@@ -313,7 +286,11 @@ async def edit_resource(
     if old_string == new_string:
         raise ToolError("old_string and new_string are identical (no-op edit)")
 
-    current = _read_uri(uri)
+    # Do not yield to a second edit between the read and the write.
+    try:
+        current = Knowledge(config.WORKSPACE_PATH).text(uri)
+    except CoreError as error:
+        raise ToolError(str(error)) from error
     count = current.count(old_string)
     if count == 0:
         raise ToolError(

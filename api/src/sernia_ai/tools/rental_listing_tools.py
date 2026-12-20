@@ -45,13 +45,13 @@ file. It only reads; any change it leads to goes through
 The docstrings and ``GUIDE`` below are read by the model: they are prompts.
 """
 
-import json
 from datetime import UTC, date, time
 from typing import Any, Literal
 
 from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.toolsets import AbstractToolset, WrapperToolset
+from sernia_mcp.core.team_reads import ListingReads
 
 from api.src.database.database import AsyncSessionFactory
 from api.src.rental_listings import service, zillow_ad
@@ -59,6 +59,7 @@ from api.src.rental_listings.checks import RentalDataInvalid, listing_problems, 
 from api.src.rental_listings.schema import PreferredWindow, RentalListing, ResidentPolicy
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.tools._logging import ErrorLoggingToolset
+from api.src.sernia_ai.tools.local_mcp import call_tool
 from api.src.sernia_ai.tools.workspace_tools import capability_tools_disabled
 from api.src.showing_bookings import cancelling
 
@@ -218,18 +219,7 @@ def _listing_text(unit: RentalListing) -> str:
     return "\n".join(f"- {key}: {value}" for key, value in unit.model_dump(mode="json").items())
 
 
-@rental_listing_toolset.tool
-async def rental_listings_read(ctx: RunContext[SerniaDeps]) -> str:
-    """Read the listing on file for every rental unit, and the showing rules.
-
-    Returns each unit's asking rent, next lease start dates, off-market date,
-    Zillow ad links, listing description (the Zillow
-    ad's description as published), public facts, internal notes and
-    preferred showing times, then the showing window and blackout dates, as
-    JSON. The rent and lease dates are the terms on offer for the next lease,
-    not what the current resident pays or holds. Call it before changing
-    anything, and to answer what is on file.
-    """
+async def _read_listings() -> dict[str, Any] | str:
     try:
         async with AsyncSessionFactory() as session:
             units = await service.read_listings(session)
@@ -246,11 +236,58 @@ async def rental_listings_read(ctx: RunContext[SerniaDeps]) -> str:
             "every lead to a person. Add one with rental_listing_update(create=True).\n"
             f"Showing rules: {rules.model_dump_json()}"
         )
-    document = {
+    return {
         "listings": [unit.model_dump(mode="json") for unit in units],
         "showing_rules": rules.model_dump(mode="json"),
     }
-    return json.dumps(document, indent=2, ensure_ascii=False)
+
+
+async def _read_history(unit: str | None, limit: int) -> list[dict[str, Any]]:
+    async with AsyncSessionFactory() as session:
+        changes = await service.read_history(session, unit, limit=limit)
+    # Preserve the agent's minute-resolution UTC display and omit source.
+    return [
+        {
+            "changed_at": f"{change.changed_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC",
+            "subject": change.subject,
+            "changed_by": change.changed_by,
+            "snapshot": change.snapshot,
+        }
+        for change in changes
+    ]
+
+
+async def _read_ad(unit: str) -> tuple[dict[str, Any], dict[str, Any]] | str:
+    async with AsyncSessionFactory() as session:
+        try:
+            listing = await service.read_listing(session, unit)
+        except RentalDataInvalid as error:
+            return f"What is on file for {unit} fails its checks: {error}."
+    if listing is None:
+        return f"No listing for a unit named {unit!r} is on file. Call rental_listings_read."
+    try:
+        ad = await zillow_ad.read_ad(listing)
+    except zillow_ad.ZillowAdUnavailable as error:
+        return f"Could not read the Zillow ad for {listing.unit}: {error}"
+    return ad.model_dump(mode="json"), listing.model_dump(mode="json")
+
+
+_reads = ListingReads(listings=_read_listings, history=_read_history, ad=_read_ad)
+
+
+@rental_listing_toolset.tool
+async def rental_listings_read(ctx: RunContext[SerniaDeps]) -> str:
+    """Read the listing on file for every rental unit, and the showing rules.
+
+    Returns each unit's asking rent, next lease start dates, off-market date,
+    Zillow ad links, listing description (the Zillow
+    ad's description as published), public facts, internal notes and
+    preferred showing times, then the showing window and blackout dates, as
+    JSON. The rent and lease dates are the terms on offer for the next lease,
+    not what the current resident pays or holds. Call it before changing
+    anything, and to answer what is on file.
+    """
+    return await call_tool(ctx, _reads.rental_listings_read)
 
 
 @rental_listing_toolset.tool
@@ -445,19 +482,7 @@ async def rental_listing_zillow_ad_read(ctx: RunContext[SerniaDeps], unit: str) 
     Args:
         unit: The unit as it is named on file, e.g. "12-A".
     """
-    async with AsyncSessionFactory() as session:
-        try:
-            listing = await service.read_listing(session, unit)
-        except RentalDataInvalid as error:
-            return f"What is on file for {unit} fails its checks: {error}."
-    if listing is None:
-        return f"No listing for a unit named {unit!r} is on file. Call rental_listings_read."
-    try:
-        ad = await zillow_ad.read_ad(listing)
-    except zillow_ad.ZillowAdUnavailable as error:
-        return f"Could not read the Zillow ad for {listing.unit}: {error}"
-    document = {"ad": ad.model_dump(mode="json"), "on_file": listing.model_dump(mode="json")}
-    return json.dumps(document, indent=2, ensure_ascii=False)
+    return await call_tool(ctx, _reads.rental_listing_zillow_ad_read, unit=unit)
 
 
 @rental_listing_toolset.tool
@@ -524,16 +549,7 @@ async def rental_listing_history(
         unit: A unit's name for changes to its listing, "showing_rules" for the showing rules, or leave empty for everything.
         limit: How many changes to return, 1 to 50.
     """
-    async with AsyncSessionFactory() as session:
-        changes = await service.read_history(session, unit, limit=max(1, min(limit, 50)))
-    if not changes:
-        return f"No saved changes{f' for {unit}' if unit else ''}."
-    return "\n\n".join(
-        f"{change.changed_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC, {change.subject}, "
-        f"by {change.changed_by}\n"
-        f"{json.dumps(change.snapshot, ensure_ascii=False)}"
-        for change in changes
-    )
+    return await call_tool(ctx, _reads.rental_listing_history, unit=unit, limit=limit)
 
 
 class _UnlessDisabled(WrapperToolset[SerniaDeps]):

@@ -31,7 +31,6 @@ The docstrings are read by the model: they are prompts.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from fastmcp.exceptions import ToolError
@@ -51,6 +50,7 @@ from prefab_ui.components import (
 
 from sernia_mcp.core import showing_bookings as core
 from sernia_mcp.core.errors import CoreError
+from sernia_mcp.core.team_reads import ShowingReads
 from sernia_mcp.server import mcp
 from sernia_mcp.tools.approvals import (
     _decision_buttons,
@@ -73,6 +73,9 @@ def _caller() -> str:
     if token is None or not token.token:
         raise ToolError("Showings need a signed-in user.")
     return token.token
+
+
+_reads = ShowingReads(lambda unit, thread: core.read_showings(_caller(), unit, thread))
 
 
 @mcp.tool(annotations=_READS)
@@ -99,10 +102,9 @@ async def showings_read(unit: str | None = None, zillow_thread_id: str | None = 
         zillow_thread_id: The Gmail thread id of a Zillow lead's email. Adds that thread's own booking link for each unit, which ties a booking to the thread, and the showings the thread has. Give a Zillow lead that link, not the plain one. Reading it saves the thread's link token the first time.
     """
     try:
-        document = await core.read_showings(_caller(), unit, zillow_thread_id)
+        return await _reads.showings_read(unit, zillow_thread_id)
     except CoreError as error:
         raise ToolError(f"showings_read: {error}") from error
-    return json.dumps(document, indent=2, ensure_ascii=False)
 
 
 def _card(title: str, effect: str, **buttons: Any) -> PrefabApp:

@@ -423,3 +423,10 @@ def test_agent_installation_is_local_to_the_api_and_never_imported_from_railway(
     assert "AGENT_MESSAGING_KEY" in config.private_values(api)
     assert not settings.keys() & config.environment("web", settings, settings, "local").keys()
     assert not settings.keys() & config.environment("api", settings, {}, "railway").keys()
+
+
+def test_local_mcp_read_selection_stays_on_the_local_api():
+    setting = {"SERNIA_AI_LOCAL_MCP_TOOLS": "rental_listings_read"}
+    assert config.environment("api", setting, {}, "local").items() >= setting.items()
+    assert not setting.keys() & config.environment("web", setting, setting, "local").keys()
+    assert not setting.keys() & config.environment("api", setting, {}, "railway").keys()

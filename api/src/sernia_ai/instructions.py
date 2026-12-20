@@ -13,9 +13,12 @@ from pathlib import Path
 
 import logfire
 from pydantic_ai import RunContext
+from sernia_mcp.core.errors import ValidationError as ResourceError
+from sernia_mcp.core.message_templates import GUIDANCE as TEMPLATE_GUIDANCE
+from sernia_mcp.core.skills import MEMORY_URI, Knowledge, read_memory
 
 from api.src.sernia_ai.deps import SerniaDeps
-from api.src.sernia_ai.messaging.templates import GUIDANCE as TEMPLATE_GUIDANCE
+from api.src.sernia_ai.tools import local_mcp
 
 # Filetree is uncurated — keep capped to avoid noise. MEMORY.md is the agent's
 # canonical long-term memory and is injected verbatim; we only log a warning
@@ -104,7 +107,7 @@ the whole team sees one thread. Only message a specific person when the \
 message is really for them.
 - **HITL approval is automatic.** Free-form external SMS, external email, mass texts, \
 calendar events with external attendees, calendar deletes of events with \
-external attendees, contact updates / deletes, and task deletes pause the \
+external attendees, new internal contacts, contact updates / deletes, and task deletes pause the \
 agent for human approval. Internal-only calendar writes (create or delete) \
 execute immediately. Do **NOT** ask the user for confirmation before \
 calling — the system handles that. Just call the tool naturally.
@@ -148,7 +151,7 @@ def _build_filetree(root: Path, prefix: str = "", rel_path: str = "") -> str:
         entries = sorted(root.iterdir(), key=lambda p: (p.is_file(), p.name))
     except OSError:
         return ""
-    entries = [e for e in entries if e.name not in _HIDDEN_NAMES]
+    entries = [e for e in entries if e.name not in _HIDDEN_NAMES and not e.is_symlink()]
     for i, entry in enumerate(entries):
         connector = "└── " if i == len(entries) - 1 else "├── "
         entry_rel = f"{rel_path}/{entry.name}".lstrip("/")
@@ -183,7 +186,7 @@ def format_current_datetime(now: datetime | None = None) -> str:
 # entry — fine at any realistic conversation volume). A process restart
 # clears it, so each conversation re-pulls once after a redeploy. This
 # avoids paying the ~300-500ms pull latency on every follow-up turn.
-_pulled_conversation_ids: set[str] = set()
+_pulled_conversation_ids: set[tuple[Path, str]] = set()
 
 
 async def refresh_from_remote(ctx: RunContext[SerniaDeps]) -> str:
@@ -203,10 +206,28 @@ async def refresh_from_remote(ctx: RunContext[SerniaDeps]) -> str:
     pull), not for any system-prompt contribution. ``pull_workspace`` is
     fail-soft, so this never blocks an agent run.
     """
-    conv_id = ctx.deps.conversation_id
-    if conv_id in _pulled_conversation_ids:
-        return ""
+    key = (ctx.deps.workspace_path, ctx.deps.conversation_id)
+    if key not in _pulled_conversation_ids:
+        await _pull(ctx, key)
 
+    # Skills run before dynamic instructions. Prime this run's synchronous
+    # snapshot once, after pulling, even on a follow-up in the same conversation.
+    # Admin previews don't have a live conversation and read the file directly.
+    if "read_resource" in local_mcp.ENABLED and ctx.deps.conversation_id:
+        snapshots = ctx.deps.instruction_snapshots
+        if "inject_memory" not in snapshots:
+            try:
+                content = await local_mcp.call_tool(
+                    ctx, Knowledge(ctx.deps.workspace_path).read_resource, uri=MEMORY_URI
+                )
+                snapshots["inject_memory"] = _memory_section(content)
+            except (OSError, UnicodeError, ResourceError):
+                logfire.warn("Could not read the memory snapshot")
+                snapshots["inject_memory"] = ""
+    return ""
+
+
+async def _pull(ctx: RunContext[SerniaDeps], key: tuple[Path, str]) -> None:
     try:
         from api.src.sernia_ai.memory.git_sync import pull_workspace
 
@@ -218,8 +239,7 @@ async def refresh_from_remote(ctx: RunContext[SerniaDeps]) -> str:
         # on every follow-up turn after a transient failure (it would
         # re-fail and add latency repeatedly). Next conversation gets a
         # fresh attempt; or wait for a restart.
-        _pulled_conversation_ids.add(conv_id)
-    return ""
+        _pulled_conversation_ids.add(key)
 
 
 def once_per_run(
@@ -277,10 +297,16 @@ def inject_memory(ctx: RunContext[SerniaDeps]) -> str:
 
 def long_term_memory(workspace: Path) -> str:
     """Read the same on-disk memory for chat and eligible, tool-free Relay drafts."""
-    memory_file = workspace / "MEMORY.md"
-    if not memory_file.exists():
+    try:
+        return _memory_section(read_memory(root=workspace))
+    except (OSError, UnicodeError, ResourceError):
+        logfire.warn("Could not read the memory snapshot")
         return ""
-    content = memory_file.read_text(encoding="utf-8")
+
+
+def _memory_section(content: str) -> str:
+    if not content:
+        return ""
     if len(content) > MEMORY_SANITY_WARN_CHARS:
         logfire.warn(
             "MEMORY.md is unusually large — consider pruning",

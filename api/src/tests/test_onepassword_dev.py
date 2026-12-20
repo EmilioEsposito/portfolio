@@ -403,6 +403,7 @@ def test_share_locked_launcher_but_not_host_credentials(monkeypatch, service):
             "SERNIA_MCP_INTERNAL_BEARER_TOKEN": "private",
             "DATABASE_URL": "not-local",
             "CLERK_SECRET_KEY": "stale",
+            "SERNIA_AI_LOCAL_MCP_TOOLS": "rental_listings_read",
         },
     )
     run = Mock(return_value=SimpleNamespace(returncode=0))
@@ -410,7 +411,10 @@ def test_share_locked_launcher_but_not_host_credentials(monkeypatch, service):
     assert dev_config.main([service, "check"]) == 0
     command = run.call_args.args[0]
     assert command[-3:] == [str(dev_config.ROOT / "scripts/onepassword_dev.py"), service, "check"]
-    assert run.call_args.kwargs["env"] == {"PATH": "/usr/bin"}
+    expected = {"PATH": "/usr/bin"}
+    if service == "api":
+        expected["SERNIA_AI_LOCAL_MCP_TOOLS"] = "rental_listings_read"
+    assert run.call_args.kwargs["env"] == expected
 
 
 @pytest.mark.parametrize("service", ["web", "api", "mcp"])
@@ -728,6 +732,7 @@ def test_embedded_mcp_port_follows_worktree_and_never_trusts_caller_origin(monke
     (tmp_path / ".local").mkdir()
     (tmp_path / ".local/dev-settings.json").write_text(json.dumps({"mcp": routing}))
     monkeypatch.setenv("SERNIA_MCP_BASE_URL", "https://wrong.example")
+    monkeypatch.setenv("SERNIA_AI_LOCAL_MCP_TOOLS", "showings_read")
     monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", "api", "check"])
     checkout = SimpleNamespace(git_dir="linked", common="main", main=tmp_path, root=tmp_path)
     monkeypatch.setattr(worktree.Checkout, "find", lambda _: checkout)
@@ -741,6 +746,7 @@ def test_embedded_mcp_port_follows_worktree_and_never_trusts_caller_origin(monke
     monkeypatch.setattr(dev_config, "launch", launch)
     assert reader.main() == 0
     env = launch.call_args.args[2]
+    assert env["SERNIA_AI_LOCAL_MCP_TOOLS"] == "showings_read"
     assert env["SERNIA_MCP_BASE_URL"] == "http://localhost:8030"
     assert routing.items() <= env.items()
     assert env["SERNIA_MCP_HOSTNAME"] == "localhost"

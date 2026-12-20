@@ -13,12 +13,6 @@ from fastmcp.exceptions import ToolError
 from sernia_mcp.clients.quo import build_quo_client
 from sernia_mcp.core.errors import CoreError
 from sernia_mcp.core.quo import tasks
-from sernia_mcp.core.quo.contact_writes import (
-    CustomField,
-    Email,
-    PhoneNumber,
-    create_contact_core,
-)
 from sernia_mcp.core.quo.contacts import (
     get_call_details_core,
     get_thread_messages_core,
@@ -145,47 +139,6 @@ async def quo_list_active_sms_threads(
         raise ToolError(f"quo_list_active_sms_threads failed: {e}") from e
 
 
-@mcp.tool
-async def quo_create_contact(
-    first_name: str,
-    last_name: str,
-    company: str | None = None,
-    role: str | None = None,
-    phone_numbers: list[PhoneNumber] | None = None,
-    emails: list[Email] | None = None,
-    tags: list[str] | None = None,
-    custom_fields: list[CustomField] | None = None,
-) -> str:
-    """Create a new Quo (OpenPhone) contact.
-
-    Args:
-        first_name: Contact's first name.
-        last_name: Contact's last name.
-        company: Company name (e.g. "Sernia Capital LLC").
-        role: Role or type (e.g. "Tenant", "Lead", "Vendor").
-        phone_numbers: Phone numbers. Each entry is ``{name, value}`` with
-            ``value`` in E.164 (e.g. ``"+14125551234"``). Default name is
-            ``"Phone Number"``.
-        emails: Email addresses. Each entry is ``{name, value}``.
-        tags: Tags to apply (multi-select; e.g. ``["Insurance", "Vendor"]``).
-        custom_fields: Additional custom fields as ``{key, value}`` entries.
-            ``key`` is the 24-char hex Quo custom-field ID.
-    """
-    try:
-        return await create_contact_core(
-            first_name,
-            last_name,
-            company=company,
-            role=role,
-            phone_numbers=phone_numbers,
-            emails=emails,
-            tags=tags,
-            custom_fields=custom_fields,
-        )
-    except CoreError as e:
-        raise ToolError(f"quo_create_contact failed: {e}") from e
-
-
 @asynccontextmanager
 async def task_client():
     """Use the service's rate-limited client and report provider failures over MCP."""
@@ -204,21 +157,21 @@ async def task_client():
 async def quo_list_tasks(max_results: tasks.PageSize = 25, page_token: str | None = None) -> dict:
     """List one page of Quo tasks, including task IDs and the next page token."""
     async with task_client() as client:
-        return await tasks.list_tasks(client, max_results, page_token)
+        return await tasks.TaskTools(client).quo_list_tasks(max_results, page_token)
 
 
 @mcp.tool
 async def quo_get_task(task_id: tasks.TaskId) -> dict:
     """Read a Quo task by its TK ID, including current title and description."""
     async with task_client() as client:
-        return await tasks.get_task(client, task_id)
+        return await tasks.TaskTools(client).quo_get_task(task_id)
 
 
 @mcp.tool
 async def quo_create_task(task: tasks.NewTask) -> dict:
     """Create a task when the user chooses Quo. Omit link IDs for an organization-wide task."""
     async with task_client() as client:
-        return await tasks.create_task(client, task)
+        return await tasks.TaskTools(client).quo_create_task(task)
 
 
 @mcp.tool
@@ -227,4 +180,4 @@ async def quo_update_task(task_id: tasks.TaskId, change: tasks.TaskChange) -> di
     description, reading the task first to preserve whichever field the user wants to keep.
     """
     async with task_client() as client:
-        return await tasks.update_task(client, task_id, change)
+        return await tasks.TaskTools(client).quo_update_task(task_id, change)

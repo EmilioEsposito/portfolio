@@ -23,6 +23,7 @@ class SmsRouting(BaseModel):
     """Resolved SMS routing for a given recipient phone."""
 
     contact_id: str | None
+    unit: tuple[str, str] | None = None
     contact_name: str | None
     is_internal: bool
     from_phone_id: str
@@ -40,9 +41,15 @@ class GroupSmsRouting(BaseModel):
 
     phones: list[str]  # deduped, original order preserved
     recipient_names: list[str]
+    contact_ids: tuple[str | None, ...] = ()
+    units: tuple[tuple[str, str] | None, ...] = ()
     all_internal: bool
     from_phone_id: str
     line_name: str
+
+    @property
+    def has_external(self) -> bool:
+        return not self.all_internal
 
 
 class SmsResult(BaseModel):

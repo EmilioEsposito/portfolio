@@ -1,6 +1,7 @@
 """HTTP compatibility, handler isolation, and approval behavior after extraction."""
 
 import asyncio
+import json
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -365,3 +366,146 @@ async def test_general_approval_failure_keeps_status_and_partial_history(
         assert save.await_args.kwargs["llm_error"] == isinstance(error, ModelHTTPError)
     else:
         save.assert_not_called()
+
+
+def test_agent_defaults_to_verified_address_and_never_guesses_a_mailbox():
+    from fastapi import HTTPException
+
+    from api.src.agent_conversations.auth import _sernia_email
+
+    user = person("unverified@serniacapital.com", verified=False)
+    with pytest.raises(HTTPException) as refused:
+        _sernia_email(user)
+    assert refused.value.status_code == 403
+    user.email_addresses.extend(person().email_addresses)
+    assert _sernia_email(user) == "reviewer@serniacapital.com"
+    user.email_addresses.clear()
+    with pytest.raises(HTTPException):
+        _sernia_email(user)
+
+
+@pytest.mark.asyncio
+async def test_general_agent_mcp_web_approval_round_trip(client, authorized, monkeypatch, tmp_path):
+    """Chat stream -> persisted batch -> competing web decisions -> one provider write."""
+    from fastmcp import FastMCP
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall
+
+    from api.src.sernia_ai import chat_runs, conversation_handler, runs
+    from api.src.sernia_ai import routes as chat
+    from api.src.sernia_ai.general_agent import sernia_agent
+    from api.src.sernia_ai.memory import git_sync
+    from api.src.sernia_ai.tools import local_mcp
+
+    cid = f"local-mcp-decision-{uuid4()}"
+    prefix = f"{PREFIXES[0]}/conversation/{cid}"
+    (tmp_path / "MEMORY.md").write_text("local-test-marker")
+    for module in (chat, conversation_handler):
+        monkeypatch.setattr(module, "WORKSPACE_PATH", tmp_path)
+    monkeypatch.setattr(git_sync, "pull_workspace", AsyncMock())
+    monkeypatch.setattr(runs, "create_logged_task", lambda coro, **kwargs: coro.close())
+    monkeypatch.setattr(local_mcp, "ENABLED", local_mcp.ALLOWED)
+    dispatched = []
+    requests = []
+    call = FastMCP.call_tool
+    send = httpx.AsyncClient.send
+
+    async def trace(server, name, *args, **kwargs):
+        if server.name == "sernia-agent-tool" and kwargs.get("run_middleware", True):
+            dispatched.append(name)
+        return await call(server, name, *args, **kwargs)
+
+    async def provider(self, request, *args, **kwargs):
+        if request.url.host == "test":
+            return await send(self, request, *args, **kwargs)
+        assert request.url.host == "api.openphone.com"
+        assert request.method == "POST" and request.url.path == "/v1/contacts"
+        requests.append(json.loads(request.content))
+        return httpx.Response(201, json={"data": {"id": "CTsynthetic"}})
+
+    monkeypatch.setattr(FastMCP, "call_tool", trace)
+    monkeypatch.setattr(httpx.AsyncClient, "send", provider)
+    contact = {"first_name": "Sample", "last_name": "Review", "company": "Sernia Capital LLC"}
+    mail = {"to": ["nobody@example.org"], "subject": "Must be denied", "body": "No delivery"}
+
+    async def stream(history, info):
+        assert "local-test-marker" in info.instructions
+        yield {
+            0: DeltaToolCall(
+                name="quo_create_contact", json_args=json.dumps(contact), tool_call_id="new-contact"
+            ),
+            1: DeltaToolCall(
+                name="google_send_email", json_args=json.dumps(mail), tool_call_id="no-email"
+            ),
+        }
+
+    def resume(history, info):
+        assert "local-test-marker" in info.instructions
+        returns = {
+            part.tool_call_id: part
+            for message in history
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        }
+        assert "CTsynthetic" in returns["new-contact"].content
+        assert returns["no-email"].outcome == "denied"
+        return ModelResponse(parts=[TextPart("Contact approved, email denied.")])
+
+    model = FunctionModel(function=resume, stream_function=stream)
+    for module in (chat_runs, conversation_handler):
+        monkeypatch.setattr(
+            module, "resolve_active_run_kwargs", AsyncMock(return_value={"model": model})
+        )
+
+    try:
+        with sernia_agent.override(native_tools=[]):
+            chat_result = await client.post(
+                f"{PREFIXES[1]}/chat",
+                json={
+                    "id": cid,
+                    "trigger": "submit-message",
+                    "request_id": str(uuid4()),
+                    "messages": [
+                        {
+                            "role": "user",
+                            "id": str(uuid4()),
+                            "parts": [{"type": "text", "text": "Prepare both actions."}],
+                        }
+                    ],
+                },
+            )
+            assert chat_result.status_code == 200
+            first = (await client.get(f"{prefix}/messages")).json()
+            assert first["run"]["status"] == "completed"
+            assert {item["tool_call_id"] for item in first["pending"]} == {
+                "new-contact",
+                "no-email",
+            }
+            assert not requests and dispatched == ["read_resource"]
+            yes = {"tool_call_id": "new-contact", "approved": True}
+            no = {"tool_call_id": "no-email", "approved": False}
+            edit = {**yes, "override_args": {"company": "Another company"}}
+            for batch, status in [([yes], 409), ([edit, no], 422)]:
+                attempted = await client.post(f"{prefix}/approve", json={"decisions": batch})
+                assert attempted.status_code == status
+            assert not requests
+            decided = {"decisions": [yes, no]}
+            responses = await asyncio.gather(
+                *(
+                    client.post(f"{mount}/conversation/{cid}/approve", json=decided)
+                    for mount in PREFIXES
+                )
+            )
+            assert sorted(r.status_code for r in responses) == [200, 409]
+            done = next(r.json() for r in responses if r.status_code == 200)
+            assert done["output"] == "Contact approved, email denied."
+            assert (await client.post(f"{prefix}/approve", json=decided)).status_code == 409
+            assert not (await client.get(f"{prefix}/messages")).json()["pending"]
+            assert (
+                len(requests) == 1 and requests[0]["defaultFields"]["company"] == contact["company"]
+            )
+            assert dispatched == ["read_resource", "read_resource", "quo_create_contact"]
+    finally:
+        async with AsyncSessionFactory() as session:
+            await session.execute(delete(AgentConversation).where(AgentConversation.id == cid))
+            await session.commit()

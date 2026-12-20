@@ -28,13 +28,8 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.settings import ModelSettings
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.src.agent_conversations.models import (
-    extract_pending_approval_from_messages,
-    get_conversation_messages,
-)
-from api.src.database.database import provide_session
+from api.src.agent_conversations.models import extract_pending_approval_from_messages
 
 
 def extract_tool_results(result: AgentRunResult) -> dict[str, str]:
@@ -113,8 +108,7 @@ async def resume_with_approvals(
     conversation_id: str,
     decisions: list[ApprovalDecision],
     deps: object,
-    clerk_user_id: str | None = None,
-    session: AsyncSession | None = None,
+    messages: list[ModelMessage],
     metadata: dict | None = None,
     user_message: str | None = None,
     model: Model | KnownModelName | str | None = None,
@@ -128,8 +122,7 @@ async def resume_with_approvals(
         conversation_id: ID of the conversation to resume
         decisions: List of approval decisions for pending tool calls
         deps: Agent-specific deps object
-        clerk_user_id: Clerk user ID for DB ownership filter, or None for shared access
-        session: Optional existing DB session
+        messages: Exact authorized snapshot captured when claiming the pending calls.
         user_message: Optional user-typed message to include as a real user turn
             alongside the tool return parts. PydanticAI bundles this with the
             ToolReturnParts into a single ModelRequest (see CallToolsNode), so
@@ -141,9 +134,6 @@ async def resume_with_approvals(
             DB-backed model picker) pass these to override the Agent's
             construction-time defaults.
     """
-    async with provide_session(session) as s:
-        messages = await get_conversation_messages(conversation_id, clerk_user_id, session=s)
-
     if not messages:
         raise ValueError(f"No conversation found with ID: {conversation_id}")
 
