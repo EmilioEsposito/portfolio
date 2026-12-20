@@ -10,6 +10,7 @@
     "build": "pnpm --filter web-react-router build",
     "start": "pnpm --filter web-react-router start",
     "fastapi-dev": ".venv/bin/python scripts/dev_config.py api start",
+    "mcp-dev": ".venv/bin/python scripts/dev_config.py mcp start --source 1password",
     "my-expo-app": "pnpm --filter ./apps/my-expo-app exec -- expo",
     "eas-build-local": "cd apps/my-expo-app && eas build --profile local --local --platform ios",
     "eas-build-dev": "cd apps/my-expo-app && eas build --profile development --platform ios --non-interactive",

@@ -10,7 +10,9 @@ yarn-error.log*
 pnpm-debug.log*
 .pnpm-store/
 .env*
-!.env.example
+**/.env*
+!**/.env.example
+**/.local/
 *.tsbuildinfo
 
 # Python

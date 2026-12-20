@@ -44,7 +44,8 @@ Old installers or custom CA bundles fail closed before dependency downloads.
 - Docker Desktop / Docker Compose for the existing `portfolio-postgres` service, or that local
   Postgres already running. PostgreSQL client tools (`psql`, `pg_dump`, `pg_restore`) must be on PATH
   and at least as new as the local server (currently PostgreSQL 17).
-- The main checkout's root `.env` and `apps/web-react-router/.env` hold backend and frontend
+- For [1Password startup](../scripts/README.md#local-1password-startup), set `DEV_CONFIG_SOURCE=1password` before provisioning. New files contain only checkout settings.
+- By default, the main checkout's root `.env` and `apps/web-react-router/.env` hold backend and frontend
   credentials. They are copied file-to-file when the worktree files are absent. Missing files do
   not block database/dependency setup, but authenticated app features still need their keys.
   See the root README and `.env.example` for obtaining integration credentials.
