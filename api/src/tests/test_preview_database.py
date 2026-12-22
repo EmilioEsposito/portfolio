@@ -20,12 +20,19 @@ SHA = "a" * 40
 NAME = "preview-pr-17"
 HOST = "ep-preview.region.aws.neon.tech"
 RUNTIME = {"RAILWAY_ENVIRONMENT_NAME": "portfolio-pr-17", "RAILWAY_GIT_COMMIT_SHA": SHA}
-PARENT = {"id": "br-dev", "name": "development", "current_state": "ready", "project_id": "project"}
+PARENT = {
+    "id": "br-dedicated",
+    "name": "preview-base",
+    "current_state": "ready",
+    "project_id": "project",
+    "protected": True,
+    "default": True,
+}
 CHILD = {
     **PARENT,
     "name": NAME,
     "id": "br-preview",
-    "parent_id": "br-dev",
+    "parent_id": "br-dedicated",
     "init_source": "parent-data",
     "protected": False,
     "default": False,
@@ -46,6 +53,7 @@ class Providers:
         self.environment = {
             "name": "portfolio-pr-17",
             "projectId": "railway",
+            "sourceEnvironment": {"name": "preview-base"},
             "isEphemeral": True,
             "serviceInstances": {
                 "edges": [
@@ -69,7 +77,7 @@ class Providers:
             self.neon_writes.append((path, method, body))
         if method == "POST":
             assert path == "/branches"
-            assert body["branch"]["parent_id"] == "br-dev"
+            assert body["branch"]["parent_id"] == "br-dedicated"
             assert body["branch"]["name"] == NAME
             self.branches.append({**self.created, "expires_at": body["branch"]["expires_at"]})
             return {"branch": self.created}
@@ -113,6 +121,7 @@ def providers(monkeypatch):
         "PR_ACTION": "setup",
         "REFRESH_DEPLOYMENT": "false",
         "NEON_PROJECT_ID": "project",
+        "PREVIEW_NEON_PARENT_ID": "br-dedicated",
         "NEON_API_KEY": "synthetic",
         "RAILWAY_ENV_ID": "env-17",
         "RAILWAY_PROJECT_ID": "railway",
@@ -205,6 +214,8 @@ def test_unverified_child_is_never_published(providers, case, monkeypatch):
     [
         {"name": "pr-171"},
         {"projectId": "other"},
+        {"sourceEnvironment": None},
+        {"sourceEnvironment": {"name": "development"}},
         {"isEphemeral": False},
         {"serviceInstances": {"edges": []}},
     ],
@@ -290,3 +301,21 @@ def test_neon_write_retries_only_safe_responses(monkeypatch, code):
             preview.neon("/branches", "POST", {"branch": {}})
         assert "fake-canary" not in str(failure.value)
         assert transport.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"id": "br-unexpected"},
+        {"name": "development"},
+        {"protected": False},
+        {"parent_id": "br-development"},
+        {"default": False},
+    ],
+)
+def test_preview_root_must_be_the_protected_isolated_source(providers, fields):
+    providers.branches[0].update(fields)
+    with pytest.raises(RuntimeError):
+        preview.main()
+    assert not providers.neon_writes
+    assert not any(providers.railway_writes[0]["variables"].values())

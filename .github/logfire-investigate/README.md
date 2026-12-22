@@ -83,7 +83,7 @@ it's matched case-insensitively against `type | service | label | fingerprint`.
 
 ## Configuration
 
-Repo **secrets**:
+Store these secrets in the GitHub environment `logfire-routine`, restricted to the branch `main`.
 
 | Secret | Value |
 |--------|-------|
@@ -96,11 +96,11 @@ Optional repo **variable** `LOGFIRE_BASE` (defaults to
 The lookback is overridable via a `LOOKBACK_HOURS` env var (defaults to 28).
 
 ```bash
-gh secret set LOGFIRE_GHA_TOKEN  --repo emilioesposito/portfolio --body '<logfire read token>'
-gh secret set CC_ROUTINE_TOKEN   --repo emilioesposito/portfolio --body 'sk-ant-oat01-...'
-gh secret set CC_ROUTINE_ID      --repo emilioesposito/portfolio --body 'trig_01AxnXWmCDiKhxgSWFHxiBNQ'
+gh secret set LOGFIRE_GHA_TOKEN  --env logfire-routine --repo emilioesposito/portfolio --body '<logfire read token>'
+gh secret set CC_ROUTINE_TOKEN   --env logfire-routine --repo emilioesposito/portfolio --body 'sk-ant-oat01-...'
+gh secret set CC_ROUTINE_ID      --env logfire-routine --repo emilioesposito/portfolio --body 'trig_01AxnXWmCDiKhxgSWFHxiBNQ'
 # optional:
-gh variable set LOGFIRE_BASE     --repo emilioesposito/portfolio --body 'https://logfire-eu.pydantic.dev'
+gh variable set LOGFIRE_BASE     --env logfire-routine --repo emilioesposito/portfolio --body 'https://logfire-eu.pydantic.dev'
 ```
 
 ## Manual run / dry run

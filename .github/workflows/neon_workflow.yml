@@ -1,7 +1,10 @@
 name: Create/Delete Branch for Pull Request
+# The Tests workflow waits for this event using its run name.
+run-name: Preview ${{ github.event.number || inputs.pr_number }} ${{ github.event.action || 'refresh' }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.updated_at }}
 
 on:
-  pull_request:
+  pull_request_target:
+    branches: [main]
     types: [opened, reopened, synchronize, closed]
   workflow_dispatch:
     inputs:
@@ -14,18 +17,21 @@ permissions:
   contents: read
   pull-requests: read
 
-# Close may have a different github.ref. Serialize all operations on the same database.
-concurrency:
-  group: preview-database-${{ github.event.number || inputs.pr_number }}
-  cancel-in-progress: false
-
 jobs:
   preview:
     name: Preview database
     if: |
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-       !(github.base_ref == 'main' && github.head_ref == 'dev'))
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.base.ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.head.ref != 'dev'))
+    environment: preview-provisioning
+    concurrency:
+      group: preview-database-${{ github.event.number || inputs.pr_number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -33,27 +39,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          # PR code is only built and tested in the unprivileged Tests workflow.
+          ref: refs/heads/main
           persist-credentials: false
 
-      - name: Check current PR state before changing a preview
-        id: target
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_SHA: ${{ github.event.pull_request.head.sha }}
-          ACTION: ${{ github.event.action }}
-        run: |
-          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          pr=$(gh pr view "$PR_NUMBER" --json state,headRefOid,headRefName,baseRefName,isCrossRepository)
-          jq -e '.isCrossRepository == false and
-            (.baseRefName != "main" or .headRefName != "dev")' <<< "$pr" >/dev/null
-          if [[ "$ACTION" == closed ]]; then
-            jq -e '.state == "CLOSED" or .state == "MERGED"' <<< "$pr" >/dev/null
-          else
-            jq -e '.state == "OPEN"' <<< "$pr" >/dev/null
-            sha=$(jq -er '.headRefOid' <<< "$pr")
-            [[ -z "$EVENT_SHA" || "$EVENT_SHA" == "$sha" ]]
-            echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Validate preview number
+        run: '[[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1'
 
       - name: Get Railway PR Environment ID
         id: get_railway_env
@@ -137,13 +128,39 @@ jobs:
           echo "Could not find a unique Railway PR environment"
           exit 1
 
+      # Polling Railway can take a minute. Check the live PR after that wait,
+      # immediately before the first mutation. Never fetch or execute the head.
+      - name: Check current PR state before changing a preview
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          pr=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --json state,headRefOid,headRefName,baseRefName,isCrossRepository)
+          jq -e '.isCrossRepository == false and .baseRefName == "main" and
+            (.headRefName | type == "string" and length > 0 and . != "dev")' <<< "$pr" >/dev/null
+          sha=$(jq -er '.headRefOid' <<< "$pr")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
+            [[ "$EVENT_SHA" == "$sha" ]] || { echo "PR head changed. Skipping stale event."; exit 1; }
+          fi
+          if [[ "$ACTION" == closed ]]; then
+            jq -e '.state == "CLOSED" or .state == "MERGED"' <<< "$pr" >/dev/null
+          else
+            jq -e '.state == "OPEN"' <<< "$pr" >/dev/null
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Configure preview database
         if: github.event.action != 'closed'
         env:
           PR_ACTION: setup
           PR_SHA: ${{ steps.target.outputs.sha }}
           REFRESH_DEPLOYMENT: ${{ github.event_name == 'workflow_dispatch' }}
-          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          NEON_PROJECT_ID: ${{ vars.PREVIEW_NEON_PROJECT_ID }}
+          PREVIEW_NEON_PARENT_ID: ${{ vars.PREVIEW_NEON_PARENT_ID }}
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_GHA_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
@@ -152,7 +169,7 @@ jobs:
         run: python3 scripts/preview_database.py
 
       - name: Enable sleep for non-cron PR services
-        if: github.event_name == 'pull_request' && github.event.action != 'closed'
+        if: github.event_name == 'pull_request_target' && github.event.action != 'closed'
         env:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_GHA_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
@@ -163,6 +180,7 @@ jobs:
         if: github.event.action == 'closed'
         env:
           PR_ACTION: closed
-          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          NEON_PROJECT_ID: ${{ vars.PREVIEW_NEON_PROJECT_ID }}
+          PREVIEW_NEON_PARENT_ID: ${{ vars.PREVIEW_NEON_PARENT_ID }}
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
         run: python3 scripts/preview_database.py
