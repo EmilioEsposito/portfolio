@@ -49,19 +49,34 @@ def html_to_markdown(html: str) -> str:
 # Zillow boilerplate stripping
 # ---------------------------------------------------------------------------
 
+# Bound variable-length template fields. If the expected end is missing,
+# leave the text in place instead of searching to the end at every opener.
 _ZILLOW_BOILERPLATE_RE = [
     r"New message from a renter\.?\s*",
-    r"A renter sent you a message about your listing at [^.]+\.\s*",
+    r"A renter sent you a message about your listing at [^.]{1,512}\.\s*",
     r"You can reply on Zillow or directly to this (?:email|message)\.?\s*",
     r"(?:Reply|View) on Zillow\.?\s*",
     # Safety disclaimer block (may span multiple lines)
-    r"For your safety,?\s*always double[- ]check.*?(?:staying safe|the other party)\.?\s*",
+    r"For your safety,?\s*always double[- ]check.{0,1024}?(?:staying safe|the other party)\.?\s*",
     r"Do not send payment or share personal financial information[^.]*\.?\s*",
     r"Learn about staying safe\.?\s*",
 ]
 _ZILLOW_BOILERPLATE_COMPILED = [
     re.compile(p, re.IGNORECASE | re.DOTALL) for p in _ZILLOW_BOILERPLATE_RE
 ]
+
+# A new opening bracket ends the previous attempt, including for a missing
+# closing parenthesis. Keep the label when a tracking URL has been stripped.
+_LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^\[)]*\)|\s*)")
+_ACTION = re.compile(r"Reply to \w+(?:\s+\w+)*|Send Application")
+_SENDER = re.compile(r"[A-Z]\w+(?:[^\S\n]+\w+)*[^\S\n]+\Z")
+
+
+def _link_label(match: re.Match[str]) -> str:
+    label = match[1]
+    if match[0].endswith(")") and _ACTION.fullmatch(label):
+        return ""
+    return label
 
 
 def is_zillow_content(from_addr: str = "", content: str = "") -> bool:
@@ -75,22 +90,14 @@ def _strip_zillow_tail(content: str) -> str:
     content = re.sub(r"https?://[^\s)]{80,}", "", content)
     content = re.sub(r"https?://zillow\.com/r/\S+", "", content)
 
-    # Action-button markdown links BEFORE flattening
-    content = re.sub(r"\[Reply to \w+(?:\s+\w+)*\]\([^)]*\)", "", content)
-    content = re.sub(r"\[Send Application\]\([^)]*\)", "", content)
-
-    # Flatten remaining markdown links — keep text, strip syntax
-    content = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", content)
-    content = re.sub(r"\[([^\]]+)\]\(\s*", r"\1", content)
-    content = re.sub(r"\[\]\([^)]*\)", "", content)
-    content = re.sub(r"\[\]\(\s*", "", content)
+    content = _LINK.sub(_link_label, content)
 
     # Known boilerplate phrases
     for pat in _ZILLOW_BOILERPLATE_COMPILED:
         content = pat.sub("", content)
 
     content = re.sub(r"You can also reply directly to this (?:email|message)\.?\s*", "", content)
-    content = re.sub(r"^\s*(?:Yes|No)\s*$", "", content, flags=re.MULTILINE)
+    content = re.sub(r"^[^\S\n]*(?:Yes|No)[^\S\n]*$", "", content, flags=re.MULTILINE)
     content = re.sub(
         r"^.*(?:utm_|campaign=|headerOnly|MessageTemplate|content-info|"
         r"term=visit|term=rental|AssistanceProgram).*$",
@@ -119,10 +126,14 @@ def clean_zillow_email(content: str) -> str:
     when no ``says:`` anchor is found (e.g. initial notifications, or our
     own outbound replies that get echoed back via the thread).
     """
-    says_pattern = re.compile(r"[A-Z]\w+(?:\s+\w+)*\s+says:\s*")
-    matches = list(says_pattern.finditer(content))
-    if matches:
-        message = content[matches[-1].end() :].strip()
+    # Look for the fixed marker first. Only inspect a short, same-line
+    # sender name immediately before it, even on a long run of words.
+    last = None
+    for marker in re.finditer(r"\bsays:", content):
+        if _SENDER.search(content, max(0, marker.start() - 128), marker.start()):
+            last = marker.end()
+    if last is not None:
+        message = content[last:].strip()
         if message:
             message = _strip_zillow_tail(message)
             if message:

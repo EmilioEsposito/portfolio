@@ -82,6 +82,19 @@ class GmailReads:
             )
         return "\n\n".join(lines)
 
+    def _body(self, message: dict, from_addr: str, *, thread: bool) -> str:
+        """Decode and clean a message in a worker. Single connector reads stay raw."""
+        body = self.extract(message)
+        text, html = body.get("text"), body.get("html")
+        content = text or html or "(no body)"
+        if not thread and not self.summarize:
+            return content
+        if html and (not text or (self.summarize and text == html)):
+            content = html_to_markdown(html)
+        if self.zillow(from_addr, content):
+            content = clean_zillow_email(content)
+        return strip_quoted_replies(content) if thread else content
+
     async def google_read_email(self, message_id: str) -> str:
         """Read a message in the bound mailbox."""
         service = await asyncio.to_thread(self.service, self.mailbox)
@@ -92,16 +105,8 @@ class GmailReads:
         headers = {
             h["name"].lower(): h["value"] for h in message.get("payload", {}).get("headers", [])
         }
-        body = self.extract(message)
-        content = body.get("text") or body.get("html") or "(no body)"
-
-        if self.summarize and content == body.get("html"):
-            content = html_to_markdown(content)
-
-        # Strip Zillow boilerplate when applicable
         from_addr = headers.get("from", "" if self.summarize else "?")
-        if self.summarize and self.zillow(from_addr, content):
-            content = clean_zillow_email(content)
+        content = await asyncio.to_thread(self._body, message, from_addr, thread=False)
 
         thread_id = message.get("threadId", "?")
 
@@ -147,21 +152,8 @@ class GmailReads:
             headers = {
                 h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])
             }
-            body = self.extract(msg)
-            text = body.get("text")
-            html = body.get("html")
-            if text and not (self.summarize and text == html):
-                content = text
-            elif html:
-                content = html_to_markdown(html)
-            else:
-                content = "(no body)"
-
             from_addr = headers.get("from", "")
-            if self.zillow(from_addr, content):
-                content = clean_zillow_email(content)
-
-            content = strip_quoted_replies(content)
+            content = await asyncio.to_thread(self._body, msg, from_addr, thread=True)
 
             if len(content) > 3000:
                 content = (
