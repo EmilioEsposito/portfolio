@@ -265,21 +265,18 @@ async def unit_page(unit: str, *, now: datetime, for_a_place: bool = False) -> U
     options: dict[str, Companion] = {}
     async with AsyncSessionFactory() as session:
         listing, rules = await _listing(session, unit, now, only_open=not for_a_place)
-        if not for_a_place:
-            try:
-                found = await open_times.offers_for_unit(listing.unit, now=now, session=session)
-            except (LookupError, RentalDataInvalid):
-                raise Refused(404, "unknown_unit", UNIT_NOT_OPEN) from None
-            offers = found.offers
-            options = (
-                {
-                    item.unit: companion(item)
-                    for item in await listings_service.read_listings(session)
-                    if item.unit in listing.show_with
-                }
-                if listing.show_with
-                else {}
-            )
+        if not for_a_place and listing.show_with:
+            options = {
+                item.unit: companion(item)
+                for item in await listings_service.read_listings(session)
+                if item.unit in listing.show_with
+            }
+    if not for_a_place:
+        try:
+            found = await open_times.offers_for_unit(listing.unit, now=now)
+        except (LookupError, RentalDataInvalid):
+            raise Refused(404, "unknown_unit", UNIT_NOT_OPEN) from None
+        offers = found.offers
     confirmations = wording.confirmations_for(listing)
     return UnitPage(
         unit=listing.unit,

@@ -7,7 +7,9 @@ are passed in, so the tests do not depend on the listings saved in the
 database. Everything is made up.
 """
 
+import asyncio
 from datetime import UTC, date, datetime, time, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -74,7 +76,9 @@ async def world(monkeypatch):
 
     monkeypatch.setattr(listings_service, "read_listings", read_listings)
     monkeypatch.setattr(listings_service, "read_showing_rules", read_rules)
-    monkeypatch.setattr(connections, "calendar_for_connection", lambda row: state.calendar)
+    monkeypatch.setattr(
+        connections, "calendar_for_connection", lambda row, **kwargs: state.calendar
+    )
     monkeypatch.setattr(connections, "unusable_reason", lambda row: None)
     async with AsyncSessionFactory() as session:
         row = CalendarConnection(
@@ -306,7 +310,13 @@ async def test_an_event_marked_free_does_not_block_a_time(world, monkeypatch):
     google.add_busy(JANE, at(10, 0, day=thursday), at(11, 0, day=thursday), "transparent")
     google.add_busy(JANE, at(12, 0, day=thursday), at(13, 0, day=thursday))
 
+    # A failed status write must not turn a good calendar read into an outage.
+    save = AsyncMock(side_effect=RuntimeError("status unavailable"))
+    monkeypatch.setattr(connections, "_record_read", save)
     found = await open_times.open_times(now=NOW, units=[UNIT])
+    await asyncio.gather(*connections._STATUS_TASKS)
+    save.assert_awaited_once()
+    assert (await offers()).offers == found.units[0].offers
 
     times = {s.astimezone(LOCAL).strftime("%H:%M") for s in starts_on(found.units[0], thursday)}
     assert {"10:00", "10:30"} <= times
@@ -446,6 +456,16 @@ async def test_an_unreadable_calendar_counts_as_busy(world):
 
 
 @pytest.mark.asyncio
+async def test_an_internal_read_failure_counts_as_busy_just_for_that_request(world, monkeypatch):
+    await agent()
+    read = AsyncMock(side_effect=[RuntimeError("internal error"), {JANE: []}])
+    monkeypatch.setattr(world.calendar, "busy_blocks", read)
+    assert not (await offers()).offers
+    assert (await offers()).offers
+    assert read.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_an_agent_with_no_calendars_listed_counts_as_busy(world):
     await agent(calendars=[])
     found = await open_times.open_times(now=NOW, units=[UNIT])
@@ -569,7 +589,7 @@ async def test_production_never_uses_the_sample_week(world, monkeypatch):
     monkeypatch.setattr(
         connections,
         "calendar_for_connection",
-        lambda row: connections.UnusableCalendar("x", "No key here."),
+        lambda row, **kwargs: connections.UnusableCalendar("x", "No key here."),
     )
     await agent()
 

@@ -755,7 +755,11 @@ async def test_two_people_pressing_at_once_send_each_once(world, production):
     results = await asyncio.gather(*(send(world, picked=picked) for _ in range(3)))
     await job(world, NOW + timedelta(minutes=6))
 
-    assert [text.to for text in world.texts.sent] == [ALEX_MOBILE, JANE_MOBILE, RESIDENT]
+    # The host text is independent. Only the resident notice has to wait
+    # for the prospect's confirmation when the senders run concurrently.
+    recipients = [text.to for text in world.texts.sent]
+    assert sorted(recipients) == sorted([ALEX_MOBILE, JANE_MOBILE, RESIDENT])
+    assert recipients.index(ALEX_MOBILE) < recipients.index(RESIDENT)
     assert [entry[0] for entry in world.calendar.log] == ["create", "create"]
     assert set((await statuses_by_kind()).values()) == {"sent"}
     for notice_id in picked:

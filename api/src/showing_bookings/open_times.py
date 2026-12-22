@@ -44,6 +44,7 @@ connection is read from the made-up week in ``seed.py`` instead, and the
 answer says so. That never happens in production.
 """
 
+import asyncio
 import re
 import time
 from collections import defaultdict
@@ -52,6 +53,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
+from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
 import logfire
@@ -497,7 +499,10 @@ class _Read:
 
 
 # Free/busy answers by (connection id, calendars), in this process only.
-_FREE_BUSY: dict[tuple[int, frozenset[str]], _Read] = {}
+_CalendarKey = tuple[int, frozenset[str]]
+_FREE_BUSY: dict[_CalendarKey, _Read] = {}
+# Keep a lock only while readers of that calendar set are using it.
+_READ_LOCKS: WeakValueDictionary[_CalendarKey, asyncio.Lock] = WeakValueDictionary()
 
 
 def forget_free_busy() -> None:
@@ -520,7 +525,7 @@ def _clock() -> float:
 
 async def _read_calendars(
     source: CalendarSource,
-    key: tuple[int, frozenset[str]] | None,
+    key: _CalendarKey | None,
     calendar_ids: list[str],
     start: datetime,
     end: datetime,
@@ -535,9 +540,24 @@ async def _read_calendars(
     to two hours past the top of ``end``'s. A fresh read (``recheck``) reads
     just the window asked for and is never kept.
     """
-    held = _FREE_BUSY.get(key) if key is not None and not fresh else None
-    if held and held.good_until > _clock() and held.start <= start and held.end >= end:
-        return held
+    if key is None or fresh:
+        return await _fetch_calendars(source, key, calendar_ids, start, end, fresh=fresh)
+    async with _READ_LOCKS.setdefault(key, asyncio.Lock()):
+        held = _FREE_BUSY.get(key)
+        if held and held.good_until > _clock() and held.start <= start and held.end >= end:
+            return held
+        return await _fetch_calendars(source, key, calendar_ids, start, end, fresh=False)
+
+
+async def _fetch_calendars(
+    source: CalendarSource,
+    key: _CalendarKey | None,
+    calendar_ids: list[str],
+    start: datetime,
+    end: datetime,
+    *,
+    fresh: bool,
+) -> _Read:
     if not fresh:
         start, end = _hour(start), _hour(end) + READ_MARGIN
     try:
@@ -547,10 +567,12 @@ async def _read_calendars(
         busy, unreadable = dict(failure.busy), dict(failure.unreadable)
     except Exception:
         logfire.exception("showing bookings: free/busy read failed")
-        busy = {}
         unreadable = {
             calendar_id: "The calendar could not be read." for calendar_id in calendar_ids
         }
+        # An internal failure says nothing about Google's calendars. Count
+        # them as busy for this request only and retry on the next one.
+        return _Read(start=start, end=end, busy={}, unreadable=unreadable)
     for calendar_id in calendar_ids:
         if calendar_id not in busy and calendar_id not in unreadable:
             unreadable[calendar_id] = "The calendar was left out of the answer."
@@ -624,7 +646,7 @@ async def _agent_calendars(
             source: CalendarSource = seed.sample_calendar(start, end)
             key = None
         else:
-            source = connections.calendar_for_connection(by_id[connection_id])
+            source = connections.calendar_for_connection(by_id[connection_id], defer_status=True)
             key = (connection_id, frozenset(calendar_ids))
         read = await _read_calendars(source, key, calendar_ids, start, end, fresh=fresh)
         for item in items:
