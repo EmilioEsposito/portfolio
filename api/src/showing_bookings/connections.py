@@ -21,13 +21,13 @@ the row (``last_read_at``, ``last_read_ok``, ``last_error``), and a refresh
 token Google rejects marks the row ``lost``.
 """
 
+import asyncio
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from functools import partial
-from typing import Literal, get_args
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, get_args
 
 import logfire
 from sqlalchemy import func, select, update
@@ -45,6 +45,7 @@ from api.src.showing_bookings.providers import (
     EventDraft,
     NotSent,
 )
+from api.src.utils.background_tasks import create_logged_task
 
 # What the Booking settings tab is told after Google's callback.
 ConnectResult = Literal[
@@ -164,12 +165,37 @@ def forget_access_tokens() -> None:
     _ACCESS_TOKENS.clear()
 
 
+_STATUS_TASKS: set[asyncio.Task] = set()
+
+
+async def _save_status(write: Coroutine[Any, Any, None], *, defer: bool) -> None:
+    # Availability can be checked inside the booking transaction. Never wait
+    # for a second pooled connection there. An explicit Check now still waits.
+    if not defer:
+        await write
+        return
+
+    async def save() -> None:
+        try:
+            await write
+        except Exception as exc:
+            # Database exceptions can include the connection's bound parameters.
+            logfire.error(
+                "showing bookings: calendar status not saved", error_type=type(exc).__name__
+            )
+
+    task = create_logged_task(save(), name="showing calendar status")
+    _STATUS_TASKS.add(task)
+    task.add_done_callback(_STATUS_TASKS.discard)
+
+
 class _ConnectionTokens:
     """Access tokens for one connection, refreshed from its refresh token as needed."""
 
-    def __init__(self, connection_id: int, ciphertext: str) -> None:
+    def __init__(self, connection_id: int, ciphertext: str, *, defer_status: bool = False) -> None:
         self._id = connection_id
         self._ciphertext = ciphertext
+        self._defer_status = defer_status
 
     async def access_token(self, *, fresh: bool = False) -> str:
         held = _ACCESS_TOKENS.get(self._id)
@@ -183,7 +209,7 @@ class _ConnectionTokens:
             token = await google_oauth.refresh_access_token(refresh_token)
         except google_oauth.GrantLost:
             _ACCESS_TOKENS.pop(self._id, None)
-            await _mark_lost(self._id, self._ciphertext)
+            await _save_status(_mark_lost(self._id, self._ciphertext), defer=self._defer_status)
             raise
         good_until = time.monotonic() + token.expires_in - EXPIRY_MARGIN_SECONDS
         _ACCESS_TOKENS[self._id] = (self._ciphertext, token.value, good_until)
@@ -209,16 +235,27 @@ async def _mark_lost(connection_id: int, ciphertext: str) -> None:
         logfire.error("showing bookings: calendar connection lost", connection_id=connection_id)
 
 
-async def _record_read(connection_id: int, ok: bool, problem: str | None) -> None:
+async def _record_read(
+    connection_id: int, connected_at: datetime, read_at: datetime, ok: bool, problem: str | None
+) -> None:
     async with AsyncSessionFactory() as session, session.begin():
         await session.execute(
             update(CalendarConnection)
-            .where(CalendarConnection.id == connection_id)
-            .values(last_read_at=func.now(), last_read_ok=ok, last_error=None if ok else problem)
+            .where(
+                CalendarConnection.id == connection_id,
+                CalendarConnection.connected_at == connected_at,
+                CalendarConnection.status.in_(["connected"] if ok else ["connected", "lost"]),
+                # A later read or reconnect may have completed first.
+                CalendarConnection.last_read_at.is_(None)
+                | (CalendarConnection.last_read_at < read_at),
+            )
+            .values(last_read_at=read_at, last_read_ok=ok, last_error=None if ok else problem)
         )
 
 
-def calendar_for_connection(connection: CalendarConnection) -> CalendarSource:
+def calendar_for_connection(
+    connection: CalendarConnection, *, defer_status: bool = False
+) -> CalendarSource:
     """The calendar to read and write through ``connection``, a ``calendar_connections`` row.
 
     A connection that cannot be used here (``unusable_reason``) gives a
@@ -228,8 +265,18 @@ def calendar_for_connection(connection: CalendarConnection) -> CalendarSource:
     problem = _problem(connection)
     if problem is not None:
         return UnusableCalendar(problem.code, problem.detail)
-    tokens = _ConnectionTokens(connection.id, connection.encrypted_refresh_token)
-    return GoogleCalendar(tokens, on_read=partial(_record_read, connection.id))
+    connection_id, connected_at = connection.id, connection.connected_at
+    tokens = _ConnectionTokens(
+        connection_id, connection.encrypted_refresh_token, defer_status=defer_status
+    )
+
+    async def record(ok: bool, problem: str | None) -> None:
+        await _save_status(
+            _record_read(connection_id, connected_at, datetime.now(UTC), ok, problem),
+            defer=defer_status,
+        )
+
+    return GoogleCalendar(tokens, on_read=record)
 
 
 @dataclass(frozen=True)

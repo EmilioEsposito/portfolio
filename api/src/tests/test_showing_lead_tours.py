@@ -68,7 +68,9 @@ async def data(monkeypatch):
 
     monkeypatch.setattr(listings_service, "read_listings", read_listings)
     monkeypatch.setattr(listings_service, "read_showing_rules", read_rules)
-    monkeypatch.setattr(connections, "calendar_for_connection", lambda row: state.calendar)
+    monkeypatch.setattr(
+        connections, "calendar_for_connection", lambda row, **kwargs: state.calendar
+    )
     monkeypatch.setattr(connections, "unusable_reason", lambda row: None)
     async with AsyncSessionFactory() as session:
         session.add(
