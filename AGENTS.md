@@ -97,3 +97,7 @@ Keep PRs focused. Include the validation you ran and the web preview URL:
 Follow [PR environments](.github/PR_ENVIRONMENTS.md) for provisioning and cleanup.
 Merging to `main` deploys to production. Preserve service deploy configuration and
 unrelated staged provider changes.
+
+The [dependency factory](.github/dependency-factory/README.md) lands routine security updates
+on `main` as `github-actions[bot]`, without a pull request. Leave those updates to it, and
+keep its rules strict: the tests are the only review its changes get.

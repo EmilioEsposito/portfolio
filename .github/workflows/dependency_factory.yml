@@ -1,0 +1,139 @@
+name: Dependency factory
+
+# Fixes routine Dependabot alerts and lands them on main without a person.
+# Rules, limits and how to stop it: .github/dependency-factory/README.md
+on:
+  schedule:
+    - cron: "37 9 * * *" # about 5 AM ET, when main rarely moves
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Only these packages, separated by spaces (empty means all)
+        type: string
+        default: ""
+      one_at_a_time:
+        description: Test and land each package alone
+        type: boolean
+        default: false
+      min_age_days:
+        description: Minimum age of a release in days (lower it only for an active exploit)
+        type: string
+        default: "3"
+
+concurrency:
+  group: dependency-factory
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  PACKAGES: ${{ inputs.packages }}
+  ONE_AT_A_TIME: ${{ inputs.one_at_a_time && '--one-at-a-time' || '' }}
+  MIN_AGE_DAYS: ${{ inputs.min_age_days || '3' }}
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      vulnerability-alerts: read
+    outputs:
+      routine: ${{ steps.plan.outputs.routine }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python .github/dependency-factory/factory.py plan --work work
+          --packages "$PACKAGES" $ONE_AT_A_TIME
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: work/plan.json
+          retention-days: 14
+
+  # Package managers can run code from the packages they read, so this job holds no
+  # credential that can write.
+  resolve:
+    needs: plan
+    if: needs.plan.outputs.routine != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - uses: pnpm/action-setup@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Bootstrap trusted tooling
+        run: |
+          sudo apt-get update && sudo apt-get install -y ca-certificates
+          sudo sh apps/sernia_mcp/trust/distrust-emsign.sh
+          node scripts/check-node-trust.cjs
+          sh apps/sernia_mcp/trust/bootstrap-pip.sh python
+          python apps/sernia_mcp/trust/check_python_trust.py --require-uv
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: work
+      - run: >-
+          python .github/dependency-factory/factory.py resolve --work work
+          --min-age-days "$MIN_AGE_DAYS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update
+          path: work/update
+          retention-days: 14
+
+  # This job can write, so it never runs a package manager or installs anything.
+  land:
+    needs: [plan, resolve]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: write # start the Tests, sync-dev and follow-up runs
+      contents: write # push the tested commit
+      issues: write # ask for help when an update cannot land
+      statuses: read # read Railway's deploy result
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/heads/main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: work
+      - uses: actions/download-artifact@v4
+        with:
+          name: update
+          path: work/update
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python .github/dependency-factory/factory.py land --work work --min-age-days "$MIN_AGE_DAYS"

@@ -8,6 +8,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The dependency factory tests a commit this way before it moves main to it.
+  workflow_dispatch:
 
 permissions:
   contents: read
