@@ -621,6 +621,11 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/73/76/d241a5c927433420507215df6cac1b1fa4ac0ba7a794df42a84326c68da8/google_auth-2.49.2-py3-none-any.whl", hash = "sha256:c2720924dfc82dedb962c9f52cabb2ab16714fd0a6a707e40561d217574ed6d5", size = 240638, upload-time = "2026-04-10T00:41:14.501Z" },
 ]
 
+[package.optional-dependencies]
+requests = [
+    { name = "requests" },
+]
+
 [[package]]
 name = "google-auth-httplib2"
 version = "0.3.1"
@@ -1906,7 +1911,7 @@ dependencies = [
     { name = "beautifulsoup4" },
     { name = "fastmcp", extra = ["apps"] },
     { name = "google-api-python-client" },
-    { name = "google-auth" },
+    { name = "google-auth", extra = ["requests"] },
     { name = "google-auth-httplib2" },
     { name = "httpx" },
     { name = "logfire", extra = ["httpx"] },
@@ -1929,7 +1934,7 @@ requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.12.0" },
     { name = "fastmcp", extras = ["apps"], specifier = ">=4.1.3,<5" },
     { name = "google-api-python-client", specifier = ">=2.108.0" },
-    { name = "google-auth", specifier = ">=2.30.0" },
+    { name = "google-auth", extras = ["requests"], specifier = ">=2.30.0" },
     { name = "google-auth-httplib2", specifier = ">=0.1.1" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "logfire", extras = ["httpx"], specifier = ">=0.11.0" },
