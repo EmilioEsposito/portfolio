@@ -84,6 +84,19 @@ class TestSaveDraft:
         assert "threadId" not in call["body"]["message"]
 
     @pytest.mark.asyncio
+    async def test_drafts_keep_their_editable_text_when_html_is_empty(self, drafts):
+        await gmail_service.save_draft(
+            to=TENANT,
+            subject="Notice",
+            message_text="Editable",
+            sender=USER,
+            credentials=object(),
+            message_html="<head><title>Empty</title></head>",
+        )
+        message = _decoded(drafts.create.call_args.kwargs["body"]["message"])
+        assert all("Editable" in p.get_payload(decode=True).decode() for p in message.get_payload())
+
+    @pytest.mark.asyncio
     async def test_a_draft_may_have_no_recipient_yet(self, drafts):
         await gmail_service.save_draft(
             to="", subject="Idea", message_text="Later", sender=USER, credentials=object()
