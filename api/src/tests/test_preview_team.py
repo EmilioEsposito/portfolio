@@ -74,3 +74,23 @@ async def test_dashboard_skips_unconfigured_providers(monkeypatch, clickup, quo)
     assert view.tasks == []
     assert view.unavailable == ["clickup", "quo"]
     assert all(item.state == "unavailable" for item in view.clickup_lists)
+
+
+def test_calendar_callback_needs_explicit_integration_opt_in(monkeypatch):
+    monkeypatch.setenv("SHOWING_INTEGRATION_OAUTH_ENABLED", "true")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "integration")
+    monkeypatch.setenv("PORTFOLIO_PREVIEW_MODE", "integration")
+    monkeypatch.setenv("SHOWING_PUBLIC_BASE_URL", INTEGRATION)
+    assert google_oauth.redirect_uri(INTEGRATION) == INTEGRATION + google_oauth.CALLBACK_PATH
+    for bad in [
+        PR,
+        team_links.PRODUCTION_BASE_URL,
+        team_links.DEVELOPMENT_BASE_URL,
+        team_links.LOCAL_BASE_URL,
+        INTEGRATION + ".example.org",
+    ]:
+        assert google_oauth.allowed_origin(bad) is None
+    monkeypatch.setenv("PORTFOLIO_PREVIEW_MODE", "isolated")
+    assert google_oauth.allowed_origin(INTEGRATION) is None
+    monkeypatch.delenv("PORTFOLIO_PREVIEW_MODE")
+    assert google_oauth.allowed_origin(INTEGRATION) is None

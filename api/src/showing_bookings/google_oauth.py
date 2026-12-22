@@ -129,6 +129,18 @@ def _require_client() -> OAuthClient:
 def allowed_origin(origin: str | None) -> str | None:
     """``origin`` when a connection may start from it, else None."""
     candidate = (origin or "").strip().rstrip("/")
+    if os.getenv("PORTFOLIO_PREVIEW_MODE"):
+        # An integration grant stays on the stable, reviewed test deployment.
+        # Ordinary PR hosts can never receive a callback.
+        if (
+            os.getenv("PORTFOLIO_PREVIEW_MODE") == "integration"
+            and os.getenv("RAILWAY_ENVIRONMENT_NAME") == "integration"
+            and os.getenv("SHOWING_INTEGRATION_OAUTH_ENABLED") == "true"
+            and candidate == "https://react-router-integration.up.railway.app"
+            and candidate == team_links.base_url()
+        ):
+            return candidate
+        return None
     if candidate in ALLOWED_ORIGINS or _LOCALHOST.fullmatch(candidate):
         return candidate
     return None
