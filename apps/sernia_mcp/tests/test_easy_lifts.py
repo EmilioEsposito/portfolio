@@ -15,7 +15,6 @@ patch the shared ``clickup_request`` helper. No network.
 
 from __future__ import annotations
 
-import io
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -117,81 +116,28 @@ async def test_read_pdf_delegates_to_doc_when_mime_is_google_doc():
     assert file_id == "file1" and reader.user_email == "x@s.com"
 
 
-@pytest.mark.asyncio
-async def test_read_pdf_extracts_text_via_pypdf():
-    fake_service = MagicMock()
-    fake_service.files().get().execute.return_value = {
-        "name": "lease.pdf",
+@pytest.mark.parametrize(
+    "name, text, expected",
+    [("lease.pdf", "Page 1 text.", "Page 1 text."), ("scan.pdf", "", "image-based")],
+)
+async def test_read_pdf_extracts_text_or_reports_a_scan(monkeypatch, name, text, expected):
+    from sernia_mcp.core.google import drive
+
+    service = MagicMock()
+    data = b"%PDF-1.7"
+    service.files().get().execute.return_value = {
+        "name": name,
         "mimeType": "application/pdf",
+        "size": str(len(data)),
     }
-    fake_service.files().get_media.return_value = MagicMock()
-
-    fake_downloader_cls = MagicMock()
-    fake_downloader = MagicMock()
-    fake_downloader.next_chunk.return_value = (None, True)
-    fake_downloader_cls.return_value = fake_downloader
-
-    fake_page = MagicMock()
-    fake_page.extract_text.return_value = "Page 1 text."
-    fake_reader = MagicMock(pages=[fake_page])
-    fake_pypdf = MagicMock(PdfReader=MagicMock(return_value=fake_reader))
-
-    with (
-        patch("sernia_mcp.core.google.drive.build", return_value=fake_service),
-        patch(
-            "sernia_mcp.core.google.drive.get_delegated_credentials",
-            return_value=MagicMock(),
-        ),
-        patch("sernia_mcp.core.google.drive.MediaIoBaseDownload", fake_downloader_cls),
-        patch.dict("sys.modules", {"pypdf": fake_pypdf}),
-    ):
-        from sernia_mcp.core.google.drive import read_drive_pdf_core
-
-        out = await read_drive_pdf_core("pdf1", user_email="x@s.com")
-
-    assert "PDF: lease.pdf" in out
-    assert "Page 1 text." in out
-
-
-@pytest.mark.asyncio
-async def test_read_pdf_image_only_returns_no_text_notice():
-    fake_service = MagicMock()
-    fake_service.files().get().execute.return_value = {
-        "name": "scan.pdf",
-        "mimeType": "application/pdf",
-    }
-    fake_downloader = MagicMock()
-    fake_downloader.next_chunk.return_value = (None, True)
-
-    # Empty pages → pypdf returns "" for every page → "no extractable text"
-    fake_page = MagicMock()
-    fake_page.extract_text.return_value = ""
-    fake_reader = MagicMock(pages=[fake_page])
-    fake_pypdf = MagicMock(PdfReader=MagicMock(return_value=fake_reader))
-
-    with (
-        patch("sernia_mcp.core.google.drive.build", return_value=fake_service),
-        patch(
-            "sernia_mcp.core.google.drive.get_delegated_credentials",
-            return_value=MagicMock(),
-        ),
-        patch(
-            "sernia_mcp.core.google.drive.MediaIoBaseDownload",
-            return_value=fake_downloader,
-        ),
-        patch.dict("sys.modules", {"pypdf": fake_pypdf}),
-    ):
-        # Provide some bytes via the buffer so the byte-count line renders
-        with patch(
-            "sernia_mcp.core.google.drive.io.BytesIO",
-            side_effect=[io.BytesIO(b"PDF" * 100), io.BytesIO(b"PDF" * 100)],
-        ):
-            from sernia_mcp.core.google.drive import read_drive_pdf_core
-
-            out = await read_drive_pdf_core("pdf1", user_email="x@s.com")
-
-    assert "image-based" in out
-    assert "scan.pdf" in out
+    monkeypatch.setattr(drive, "build", lambda *args, **kw: service)
+    monkeypatch.setattr(drive, "_read_limited", lambda *args: data)
+    monkeypatch.setattr(drive, "get_delegated_credentials", MagicMock())
+    page = MagicMock()
+    page.extract_text.return_value = text
+    with patch("pypdf.PdfReader", return_value=MagicMock(pages=[page], is_encrypted=False)):
+        out = await drive.read_drive_pdf_core("pdf1", user_email="x@s.com")
+    assert name in out and expected in out
 
 
 # ---------------------------------------------------------------------------

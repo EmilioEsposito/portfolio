@@ -468,6 +468,20 @@ scans up to 500 conversations before sorting by activity. Partial scans and
 unavailable group history are labeled in tool output. No backend database is needed.
 See the [Quo API changelog](https://www.quo.com/docs/mdx/api-reference/changelog).
 
+### Drive read limits
+
+The connector and Sernia AI use the same reader. It reads PDF files up to
+25 MiB with a known size and stops after 100 pages or 8,000 characters.
+Scans without extractable text need OCR elsewhere. Google Docs continue
+through the document reader.
+
+Without an A1 range, a Sheets read uses the selected tab's allocated grid,
+including blank cells. Grids over 50,000 rows or 1,000,000 cells need a
+smaller range. A range result must fit the same limits and the uncompressed
+JSON response must fit 8 MiB. Only Sernia AI saves a conversation CSV.
+A refused read produces no export. To process a large sheet, request one
+range at a time and use each export before the next replaces it.
+
 ### Quo inbox scope and internal history
 
 Inbox sweeps scan both the shared tenant-facing line and the AI Intern line,

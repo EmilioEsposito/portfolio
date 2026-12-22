@@ -693,7 +693,9 @@ async def read_google_sheet(
     Args:
         file_id: The Google Drive file ID (returned by search_drive).
         sheet_name: Optional sheet/tab name (defaults to first sheet).
-        range: Optional A1 range (e.g. "A1:D20"). Reads entire sheet if omitted.
+        range: Optional A1 range (e.g. "A1:D20"). Without it, reads the full tab
+            if its grid fits 50,000 rows and 1,000,000 cells. Each read must fit
+            8 MiB. If too large, request smaller ranges.
     """
     return await call_tool(
         ctx, _drive(ctx).google_read_sheet, file_id=file_id, sheet_name=sheet_name, range=range
@@ -705,7 +707,8 @@ async def read_drive_pdf(
     ctx: RunContext[SerniaDeps],
     file_id: str,
 ) -> str:
-    """Read text content from a PDF file stored in Google Drive.
+    """Read text from a Drive PDF up to 25 MiB, or a Google Doc.
+    PDF extraction stops at 100 pages or 8,000 characters. No OCR.
 
     Args:
         file_id: The Google Drive file ID (returned by search_drive).
