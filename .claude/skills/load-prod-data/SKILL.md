@@ -1,1 +1,0 @@
-../../../.agents/skills/load-prod-data/SKILL.md

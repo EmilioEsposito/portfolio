@@ -1,1 +1,0 @@
-../../../.agents/skills/logfire-dashboards/SKILL.md

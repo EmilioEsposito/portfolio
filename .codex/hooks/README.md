@@ -1,55 +1,30 @@
-# PreToolUse Hooks
+# Codex hooks
 
-These hooks implement parameter-based permission control for MCP tools. Claude Code's `settings.json` permissions are all-or-nothing per tool - these hooks add granular control based on tool arguments.
+[`hooks.json`](../hooks.json) registers the same protections Claude Code uses. The rules
+themselves live in [`.claude/hooks/`](../../.claude/hooks/README.md), with the reasons for
+each decision; [`guard.sh`](guard.sh) adapts them for Codex.
 
-## Philosophy
+| Shared guard's answer | Claude Code | Codex |
+| --- | --- | --- |
+| `ask` | Prompts the user | Blocks the call and tells the agent why |
+| `allow` | Runs without a prompt | Normal Codex approval applies |
+| No decision | Normal permissions apply | Normal Codex approval applies |
 
-**Protect production, allow development freely.**
+Codex does not support `ask` from a `PreToolUse` hook: it reports an error and runs the
+call anyway. Blocking is the closest safe answer. To make a blocked production change, use
+the provider's dashboard or have the user approve another route.
 
-- Read operations are always safe
-- Write operations to non-production environments should flow without friction
-- Production modifications require explicit confirmation
-- Destructive operations (deletes) always require confirmation
-
-## Railway (`railway-link-guard.sh`)
-
-| Environment | Decision |
-|-------------|----------|
-| `production` | ask |
-| All others (dev, PR envs, etc.) | allow |
-
-**Why:** Prevents accidental production deploys/changes. Development and PR environments are sandboxed.
-
-## Neon (`neon-guard.sh`)
-
-| Operation | Decision | Rationale |
-|-----------|----------|-----------|
-| `delete_branch`, `delete_project` | ask | Permanently destroys data |
-| `complete_database_migration` | ask | Applies DDL to parent (main) branch |
-| `complete_query_tuning` | ask | Applies changes to main branch |
-| `run_sql` without `branchId` | ask | Neon defaults to main branch when omitted |
-| `run_sql` on main/production branch | ask | Direct production write |
-| `run_sql` on PR/feature branches | allow | Safe sandbox |
-| `reset_from_parent` | allow | Only refreshes child from main, doesn't modify production |
-| All read-only tools | allow (no hook) | No modification risk |
-
-**Key insight:** Neon's `branchId` parameter is optional - if omitted, it defaults to the main branch. This is the primary risk vector for accidental production writes.
-
-## Adding New Hooks
-
-1. Create a bash script in this directory
-2. Read JSON from stdin: `INPUT=$(cat)`
-3. Extract parameters with jq: `echo "$INPUT" | jq -r '.tool_input.paramName'`
-4. Output decision JSON: `{"decision":"allow"}` or `{"decision":"ask","reason":"..."}`
-5. Register in `.claude/settings.json` under `hooks.PreToolUse`
-
-## Testing Hooks
+- **Trust:** Codex runs a hook only after you trust it, and any edit to its entry in
+  `hooks.json` needs trust again. Run `/hooks` in Codex after pulling a change here.
+- **Which copy runs:** in a linked worktree Codex reads the primary checkout's
+  `hooks.json`, so the commands resolve scripts there too. Pull `main` in the primary
+  checkout for a change to take effect.
+- **Tool names:** the matchers accept any server name, and a hyphen or an underscore.
+  When you add a tool in `.claude/settings.json`, add it here; a test compares them.
 
 ```bash
-# Test with sample input
-echo '{"tool_name":"mcp__Neon__run_sql","tool_input":{"sql":"SELECT 1"}}' | ./neon-guard.sh
-# Should output: {"decision":"ask","reason":"SQL with no branchId (defaults to main) - requires confirmation"}
-
-echo '{"tool_name":"mcp__Neon__run_sql","tool_input":{"sql":"SELECT 1","branchId":"br-pr-123"}}' | ./neon-guard.sh
-# Should output: {"decision":"allow"}
+echo '{"tool_name":"mcp__neon__run_sql","tool_input":{"sql":"DELETE FROM t"}}' | ./guard.sh neon
+# exit 2, reason on stderr
+echo '{"tool_name":"mcp__neon__run_sql","tool_input":{"sql":"SELECT 1"}}' | ./guard.sh neon
+# exit 0, no output
 ```

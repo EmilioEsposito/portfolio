@@ -306,7 +306,7 @@ headers, and never unthreaded. If the conversation or its route is gone, or the
 route is no longer a Zillow relay, nothing is sent and the notice fails for the
 team's alert. A place whose reply is uncertain (`reply_uncertain`) or was never
 sent gets none, and nothing is queued with the switch off. See
-[the booking service's reminders](../showing_bookings/README.md#reminders-the-evening-before).
+[the booking service's reminders](../showing_bookings/README.md#reminders-on-the-day).
 
 | Component | Owner | Responsibility |
 | --- | --- | --- |

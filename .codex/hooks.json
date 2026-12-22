@@ -2,77 +2,34 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__Railway__link-environment",
+        "matcher": "mcp__.*__(accept[-_]deploy|connect[-_]service[-_]source|create[-_]bucket|create[-_]database[-_]index|create[-_]deployment|create[-_]function|create[-_]project|create[-_]service|create[-_]tcp[-_]proxy|create[-_]volume|create[-_]webhook|delete[-_]automation|delete[-_]automation[-_]trigger|delete[-_]bucket|delete[-_]domain|delete[-_]feature[-_]flag|delete[-_]inbound[-_]hook|delete[-_]monitor|delete[-_]sandboxes|delete[-_]service|delete[-_]service[-_]backup|delete[-_]tcp[-_]proxy|delete[-_]volume|delete[-_]webhook|deploy[-_]template|disable[-_]database[-_]feature|drop[-_]database[-_]index|enable[-_]database[-_]feature|generate[-_]domain|install[-_]database[-_]extension|purge[-_]cdn[-_]cache|railway[-_]agent|redeploy|reset[-_]bucket[-_]credentials|reset[-_]database[-_]password|restart[-_]service|restore[-_]database[-_]to[-_]time|restore[-_]service[-_]backup|retry[-_]domain[-_]certificate|revert[-_]database[-_]major[-_]upgrade|run[-_]cron|set[-_]beta[-_]feature|set[-_]feature[-_]flag|set[-_]service[-_]tracing|set[-_]variables|uninstall[-_]database[-_]extension|update[-_]bucket|update[-_]domain|update[-_]function[-_]source[-_]code|update[-_]service|update[-_]service[-_]backup[-_]schedule|update[-_]volume|update[-_]webhook|upgrade[-_]database[-_]major[-_]version)$",
         "hooks": [
           {
             "type": "command",
-            "command": "'/Users/eesposito/portfolio/.codex/hooks/railway-link-guard.sh'"
+            "command": "bash \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/guard.sh\" railway",
+            "timeout": 30
           }
         ]
       },
       {
-        "matcher": "mcp__Neon__delete_branch",
+        "matcher": "mcp__.*__(delete_branch|delete_project|run_sql|run_sql_transaction|explain_sql_statement|complete_database_migration|complete_query_tuning)$",
         "hooks": [
           {
             "type": "command",
-            "command": "'/Users/eesposito/portfolio/.codex/hooks/neon-guard.sh'"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__Neon__delete_project",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "'/Users/eesposito/portfolio/.codex/hooks/neon-guard.sh'"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__Neon__run_sql",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "'/Users/eesposito/portfolio/.codex/hooks/neon-guard.sh'"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__Neon__run_sql_transaction",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "'/Users/eesposito/portfolio/.codex/hooks/neon-guard.sh'"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__Neon__complete_database_migration",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "'/Users/eesposito/portfolio/.codex/hooks/neon-guard.sh'"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__Neon__complete_query_tuning",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "'/Users/eesposito/portfolio/.codex/hooks/neon-guard.sh'"
+            "command": "bash \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/guard.sh\" neon",
+            "timeout": 30
           }
         ]
       }
     ],
-    "SessionStart": [
+    "PostToolUse": [
       {
-        "matcher": "startup",
+        "matcher": "^(apply_patch|Edit|Write)$",
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/setup_remote.sh",
-            "timeout": 60000
+            "command": "bash \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.claude/hooks/ruff-format.sh\"",
+            "timeout": 60
           }
         ]
       }

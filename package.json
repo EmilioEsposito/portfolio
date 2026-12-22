@@ -4,7 +4,6 @@
   "private": true,
   "packageManager": "pnpm@11.1.2+sha512.415a1cc25974731e75455c1468371be74c5aa5fb7621b50d4056d222451609f11412f23fd602e6169f1e060466641f798597e1be961a10688836a67b16569499",
   "scripts": {
-    "reinstall": "rm -rf node_modules && rm -rf pnpm-lock.yaml && rm -rf apps/web-react-router/node_modules && rm -rf apps/my-expo-app/node_modules && pnpm install",
     "dev": ".venv/bin/python scripts/dev_config.py web start",
     "dev-with-fastapi": "bash scripts/dev.sh",
     "build": "pnpm --filter web-react-router build",
@@ -18,7 +17,7 @@
     "eas-build-prod": "cd apps/my-expo-app && EXPO_NO_DOTENV=1 EAS_BUILD_PROFILE=production eas build --profile production --platform ios",
     "test": "bash scripts/worktree-test.sh",
     "config:check": ".venv/bin/python scripts/dev_config.py",
-    "test:security": "node --test scripts/tests/security-dependencies.test.cjs scripts/tests/neon-guard.test.cjs scripts/tests/mobile-config.test.cjs"
+    "test:security": "node --test scripts/tests/security-dependencies.test.cjs scripts/tests/neon-guard.test.cjs scripts/tests/agent-setup.test.cjs scripts/tests/mobile-config.test.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.19.17",

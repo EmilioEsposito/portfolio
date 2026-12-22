@@ -12,11 +12,6 @@ from api.src.open_phone.service import send_message
 from api.src.schedulers.job_info import JobInfo
 from api.src.sernia_ai.config import QUO_SERNIA_AI_PHONE_ID
 
-# DBOS DISABLED: $75/month DB keep-alive costs too high for hobby project.
-# See api/src/schedulers/README.md for re-enabling instructions.
-# from dbos import DBOS
-
-
 CLICKUP_API_KEY = os.getenv("CLICKUP_API_KEY")
 
 if not CLICKUP_API_KEY:
@@ -156,18 +151,3 @@ def register_clickup_apscheduler_jobs():
         id="clickup_peppino_tasks_scheduled",
     )
     logfire.info("ClickUp APScheduler jobs registered.")
-
-
-# DBOS DISABLED: Moved to APScheduler. See api/src/schedulers/README.md for re-enabling.
-# # DBOS Scheduled Workflow: Run at 8am and 5pm ET
-# # Cron: minute hour day month weekday
-# # "0 8,17 * * *" = at minute 0 of hours 8 and 17, every day
-# @DBOS.scheduled("0 13,21 * * *")
-# @DBOS.workflow()
-# async def clickup_peppino_tasks_scheduled(scheduled_time: datetime, actual_time: datetime):
-#     """DBOS scheduled workflow for ClickUp Peppino tasks reminder."""
-#     logfire.info(f"clickup_peppino_tasks_scheduled: Scheduled: {scheduled_time}, actual: {actual_time}")
-#     await get_peppino_view_tasks()
-#
-# def register_clickup_dbos_jobs():
-#     logfire.info("ClickUp DBOS jobs registered.")

@@ -186,8 +186,6 @@ Run these explicitly from the repository root with development configuration:
 
 - `pnpm api:python -m scripts.check_google_credentials`: validate credential loading and,
   if `TEST_DELEGATION_EMAIL` is set, construct delegated credentials.
-- `pnpm api:python -m scripts.inspect_dbos_scheduler`: start DBOS and print its registered
-  jobs. DBOS remains disabled in the application; this is a manual diagnostic.
 - `pnpm api:python -m scripts.showing_calendar_live_check --account ACCOUNT --guest GUEST`:
   through a connected showing calendar account, read free/busy once, then create and
   cancel one event whose only guest is an address in `SHOWING_TEST_EMAILS` (any other

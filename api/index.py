@@ -20,8 +20,6 @@ logfire.instrument_httpx()  # Async HTTP client used throughout the app
 logfire.instrument_requests()  # Sync requests library (used by Google APIs, etc.)
 
 # Database Instrumentation
-# asyncpg instrumentation is noisy with DBOS; rely on SQLAlchemy instead
-# logfire.instrument_asyncpg()  # Low-level asyncpg driver tracing
 # SQLAlchemy instrumentation for query-level tracing (app engines only)
 with logfire.span("Database"):
     from api.src.database.database import check_database_connections, sync_engine
@@ -72,13 +70,6 @@ from api.src.rental_listings.routes import router as rental_listings_router
 from api.src.schedulers.routes import router as schedulers_router
 from api.src.sernia_ai.agent_messaging.routes import callbacks as agent_messaging_callbacks
 from api.src.sernia_ai.config import WORKSPACE_PATH
-
-# DBOS DISABLED: $75/month DB keep-alive costs too high for hobby project.
-# See api/src/schedulers/README.md for re-enabling instructions.
-# from api.src.dbos_service.routes import router as dbos_router
-# from api.src.dbos_service.dbos_config import launch_dbos, shutdown_dbos
-# from api.src.dbos_service.dbos_scheduler import capture_scheduled_workflows
-# from api.src.clickup.service import register_clickup_dbos_jobs
 from api.src.sernia_ai.memory import initialize_workspace
 from api.src.sernia_ai.tools.code_tools import shutdown_code_sandbox, warm_code_sandbox
 from api.src.sernia_ai.triggers.scheduled_triggers import register_scheduled_triggers
@@ -99,14 +90,10 @@ from api.src.user.routes import router as user_router
 from api.src.zillow_leads.inbox import router as zillow_leads_inbox_router
 from api.src.zillow_leads.settings import router as zillow_leads_router
 
-# from api.src.future_features.schema import Query as FutureQuery, Mutation as FutureMutation
-# from api.src.another_feature.schema import Query as AnotherQuery, Mutation as AnotherMutation
-
-
 # Verify critical environment variables
 required_env_vars = {
     "SESSION_SECRET_KEY": (
-        "Required for secure session handling. Generate unique values for each environmen!:\n"
+        "Required for secure session handling. Generate unique values for each environment.\n"
     ),
     "GOOGLE_OAUTH_CLIENT_ID": ("Required for Google OAuth. Set up in Google Cloud Console.\n"),
     "GOOGLE_OAUTH_CLIENT_SECRET": ("Required for Google OAuth. Set up in Google Cloud Console.\n"),
@@ -133,28 +120,6 @@ if missing_vars:
 
 # --- Lifespan Event Handler ---
 
-# DBOS DISABLED: $75/month DB keep-alive costs too high for hobby project.
-# See api/src/schedulers/README.md for re-enabling instructions.
-# def _dbos_startup_sync() -> None:
-#     """
-#     Start DBOS without blocking FastAPI startup.
-#
-#     NOTE: This runs in a background thread via asyncio.to_thread(), because DBOS
-#     startup is expected to take a while and is synchronous.
-#     """
-#     try:
-#         with logfire.span("dbos_startup"):
-#             with logfire.span("launch_dbos"):
-#                 launch_dbos()
-#             with logfire.span("register_clickup_dbos_jobs"):
-#                 register_clickup_dbos_jobs()  # just make sure the service module is imported
-#
-#         # Keep existing behavior, but run it after DBOS is up and off the main startup path.
-#         logfire.info("DBOS background startup completed successfully.")
-#     except Exception as e:
-#         # Don't take down the API if DBOS fails to launch; log loudly instead.
-#         logfire.exception(f"DBOS background startup failed: {e}")
-
 
 async def _apscheduler_startup_async() -> None:
     """
@@ -167,7 +132,7 @@ async def _apscheduler_startup_async() -> None:
         with logfire.span("apscheduler_startup"):
             apscheduler = get_scheduler()
             register_hello_apscheduler_jobs()
-            # Register production scheduled jobs (moved from DBOS)
+            # Register production scheduled jobs
             register_clickup_apscheduler_jobs()
             await register_scheduled_triggers()
             from api.src.zillow_leads.queue import (
@@ -253,17 +218,6 @@ async def lifespan(app: FastAPI):
                     "Background automation disabled; recurring jobs and startup catch-up skipped"
                 )
 
-            # DBOS DISABLED: $75/month DB keep-alive costs too high for hobby project.
-            # See api/src/schedulers/README.md for re-enabling instructions.
-            # # IMPORTANT: Capture scheduled workflow info BEFORE launch_dbos().
-            # # Keep this synchronous so the /dbos endpoints can respond immediately.
-            # with logfire.span("capture_scheduled_workflows"):
-            #     capture_scheduled_workflows()
-            #
-            # # Start DBOS in the background so FastAPI can begin serving immediately.
-            # # Store task so we can introspect it later if needed.
-            # app.state.dbos_startup_task = asyncio.create_task(asyncio.to_thread(_dbos_startup_sync))
-
             logfire.info("LIFESPAN: FastAPI index.py startup completed successfully.")
         except Exception as e:
             logfire.exception(f"Error during startup: {e}")
@@ -278,7 +232,7 @@ async def lifespan(app: FastAPI):
     await shutdown_chat_runs()
 
     # Cancel background startup tasks if still running
-    for task_name in ("apscheduler_startup_task",):  # DBOS disabled
+    for task_name in ("apscheduler_startup_task",):
         task = getattr(app.state, task_name, None)
         if task and not task.done():
             task.cancel()
@@ -304,30 +258,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logfire.warn(f"APScheduler shutdown error: {e}")
 
-    # DBOS DISABLED: Shutdown code preserved for re-enabling.
-    # # Shutdown DBOS in a thread with a hard timeout to avoid blocking hot reload.
-    # # DBOS workflows are durable, so pending workflows will resume on restart.
-    # logfire.info("Shutting down DBOS...")
-    # dbos_shutdown_timed_out = False
-    # try:
-    #     await asyncio.wait_for(
-    #         asyncio.to_thread(shutdown_dbos, workflow_completion_timeout_sec=1),
-    #         timeout=3.0  # Hard timeout - don't block hot reload
-    #     )
-    # except asyncio.TimeoutError:
-    #     dbos_shutdown_timed_out = True
-    #     logfire.warn("DBOS shutdown timed out - will force exit (workflows recover on restart)")
-
     logfire.info("Application shutdown completed successfully.")
-
-    # DBOS DISABLED: Force exit code no longer needed.
-    # # DBOS spawns non-daemon threads that block process exit even after destroy() times out.
-    # # Force exit to allow hot reload to work. This is safe because:
-    # # 1. DBOS workflows are durable and will recover from the database on restart
-    # # 2. We've already completed our graceful shutdown logic above
-    # if dbos_shutdown_timed_out:
-    #     import os
-    #     os._exit(0)
 
 
 app = FastAPI(docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
@@ -372,8 +303,6 @@ app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET_KEY"),  # Will raise error if not set
     same_site="lax",  # Required for OAuth redirects
-    # TODO: Set secure=True for production based on env var? Needs testing.
-    # secure=os.getenv("RAILWAY_ENVIRONMENT_NAME") == "production", # Enable for production HTTPS only
     https_only=is_hosted,
 )
 
@@ -418,16 +347,7 @@ app.include_router(showing_bookings_public_router, prefix="/api")
 # everything under /api/showing-bookings/mcp/.
 app.include_router(showing_bookings_mcp_router, prefix="/api")
 app.include_router(apscheduler_router, prefix="/api")
-# DBOS DISABLED: See api/src/schedulers/README.md for re-enabling instructions.
-# app.include_router(dbos_router, prefix="/api")
 app.include_router(schedulers_router, prefix="/api")
-# app.include_router(clickup_router, prefix="/api")
-
-
-@app.get("/api/hello")
-async def hello_fast_api():
-    logfire.info("Hello from FastAPI")
-    return {"message": "Hello from FastAPI"}
 
 
 @app.get("/api/health")
