@@ -44,7 +44,7 @@ def plain_text_as_html(text: str) -> str:
 
 # What only a web page has. Gmail drops or ignores all of it except the body's
 # styles, which it keeps on a box around the message.
-_PAGE_ONLY = ["head", "title", "meta", "link", "style", "script"]
+_PAGE_ONLY = ["title", "meta", "link", "base", "style", "script"]
 # Elements a model wraps a whole email in, to give it a frame.
 _WRAPPERS = {"div", "section", "article", "main", "center"}
 # Settings that frame the whole email rather than format part of it.
@@ -100,7 +100,10 @@ def email_body_html(html: str) -> str:
     for tag in soup.find_all(_PAGE_ONLY):
         tag.decompose()
         changed = True
-    for tag in soup.find_all(["html", "body"]):
+    # A browser implicitly closes <head> when the body starts. html.parser
+    # can nest the message inside it, so remove metadata above and retain
+    # the contents of the wrapper even when its closing tag was omitted.
+    for tag in soup.find_all(["html", "head", "body"]):
         tag.unwrap()
         changed = True
 

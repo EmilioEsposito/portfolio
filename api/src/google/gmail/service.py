@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
+from sernia_mcp.clients.gmail import save_draft_via_service
 from starlette.concurrency import run_in_threadpool
 
 from api.src.google.common.service_account_auth import (
@@ -23,7 +24,7 @@ from api.src.google.common.service_account_auth import (
     get_service_credentials,
 )
 from api.src.google.gmail.config import GMAIL_WATCH_MAILBOX
-from api.src.google.gmail.content import email_body_html, plain_text_as_html
+from api.src.google.gmail.content import email_body_html, plain_text_as_html, plain_text_from_html
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
@@ -78,10 +79,21 @@ def _build_mime(message_text: str, message_html: str | None):
     (``content.email_body_html``), so a model's page wrapper does not indent
     the message or set its font.
     """
-    html = email_body_html(message_html) if message_html else ""
+    if message_html:
+        # A rich approval covers the HTML. Never substitute separately supplied
+        # text in either MIME part, even if the HTML loses all its content.
+        html = email_body_html(message_html)
+        message_text = plain_text_from_html(html)
+        if not message_text:
+            raise HTTPException(
+                status_code=422,
+                detail="The HTML email has no message content. Prepare a new body for review.",
+            )
+    else:
+        html = plain_text_as_html(message_text)
     part = MIMEMultipart("alternative")
     part.attach(MIMEText(message_text, "plain"))
-    part.attach(MIMEText(html or plain_text_as_html(message_text), "html"))
+    part.attach(MIMEText(html, "html"))
     return part
 
 
@@ -108,8 +120,8 @@ def create_message(
         sender: Email address of the sender.
         to: Email address of the receiver.
         subject: The subject of the email message.
-        message_text: The plain-text email body (always required — used as the
-            fallback for clients that don't render HTML).
+        message_text: The message when no HTML is supplied. For a rich message
+            the text alternative is generated from the HTML.
         message_html: Optional HTML body. Left out, the HTML part is the text
             as very plain HTML; either way the message is sent as
             ``multipart/alternative`` with both parts (see ``_build_mime``).
@@ -167,8 +179,8 @@ async def send_email(
     Args:
         to: Email address of the receiver
         subject: The subject of the email message
-        message_text: The plain-text body — always required, used as the
-            ``text/plain`` alternative for clients that don't render HTML.
+        message_text: The message when no HTML is supplied. For a rich message
+            the text alternative is generated from the HTML.
         sender: Optional email address of the sender. If None, uses the authenticated user's email
         credentials: Optional credentials object (service account or OAuth)
         thread_id: Optional Gmail thread ID to place the message in the same thread
@@ -223,6 +235,8 @@ async def send_email(
 
         return sent_message
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to send email: {str(e)}")
 
@@ -242,8 +256,8 @@ async def save_draft(
 ) -> dict:
     """Save an email as a draft in the mailbox the credentials are for. Nothing is sent.
 
-    The message is built the way ``send_email`` builds it, so a draft a person
-    sends from Gmail reads the same as one sent through the API.
+    Share the connector's draft builder. A draft is editable in Gmail and
+    retains the supplied plain text even if the HTML has no body.
 
     Args:
         to: Recipient addresses, comma-separated. May be empty.
@@ -256,7 +270,7 @@ async def save_draft(
             to the mailbox, so it must come from the same one.
         in_reply_to: Optional RFC 2822 Message-ID of the email being replied to.
         references: Optional RFC 2822 References header chain.
-        message_html: Optional HTML body (see ``_build_mime``).
+        message_html: Optional HTML body for the editable draft.
         draft_id: Optional ID of an existing draft. Given, that draft's whole
             content is replaced; left out, a new draft is created.
 
@@ -267,23 +281,20 @@ async def save_draft(
         googleapiclient.errors.HttpError: Gmail refused the request (404 when
             ``draft_id`` names no draft in this mailbox).
     """
-    if in_reply_to and references:
-        message = create_reply_message(
-            sender, to, subject, message_text, in_reply_to, references, message_html, cc
-        )
-    else:
-        message = create_message(sender, to, subject, message_text, message_html, cc)
-    if thread_id:
-        message["threadId"] = thread_id
-
-    drafts = get_gmail_service(credentials).users().drafts()
-    body = {"message": message}
-    request = (
-        drafts.update(userId="me", id=draft_id, body=body)
-        if draft_id
-        else drafts.create(userId="me", body=body)
+    return await run_in_threadpool(
+        save_draft_via_service,
+        get_gmail_service(credentials),
+        to=to,
+        subject=subject,
+        message_text=message_text,
+        sender=sender,
+        cc=cc,
+        message_html=message_html,
+        thread_id=thread_id,
+        in_reply_to=in_reply_to,
+        references=references,
+        draft_id=draft_id,
     )
-    return await run_in_threadpool(request.execute)
 
 
 async def get_email_changes(gmail_service, history_id: str, user_id: str = "me"):
