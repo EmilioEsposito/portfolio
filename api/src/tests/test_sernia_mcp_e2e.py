@@ -42,6 +42,9 @@ class _Form(HTMLParser):
 
 
 async def _sign_in(client):
+    for path in ("/mcp", "/register", "/token"):
+        too_large = await client.post(path, headers={"Content-Length": "1048577"})
+        assert too_large.status_code == 413
     issuer = (await client.get("/.well-known/oauth-authorization-server")).json()["issuer"]
     assert issuer.rstrip("/") == str(client.base_url).rstrip("/")
     challenge = await client.post("/mcp")

@@ -9,6 +9,7 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
 from api.src.portfolio.multi_agent_chat import routes
+from api.src.portfolio.public_ai_guard import _ADMITTED
 
 
 def request() -> Request:
@@ -20,7 +21,9 @@ def request() -> Request:
             ],
         }
     ).encode()
-    result = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+    result = Request(
+        {"type": "http", "method": "POST", "path": "/", "headers": [], _ADMITTED: True}
+    )
     result._body = body
     return result
 
