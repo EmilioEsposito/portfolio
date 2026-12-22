@@ -100,9 +100,11 @@ def verify(child: dict, name: str, parent: dict) -> None:
         raise RuntimeError("Unexpected Neon preview branch or parent")
 
 
-def provision(name: str) -> dict:
+def provision(name: str, *, ttl_hours: int = 14 * 24, create_only: bool = False) -> dict:
     parent, child = branches(name)
-    expiry = (datetime.now(UTC) + timedelta(days=14)).replace(microsecond=0)
+    if create_only and child:
+        raise RuntimeError("Refusing to reuse an integration database")
+    expiry = (datetime.now(UTC) + timedelta(hours=ttl_hours)).replace(microsecond=0)
     ttl = {"expires_at": expiry.strftime("%Y-%m-%dT%H:%M:%SZ")}
     if child is None:
         child = neon(

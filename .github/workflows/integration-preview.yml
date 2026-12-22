@@ -1,0 +1,65 @@
+name: Test an approved revision
+run-name: Integration PR ${{ inputs.pr }} at ${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        type: string
+        required: true
+      sha:
+        type: string
+        required: true
+      issued:
+        type: string
+        required: true
+      signature:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main' && github.repository == 'EmilioEsposito/portfolio'
+    environment: preview-provisioning
+    concurrency:
+      group: portfolio-integration
+      cancel-in-progress: false
+    timeout-minutes: 27
+    runs-on: ubuntu-latest
+    env:
+      PR_NUMBER: ${{ inputs.pr }}
+      PR_SHA: ${{ inputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+      NEON_PROJECT_ID: ${{ vars.PREVIEW_NEON_PROJECT_ID }}
+      PREVIEW_NEON_PARENT_ID: ${{ vars.PREVIEW_NEON_PARENT_ID }}
+      RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+      RAILWAY_ENV_ID: ${{ vars.INTEGRATION_ENVIRONMENT_ID }}
+      RAILWAY_FASTAPI_SERVICE_ID: ${{ vars.RAILWAY_FASTAPI_SERVICE_ID }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Check signature and open PR revision
+        env:
+          APPROVERS: ${{ vars.INTEGRATION_APPROVERS }}
+          APPROVAL: ${{ inputs.signature }}
+          ISSUED: ${{ inputs.issued }}
+        run: python3 scripts/integration_preview.py verify
+      - name: Deploy and check the reviewed commit
+        id: deploy
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_GHA_TOKEN }}
+        run: python3 scripts/integration_preview.py start
+      - name: Keep the preview available for up to ten minutes
+        run: python3 scripts/integration_preview.py hold
+      - name: Remove this run's deployments and database
+        if: always() && steps.deploy.outcome != 'skipped'
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_GHA_TOKEN }}
+        run: python3 scripts/integration_preview.py stop

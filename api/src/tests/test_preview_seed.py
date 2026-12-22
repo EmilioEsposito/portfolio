@@ -37,6 +37,8 @@ def test_seed_requires_matching_binding(mode):
         {"PORTFOLIO_PREVIEW_MODE": ""},
         {"PORTFOLIO_PREVIEW_MODE": "integration" if mode == "isolated" else "isolated"},
         {"INFORMATIONAL_NEON_BRANCH_NAME": "preview-pr-99"},
+        {"PR_DATABASE_COMMIT": "b" * 40},
+        {"RAILWAY_GIT_COMMIT_SHA": ""},
         {"DATABASE_REQUIRE_SSL": "false"},
         {"BACKGROUND_AUTOMATION_ENABLED": "true"},
         {"DATABASE_URL": ""},
