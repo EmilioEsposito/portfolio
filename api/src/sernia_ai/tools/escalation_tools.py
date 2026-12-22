@@ -68,10 +68,7 @@ async def trigger_escalation(ctx: RunContext[SerniaDeps], message: str) -> str:
 
     logfire.info(
         "Sernia AI trigger_escalation called",
-        conversation_id=ctx.deps.conversation_id,
-        user_identifier=ctx.deps.user_identifier,
         modality=ctx.deps.modality,
-        message=message,
     )
 
     # Identify the source so recipients know this came from the agent, not the
@@ -97,12 +94,15 @@ async def trigger_escalation(ctx: RunContext[SerniaDeps], message: str) -> str:
             "Ask an operator to inspect the durable request/provider records; human receipt is unconfirmed."
         )
     states = ", ".join(f"{recipient}: {state}" for recipient, state in result.recipients.items())
+    alerts = ", ".join(f"{recipient}: {state}" for recipient, state in result.staff_sms.items())
     return (
         f"Escalation {result.request_id[:12]}: {result.accepted} recipient(s) accepted by Twilio. "
         f"Status: {states or 'requires operator attention'}. "
+        f"Staff SMS: {alerts or 'none'}. "
         "Acceptance does not confirm human receipt. Queued, retry, blocked, sending, and unknown "
         "outcomes are tracked durably; do not repeat this tool call or send duplicate fallback "
-        "notifications for them. Suppressed means that person was already called in the "
-        "last 30 minutes, so no new call was placed. Failed/manual outcomes require "
+        "notifications for them. Suppressed means a recent call may have reached that phone, "
+        "so no new call was placed. A staff SMS marked accepted was accepted by Quo. "
+        "Failed/manual and uncertain SMS outcomes require "
         "operator attention."
     )
