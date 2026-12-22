@@ -13,15 +13,14 @@ importing this module has no side effects.
 from collections import defaultdict
 from datetime import date
 
-from sernia_mcp.core.quo.recipients import get_contact_unit
+from sernia_mcp.core.quo.recipients import get_contact_unit, is_internal_sms_contact
 
 from api.src.sernia_ai.config import QUO_INTERNAL_COMPANY
 
 
 def is_internal_contact(contact: dict) -> bool:
-    """Check if a contact belongs to the internal company."""
-    company = contact.get("defaultFields", {}).get("company") or ""
-    return company == QUO_INTERNAL_COMPANY
+    """Check whether the contact qualifies for internal SMS."""
+    return is_internal_sms_contact(contact, QUO_INTERNAL_COMPANY)
 
 
 def parse_lease_date(value) -> date | None:
@@ -90,7 +89,8 @@ def filter_tenants_by_property_unit(
         cu = get_contact_unit(contact)
         if cu is None:
             continue
-        if is_internal_contact(contact):
+        # Keep excluding the whole team company, even on a conflicting Lead record.
+        if contact.get("defaultFields", {}).get("company") == QUO_INTERNAL_COMPANY:
             continue
         if active_only and not has_active_lease(contact, today):
             continue

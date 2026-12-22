@@ -111,7 +111,7 @@ have their separate eligibility policy documented below):
 
 1. **Message length** — Messages over 1000 chars are rejected at the tool level with feedback telling the LLM to shorten/summarize. This prevents carrier rejections (AT&T rejects around 670 chars).
 2. **Contact resolution** — Every recipient must exist as a Quo contact. Unknown numbers are blocked (a group send is blocked entirely if any member is unknown).
-3. **Internal/external routing** — Internal contacts use `QUO_SERNIA_AI_PHONE_ID` (AI direct line); external contacts use `QUO_SHARED_EXTERNAL_PHONE_ID` (shared team number). This prevents exposing internal phone numbers in tenant threads.
+3. **Internal/external routing** — A contact with role `Lead` always uses external routing and requires approval. Internal contacts use `QUO_SERNIA_AI_PHONE_ID` (AI direct line); external contacts use `QUO_SHARED_EXTERNAL_PHONE_ID` (shared team number). This prevents exposing internal phone numbers in tenant threads.
 4. **Group size** — Group texts are capped at `GROUP_SMS_MAX_RECIPIENTS` (10) unique recipients, matching the Quo API's `to` array limit on `POST /v1/messages`.
 5. **Unit isolation (group sends)** — Tenants from **different units** can never share a group thread: `resolve_group_sms_routing` reads each external recipient's `Property` / `Unit #` custom fields and hard-blocks the send when more than one distinct unit appears in the group. This gate runs **before** the approval gate, so a human approval cannot override it. Roommates in the same unit are fine; contacts without unit fields (vendors, team) don't trigger it.
 
@@ -420,8 +420,8 @@ accepted from the model. See [policy and operation](../messaging/README.md).
 
 Inbox sweeps scan both the shared tenant-facing line and the AI Intern line,
 label each conversation with its inbox, and fetch snippets from that same line.
-Direct history uses the sending convention: contacts whose company is
-`Sernia Capital LLC` use the AI line; other contacts use the shared line.
+Direct history follows the sending rules. Team contacts at `Sernia Capital LLC`
+use the AI line. Leads and other external contacts use the shared line.
 Thus Peppino task replies and AI-to-shared-team notifications are visible.
 Pass `inbox="team"` or `inbox="ai"` to inspect a listed conversation on that
 specific line, including older history on a contact’s other line.

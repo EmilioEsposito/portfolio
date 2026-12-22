@@ -793,7 +793,7 @@ async def test_clickup_writes_preserve_field_checks_and_unassigned_tasks(deps, c
 @pytest.mark.parametrize("transport", [False, True])
 @pytest.mark.parametrize("group", [False, True])
 @pytest.mark.parametrize(
-    "outcome", ["accepted", "denied", "timeout", "partial", "reclassified", "switched_line"]
+    "outcome", ["accepted", "lead", "denied", "timeout", "partial", "reclassified", "switched_line"]
 )
 async def test_sms_gate_and_context_follow_confirmed_delivery(
     deps, calls, monkeypatch, transport, group, outcome
@@ -807,6 +807,9 @@ async def test_sms_gate_and_context_follow_confirmed_delivery(
     monkeypatch.setattr(quo, "_find_group_conversation", find_group)
     phones = ["+14125550110", "+14125550111"] if group else ["+14125550110"]
     contacts = {phone: {"defaultFields": {"firstName": "Test"}} for phone in phones}
+    if outcome == "lead":
+        # A Lead always needs external review, including on an old team-company record.
+        contacts[phones[0]]["defaultFields"].update(company=quo.QUO_INTERNAL_COMPANY, role="Lead")
 
     async def lookup(phone, client):
         return contacts.get(phone)
@@ -866,6 +869,7 @@ async def test_sms_gate_and_context_follow_confirmed_delivery(
     assert len(returned) == 1
     count = {
         "accepted": 2,
+        "lead": 2,
         "denied": 0,
         "timeout": 1,
         "partial": 2,
@@ -880,7 +884,7 @@ async def test_sms_gate_and_context_follow_confirmed_delivery(
         and "Private context" not in p["content"]
         for p in posted
     )
-    if outcome == "accepted":
+    if outcome in {"accepted", "lead"}:
         assert [p["content"] for p in posted] == quo.split_sms(message)
         seed.assert_awaited_once()
         assert seed.await_args.args == (phones[0], message, "Private context")

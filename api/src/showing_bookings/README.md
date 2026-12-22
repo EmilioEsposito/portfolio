@@ -1428,8 +1428,8 @@ number is not known to be wrong and who is not marked a no-show, gets one text
 
 ### Quo Lead contacts
 
-`lead_contacts.py`. Everyone whose mobile we have gets a Quo Lead contact, as
-the team's `quo-contact` skill writes them (sernia-knowledge,
+`lead_contacts.py` creates Quo Lead contacts following
+the team's `quo-contact` skill (sernia-knowledge,
 `.claude/skills/quo-contact/SKILL.md`): first name `Lead 324-11 Quinn`, last
 name the rest of the name or `.`, role `Lead`, company `324`, the mobile in
 E.164 labelled `mobile`, an email labelled `Email`, the Property and Unit #
@@ -1441,9 +1441,10 @@ external id.
   `queue_attendee` in the booking's own transaction (`bookings.py`,
   `lead_details.py`), under a savepoint so a failure there never undoes the
   booking; and a Zillow lead whose thread gave a phone number, queued from
-  the lead agent's outcome (`zillow_leads/handle.py`), with the thread's name
-  and unit and no email (a lead's address in a thread is Zillow's relay). The
-  contact is for the person whose number it is, whoever booked.
+  the lead agent's outcome (`zillow_leads/handle.py`) only when the unit matches
+  a listed or rented unit in the case. The contact uses the listing's unit,
+  the thread's name and no relay email. The worker leaves team companies
+  alone on both new and existing records, including for previously queued jobs.
 - The number is looked up in Quo first. A number held by any contact that is
   not a Lead (a Tenant, Prior Tenant, Vendor, Partner, staff, or no role) is
   left alone. An existing Lead only gets what it lacks: an email when it has

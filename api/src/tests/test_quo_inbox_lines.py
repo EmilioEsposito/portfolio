@@ -11,20 +11,21 @@ A = "+14125550101"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("internal", [False, True])
+@pytest.mark.parametrize("internal,role", [(False, None), (True, None), (True, "Lead")])
 @pytest.mark.parametrize("inbox", [None, "team", "ai"])
-async def test_direct_history_uses_contact_sending_line(monkeypatch, internal, inbox):
+async def test_direct_history_uses_contact_sending_line(monkeypatch, internal, role, inbox):
     contacts = [
         {
             "defaultFields": {
                 "firstName": "Maintenance",
+                "role": role,
                 "company": q.QUO_INTERNAL_COMPANY if internal else "Tenant",
                 "phoneNumbers": [{"value": A}],
             }
         }
     ]
     monkeypatch.setattr(q, "get_all_contacts", AsyncMock(return_value=contacts))
-    use_ai = inbox == "ai" or (inbox is None and internal)
+    use_ai = inbox == "ai" or (inbox is None and internal and role != "Lead")
     expected_line = q.QUO_SERNIA_AI_PHONE_ID if use_ai else q.QUO_SHARED_EXTERNAL_PHONE_ID
     paths = []
 
