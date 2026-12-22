@@ -12,22 +12,14 @@ snippet, and returns the worker. A worker that crashes or is killed at a limit
 is replaced by the pool, so one bad snippet cannot break later calls.
 
 Nothing is mounted and no ``os=`` handler is passed, so the sandbox has no
-filesystem, no environment variables, and no network modules. Its only reach
-into the host is the helper functions in ``_EXTERNAL_FUNCTIONS``.
-
-Monty's standard-library subset covers json, re, math, datetime and more, so
-the helpers are no longer required. They stay registered because skills and
-past habits call them.
+filesystem, no environment variables, and no network modules. Legacy helpers
+run in the sandbox. Only Python literal conversion needs a separate, bounded
+interpreter because Monty does not include ast.literal_eval.
 """
 
-import ast
 import asyncio
-import json as _json
-import math as _math
-import re as _re
+import sys
 import sysconfig
-from collections.abc import Callable
-from datetime import datetime, timedelta
 from pathlib import Path
 
 import logfire
@@ -50,13 +42,11 @@ _OUTPUT_CAP = 5_000
 # work and tight enough that a runaway loop costs seconds, not a stuck run.
 #
 # - max_feed_duration_secs: execution time for one snippet. Time spent inside a
-#   helper function or a sleep is not counted (see the two limits below).
+#   a host call or sleep is not counted, so each has a separate bound.
 # - max_memory: sandbox heap. With _MAX_WORKERS workers the worst case is
 #   _MAX_WORKERS x 64 MiB on top of the API process.
 # - max_recursion_depth: Monty's default, stated so it is visible here.
-# - max_suspensions: host round trips per call. Every helper call is one, and
-#   Monty's default of 1000 would break a loop that calls a date helper per
-#   row; 10,000 keeps those working while still ending a loop that never stops.
+# - max_suspensions: host round trips, including name lookups and OS calls.
 # - max_total_sleep_secs: `time.sleep()` is now importable and the agent has no
 #   reason to wait inside a tool call; asking for more raises TimeoutError.
 _LIMITS: pydantic_monty.ResourceLimits = {
@@ -120,6 +110,7 @@ async def warm_code_sandbox() -> None:
     """
     pool = await _get_pool()
     async with pool.checkout(limits=_LIMITS) as session:
+        await session.feed_run(_PRELUDE)
         if await session.feed_run("1 + 1") != 2:
             raise RuntimeError("run_python sandbox returned a wrong result for 1 + 1")
 
@@ -132,91 +123,42 @@ async def shutdown_code_sandbox() -> None:
         await pool.__aexit__(None, None, None)
 
 
-# ---------------------------------------------------------------------------
-# External functions bridging host-side stdlib into the sandbox
-# ---------------------------------------------------------------------------
-# These predate import support in the sandbox and run in the API process, not
-# in the worker. They are passed as `external_lookup`, so sandbox code can call
-# them by name. Their return types (mostly strings) are unchanged from 0.0.9.
+# A separate feed preserves the snippet's line numbers and final expression.
+_PRELUDE = Path(__file__).with_name("code_prelude.py").read_text(encoding="utf-8")
+_LITERAL_WORKER = Path(__file__).with_name("literal_json_worker.py")
+_LITERAL_BYTES = 64 * 1024
+_LITERAL_CALLS = 32
+_LITERAL_TIMEOUT = 2.0
 
 
-def _now_iso() -> str:
-    return datetime.now().isoformat()
-
-
-def _parse_date(s: str) -> str:
-    return datetime.fromisoformat(s).isoformat()
-
-
-def _format_date(iso: str, fmt: str) -> str:
-    return datetime.fromisoformat(iso).strftime(fmt)
-
-
-def _days_between(iso_a: str, iso_b: str) -> str:
-    return str((datetime.fromisoformat(iso_b) - datetime.fromisoformat(iso_a)).days)
-
-
-def _hours_between(iso_a: str, iso_b: str) -> str:
-    delta = datetime.fromisoformat(iso_b) - datetime.fromisoformat(iso_a)
-    return str(round(delta.total_seconds() / 3600, 2))
-
-
-def _add_days(iso: str, days: str) -> str:
-    return (datetime.fromisoformat(iso) + timedelta(days=int(days))).isoformat()
-
-
-def _epoch_to_iso(epoch_ms: str) -> str:
-    return datetime.fromtimestamp(int(epoch_ms) / 1000).isoformat()
-
-
-def _iso_to_epoch(iso: str) -> str:
-    return str(int(datetime.fromisoformat(iso).timestamp() * 1000))
-
-
-def _json_loads(s: str) -> str:
-    return repr(_json.loads(s))
-
-
-def _json_dumps(s: str) -> str:
-    # `s` comes from model-written code and this runs in the API process, so it
-    # is parsed as a literal and never evaluated.
+async def _literal_json(s: str) -> str:
+    """Convert Python literal text to JSON. Monty has no ast.literal_eval."""
+    if not isinstance(s, str):
+        raise TypeError("json_dumps expects Python literal text")
+    if len(s) > _LITERAL_BYTES or len(data := s.encode()) > _LITERAL_BYTES:
+        raise ValueError("json_dumps input exceeds 64 KiB")
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        "-S",
+        str(_LITERAL_WORKER),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env={},
+    )
     try:
-        obj = ast.literal_eval(s)
-    except Exception:
-        return s
-    return _json.dumps(obj, default=str)
+        output, _ = await process.communicate(data)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    if process.returncode:
+        raise ValueError("json_dumps exceeded a resource limit or could not encode this value")
+    return output.decode()
 
 
-def _re_findall(pattern: str, string: str) -> str:
-    return repr(_re.findall(pattern, string))
-
-
-def _re_sub(pattern: str, repl: str, string: str) -> str:
-    return _re.sub(pattern, repl, string)
-
-
-def _math_fn(fn_name: str, *args: str) -> str:
-    fn = getattr(_math, fn_name, None)
-    if fn is None:
-        return f"Unknown math function: {fn_name}"
-    return str(fn(*(float(a) for a in args)))
-
-
-_EXTERNAL_FUNCTIONS: dict[str, Callable[..., object]] = {
-    "now_iso": _now_iso,
-    "parse_date": _parse_date,
-    "format_date": _format_date,
-    "days_between": _days_between,
-    "hours_between": _hours_between,
-    "add_days": _add_days,
-    "epoch_to_iso": _epoch_to_iso,
-    "iso_to_epoch": _iso_to_epoch,
-    "json_loads": _json_loads,
-    "json_dumps": _json_dumps,
-    "re_findall": _re_findall,
-    "re_sub": _re_sub,
-    "math_fn": _math_fn,
-}
+_EXTERNAL_FUNCTIONS = {"_literal_json": _literal_json}
 
 
 class _PrintBuffer:
@@ -243,6 +185,46 @@ class _PrintBuffer:
         return "".join(self._parts)
 
 
+async def _execute(
+    session: pydantic_monty.AsyncMontySession, code: str, printed: _PrintBuffer
+) -> object:
+    # A coroutine registered with feed_run would require an explicit await in
+    # old skills. Resume the synchronous helper with its asynchronously obtained
+    # value instead. Monty handles all OS calls and unknown names as usual.
+    state = await session.feed_start(code, print_callback=printed)
+    calls = 0
+    remaining = _LITERAL_TIMEOUT
+    loop = asyncio.get_running_loop()
+    while not isinstance(state, pydantic_monty.MontyComplete):
+        if (
+            isinstance(state, pydantic_monty.AsyncFunctionSnapshot)
+            and not state.is_os_function
+            and state.function_name in _EXTERNAL_FUNCTIONS
+        ):
+            calls += 1
+            started = loop.time()
+            try:
+                if calls > _LITERAL_CALLS:
+                    raise ValueError("Too many json_dumps calls. Use json.dumps on native objects.")
+                if remaining <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(remaining):
+                    value = await _EXTERNAL_FUNCTIONS[state.function_name](
+                        *state.args, **state.kwargs
+                    )
+            except (TypeError, ValueError) as exc:
+                result = {"exception": exc}
+            except TimeoutError:
+                result = {"exception": TimeoutError("json_dumps exceeded its time limit")}
+            else:
+                result = {"return_value": value}
+            remaining -= loop.time() - started
+            state = await state.resume(result)
+        else:
+            state = await state.resume_auto()
+    return state.output
+
+
 def _describe_error(exc: pydantic_monty.MontyError) -> str:
     """One line for the model: `ErrorType: message`, plus the line when known."""
     if isinstance(exc, pydantic_monty.MontyCrashedError):
@@ -255,7 +237,9 @@ def _describe_error(exc: pydantic_monty.MontyError) -> str:
 
     if isinstance(exc, pydantic_monty.MontySyntaxError | pydantic_monty.MontyRuntimeError):
         message = exc.display(format="type-msg")
-        frames = exc.traceback()
+        # The first feed contains the helpers. Report the line calling a
+        # helper in the user's snippet, not its definition in the prelude.
+        frames = [frame for frame in exc.traceback() if frame.filename != "<python-input-0>"]
         if frames:
             return f"{message} (line {frames[-1].line})"
         return message
@@ -300,11 +284,12 @@ async def run_python(
     - iso_to_epoch(iso) → epoch milliseconds as string
 
     **JSON**:
-    - json_loads(s) → parsed JSON as Python object
-    - json_dumps(obj) → JSON string
+    - json_loads(s) → Python representation as text
+    - json_dumps(s) → JSON string from Python literal text (64 KiB, 32 calls).
+      Prefer import json and json.dumps(obj) for native objects and loops.
 
     **Regex**:
-    - re_findall(pattern, string) → list of matches
+    - re_findall(pattern, string) → list of matches as text
     - re_sub(pattern, repl, string) → substituted string
 
     **Math**:
@@ -319,11 +304,8 @@ async def run_python(
         # A fresh session per call: nothing carries over between calls, and a
         # session that hit a limit is never fed again.
         async with pool.checkout(limits=_LIMITS) as session:
-            result = await session.feed_run(
-                code,
-                external_lookup=_EXTERNAL_FUNCTIONS,
-                print_callback=printed,
-            )
+            await session.feed_run(_PRELUDE)
+            result = await _execute(session, code, printed)
     except pydantic_monty.MontyCrashedError as e:
         logfire.warn(f"run_python worker lost: {e}", timed_out=e.timed_out)
         return f"Code execution error: {_describe_error(e)}"
