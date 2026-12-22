@@ -100,7 +100,13 @@ def authorized(monkeypatch):
 @pytest.mark.parametrize("prefix", PREFIXES)
 @pytest.mark.parametrize("method,path", OPERATIONS)
 @pytest.mark.parametrize(
-    "identity", [None, person("outsider@example.test"), person(verified=False)]
+    "identity",
+    [
+        None,
+        person("outsider@example.test"),
+        person(verified=False),
+        person("qa+clerk_test@serniacapital.com"),
+    ],
 )
 async def test_every_mount_requires_a_verified_sernia_user(
     client, monkeypatch, prefix, method, path, identity
@@ -382,6 +388,24 @@ def test_agent_defaults_to_verified_address_and_never_guesses_a_mailbox():
     user.email_addresses.clear()
     with pytest.raises(HTTPException):
         _sernia_email(user)
+
+
+def test_team_and_agent_require_a_staff_account_without_verified_test_aliases():
+    from fastapi import HTTPException
+
+    from api.src.agent_conversations.auth import _sernia_email
+
+    user = person("reviewer+ops@serniacapital.com")
+    assert clerk._require_verified_domain(user, "@serniacapital.com") is user
+    assert _sernia_email(user) == "reviewer+ops@serniacapital.com"
+
+    user.email_addresses.extend(person("qa+CLERK_TEST_123@serniacapital.com").email_addresses)
+    with pytest.raises(HTTPException) as refused:
+        clerk._require_verified_domain(user, "@serniacapital.com")
+    assert refused.value.status_code == 401
+    with pytest.raises(HTTPException) as refused:
+        _sernia_email(user)
+    assert refused.value.status_code == 403
 
 
 @pytest.mark.asyncio

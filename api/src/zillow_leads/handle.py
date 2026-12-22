@@ -361,15 +361,19 @@ async def handle_thread(
         logfire.exception("zillow lead: conversation not saved", conversation_id=conversation_id)
         persisted = False
 
-    if persisted and outcome.lead.phone:
-        # A Quo Lead contact for the number the thread gave (never the relay address).
-        await lead_contacts.queue_zillow_lead(
-            thread_id,
-            name=outcome.lead.name,
-            phone=outcome.lead.phone,
-            unit=outcome.lead.unit,
-            now=now,
-        )
+    if persisted and outcome.lead.phone and outcome.lead.unit:
+        # The property becomes the Quo company. Use only the case's own spelling.
+        named = outcome.lead.unit.strip().casefold()
+        units = [listing.unit for listing in case.listings] + case.rented_units
+        unit = next((key for key in units if key.casefold() == named), None)
+        if unit is not None:
+            await lead_contacts.queue_zillow_lead(
+                thread_id,
+                name=outcome.lead.name,
+                phone=outcome.lead.phone,
+                unit=unit,
+                now=now,
+            )
 
     if persisted and isinstance(outcome, NoReply):
         # Nothing is sent, so nothing waits: a lead who wrote that they cannot

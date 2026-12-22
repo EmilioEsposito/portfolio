@@ -133,16 +133,11 @@ async def find_shared_copy(
 #   a first inquiry: "<message> Send application About <name> Move in <date>
 #       Credit score <range> Income ... Number of Occupants <n>". Any field may
 #       be missing, "Send application" too.
-_RELAY = re.compile(
-    r"Regarding your listing at:\s*(?P<address>.*?\b\d{5}\b).*?Some rental inquiries may be scams\."
-    r".*?RENTER'S NAME\s+(?P<name>.*?)\s+RENTER'S MESSAGE\s*(?P<message>.*)\Z",
-    re.S,
-)
-# The same form with its tail cut off, which leaves only the first copy of the message.
-_RELAY_HEAD = re.compile(
-    r"\s*Regarding your listing at:\s*(?P<address>.*?\b\d{5}\b).*?Some rental inquiries may be scams\..*\Z",
-    re.S,
-)
+_LISTING = "Regarding your listing at:"
+_ZIP = re.compile(r"\b\d{5}\b")
+_WARNING = "Some rental inquiries may be scams."
+_RENTER = re.compile(r"RENTER'S NAME\s")
+_MESSAGE = re.compile(r"\sRENTER'S MESSAGE")
 _PROFILE_FIELDS = (
     "Move in",
     "Credit score",
@@ -158,17 +153,34 @@ _PROFILE_FIELD = re.compile("(" + "|".join(map(re.escape, _PROFILE_FIELDS)) + r"
 # name is short and on one line, which keeps a sentence that merely contains
 # "about" from matching.
 _PROFILE = re.compile(
-    r"\s*(?:Send application\s*)?About\s+(?P<name>\S[^\n]{0,60}?)\s{2,}(?="
-    + _PROFILE_FIELD.pattern
-    + ")"
+    r"About\s+(?P<name>\S[^\n]{0,60}?)(?<!\s)\s{2,}(?=" + _PROFILE_FIELD.pattern + ")"
 )
 _PADDING = " \xa0\n"  # Zillow separates fields with non-breaking spaces
 # The heading over what Zillow's form added to a message, one "- Label: value"
 # line each below it. The lead inbox (``inbox.py``) splits a message here.
 FORM_HEADING = "Zillow form details (not written by the lead):"
-# The button ends the lead's message. Zillow sometimes follows it with suggested
-# replies and an advert for its own application, which go with it.
-_BUTTON = re.compile(r"\s*Send application.*\Z", re.S)
+
+
+def _relay_message(body: str) -> tuple[str, list[str]]:
+    """Read each delimiter once, in order. An incomplete relay has only the first copy."""
+    start = body.find(_LISTING)
+    if start < 0:
+        return body, []
+    address = start + len(_LISTING)
+    postal = _ZIP.search(body, address)
+    if not postal:
+        return body, []
+    warning = body.find(_WARNING, postal.end())
+    if warning < 0:
+        return body, []
+
+    details = [f"- Listing: {body[address : postal.end()].lstrip()}"]
+    renter = _RENTER.search(body, warning + len(_WARNING))
+    if renter and (message := _MESSAGE.search(body, renter.end())):
+        details.append(f"- Name: {body[renter.end() : message.start()].strip()}")
+        if copy := body[message.end() :].strip():
+            return copy, details
+    return body[:start], details
 
 
 def tidy_zillow_form(body: str) -> str:
@@ -180,15 +192,7 @@ def tidy_zillow_form(body: str) -> str:
     something the lead wrote to us. Button text such as "Send application" is
     dropped. Safe to apply twice.
     """
-    details: list[str] = []
-    relay = _RELAY.search(body)
-    if relay:
-        # The complete copy follows RENTER'S MESSAGE; fall back to the first copy.
-        body = relay["message"].strip() or body[: relay.start()]
-        details += [f"- Listing: {relay['address']}", f"- Name: {relay['name'].strip()}"]
-    elif head := _RELAY_HEAD.search(body):
-        body = body[: head.start()]
-        details.append(f"- Listing: {head['address']}")
+    body, details = _relay_message(body)
     profile = _PROFILE.search(body)
     if profile:
         parts = _PROFILE_FIELD.split(body[profile.end() :])
@@ -198,7 +202,8 @@ def tidy_zillow_form(body: str) -> str:
             f"- {label}: {value.strip(_PADDING)}"
             for label, value in zip(parts[1::2], parts[2::2], strict=True)
         ]
-    body = _BUTTON.sub("", body).strip()
+    # Any suggested replies or advert after the button go with it.
+    body = body.partition("Send application")[0].strip()
     if not details:
         return body
     # Zillow sometimes relays the form with no message in it at all.
@@ -257,18 +262,19 @@ def _get_thread(mailbox: str, thread_id: str) -> dict[str, Any] | None:
         raise
 
 
-async def load_lead_thread(thread_id: str) -> LeadThread | None:
-    """Load a thread from the shared mailbox by its shared-mailbox thread ID.
-
-    Returns None when the thread does not exist there.
-    """
-    thread = await asyncio.to_thread(_get_thread, SHARED_EXTERNAL_EMAIL, thread_id)
+def _load_lead_thread(thread_id: str) -> LeadThread | None:
+    thread = _get_thread(SHARED_EXTERNAL_EMAIL, thread_id)
     if thread is None:
         return None
     messages = sorted(
         (_to_lead_message(m) for m in thread.get("messages", [])), key=lambda m: m.sent_at
     )
     return LeadThread(mailbox=SHARED_EXTERNAL_EMAIL, thread_id=thread_id, messages=messages)
+
+
+async def load_lead_thread(thread_id: str) -> LeadThread | None:
+    """Load and convert a shared-mailbox thread off the event loop, or None if absent."""
+    return await asyncio.to_thread(_load_lead_thread, thread_id)
 
 
 @dataclass(frozen=True)

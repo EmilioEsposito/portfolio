@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -13,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sernia_mcp.clients.quo import build_quo_client, invalidate_contact_cache
 from sernia_mcp.config import QUO_INTERNAL_COMPANY
 from sernia_mcp.core.errors import ExternalServiceError, ValidationError
+from sernia_mcp.core.quo.recipients import company_needs_review
 
 # Quo's Tags multi-select custom field. Both clients use this mapping.
 _CF_KEY_TAGS = "6827a195fe60ba0130f30b92"
@@ -128,17 +128,7 @@ class NewContact(BaseModel):
     custom_fields: list[CustomField] | None = None
 
     def needs_review(self, internal_company: str) -> bool:
-        # Inbound SMS accepts case and whitespace variants, and ANY internal
-        # match on a shared number. Never infer trust from another contact.
-        def normalized(value: str) -> str:
-            return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
-
-        company = normalized(self.company or "")
-        return bool(company) and company in {
-            normalized(internal_company),
-            normalized(QUO_INTERNAL_COMPANY),
-            "sernia capital llc",
-        }
+        return company_needs_review(self.company, internal_company)
 
 
 @dataclass(frozen=True)

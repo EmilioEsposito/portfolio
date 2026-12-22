@@ -1,7 +1,9 @@
 """Loading a Zillow lead thread from the shared mailbox (Gmail is faked)."""
 
 import base64
+import threading
 from datetime import UTC, datetime
+from time import process_time
 from types import SimpleNamespace
 
 import pytest
@@ -166,6 +168,21 @@ class TestFindSharedCopy:
 
 class TestLoadLeadThread:
     @pytest.mark.asyncio
+    async def test_full_message_converted_off_the_event_loop(self, mailboxes, monkeypatch):
+        body = "Available for a tour. " * 12000 + "Please call first."
+        mailboxes[SHARED_EXTERNAL_EMAIL] = FakeGmail([_message("s1", rfc_id="<r1@z>", text=body)])
+        event_loop = threading.get_ident()
+        convert = lead_thread._to_lead_message
+
+        def check_worker(message):
+            assert threading.get_ident() != event_loop
+            return convert(message)
+
+        monkeypatch.setattr(lead_thread, "_to_lead_message", check_worker)
+        thread = await lead_thread.load_lead_thread("shared-thread")
+        assert thread.messages[0].body == body
+
+    @pytest.mark.asyncio
     async def test_returns_messages_oldest_first_with_who_sent_each(self, mailboxes):
         mailboxes[SHARED_EXTERNAL_EMAIL] = FakeGmail(
             [
@@ -283,6 +300,20 @@ class TestLoadLeadThread:
 
 
 class TestTidyZillowForm:
+    def test_repeated_incomplete_form_markers_keep_the_first_message(self):
+        from api.src.zillow_leads.thread import tidy_zillow_form
+
+        listing = "Regarding your listing at: 12 Main St 15224 "
+        partial = listing + "Some rental inquiries may be scams. RENTER'S NAME Pat Doe "
+        start = process_time()
+        incomplete = "Hello. " + listing * 500
+        assert tidy_zillow_form(incomplete) == incomplete.strip()
+        tidy = tidy_zillow_form("Hello. " + partial * 500)
+        assert tidy == f"Hello.\n\n{lead_thread.FORM_HEADING}\n- Listing: 12 Main St 15224"
+        spaces = " " * 60000
+        assert tidy_zillow_form(f"Hello.{spaces}About Pat{spaces}Pets  Yes").endswith("- Pets: Yes")
+        assert process_time() - start < 2
+
     def test_a_relayed_message_keeps_the_lead_words_once(self):
         from api.src.zillow_leads.thread import tidy_zillow_form
 

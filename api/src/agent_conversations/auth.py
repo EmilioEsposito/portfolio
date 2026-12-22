@@ -3,7 +3,7 @@
 from clerk_backend_api import User
 from fastapi import HTTPException, Request
 
-from api.src.utils.clerk import verify_serniacapital_user
+from api.src.utils.clerk import verified_domain_email, verify_serniacapital_user
 
 
 async def _sernia_gate(request: Request) -> None:
@@ -26,10 +26,6 @@ def _display_name(user: User) -> str:
 
 def _sernia_email(user: User) -> str:
     """Bind tool and mailbox defaults to the address verified by the team gate."""
-    for address in user.email_addresses or []:
-        if (
-            address.email_address.endswith("@serniacapital.com")
-            and getattr(getattr(address, "verification", None), "status", None) == "verified"
-        ):
-            return address.email_address
+    if email := verified_domain_email(user, "@serniacapital.com"):
+        return email
     raise HTTPException(403, "A verified Sernia Capital email is required.")

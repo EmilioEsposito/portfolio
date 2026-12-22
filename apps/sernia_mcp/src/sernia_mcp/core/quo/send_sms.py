@@ -24,7 +24,7 @@ from sernia_mcp.config import (
     SMS_SPLIT_THRESHOLD,
 )
 from sernia_mcp.core.errors import ExternalServiceError, NotFoundError, ValidationError
-from sernia_mcp.core.quo.recipients import get_contact_unit
+from sernia_mcp.core.quo.recipients import get_contact_unit, is_internal_sms_contact
 from sernia_mcp.core.types import GroupSmsRouting, SmsResult, SmsRouting
 
 
@@ -128,9 +128,7 @@ class SmsDirectory:
 def _directory(client: httpx.AsyncClient) -> SmsDirectory:
     return SmsDirectory(
         lambda phone: find_contact_by_phone(phone, client),
-        lambda contact: (
-            (contact.get("defaultFields", {}).get("company") or "") == QUO_INTERNAL_COMPANY
-        ),
+        lambda contact: is_internal_sms_contact(contact, QUO_INTERNAL_COMPANY),
         QUO_SERNIA_AI_PHONE_ID,
         QUO_SHARED_EXTERNAL_PHONE_ID,
     )

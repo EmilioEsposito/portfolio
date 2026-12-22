@@ -8,6 +8,8 @@ Pins the cleanup pipeline used by ``read_email_thread_core``:
 
 from __future__ import annotations
 
+from time import process_time
+
 # ---------------------------------------------------------------------------
 # html_to_markdown
 # ---------------------------------------------------------------------------
@@ -81,6 +83,27 @@ def test_clean_zillow_email_extracts_message_after_says_anchor():
     assert "Reply to Anna" not in out
     assert "Reminder" not in out
     assert "Fair Housing" not in out
+
+
+def test_zillow_cleanup_handles_long_text_and_incomplete_markup():
+    from sernia_mcp.core.google._email_cleanup import clean_zillow_email
+
+    words = "Available for a tour " * 8000
+    brackets = "[missing " * 8000
+    blanks = "\n" * 60000
+    started = process_time()
+    assert clean_zillow_email(words) == words.strip()
+    assert clean_zillow_email(brackets) == brackets.strip()
+    assert clean_zillow_email(f"First{blanks}Last") == "First\n\nLast"
+    assert process_time() - started < 2
+
+
+def test_zillow_links_do_not_consume_the_next_label_or_hide_ordinary_words():
+    from sernia_mcp.core.google._email_cleanup import clean_zillow_email
+
+    content = "A note [unfinished [details](https://example.com) [Reply to Pat Doe](link)"
+    assert clean_zillow_email(content) == "A note [unfinished details"
+    assert clean_zillow_email("Pat Doe\nsays: text") == "Pat Doe\nsays: text"
 
 
 def test_clean_zillow_email_falls_back_to_tail_strip_when_no_says_anchor():

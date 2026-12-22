@@ -115,6 +115,15 @@ def _capturing_client(captured: list[dict], status_code: int = 202) -> httpx.Asy
 
 class TestResolveGroupRouting:
     @pytest.mark.asyncio
+    async def test_lead_uses_external_line_even_with_team_company(self, monkeypatch):
+        monkeypatch.setitem(_CONTACTS[INTERNAL_A]["defaultFields"], "role", " Lead ")
+        single = await send_sms_mod.resolve_sms_routing_core(INTERNAL_A)
+        assert not single.is_internal
+        assert single.from_phone_id == QUO_SHARED_EXTERNAL_PHONE_ID
+        with pytest.raises(ValidationError, match="internal team members"):
+            await resolve_group_sms_routing_core([INTERNAL_A, INTERNAL_B])
+
+    @pytest.mark.asyncio
     async def test_all_internal_uses_ai_line(self):
         routing = await resolve_group_sms_routing_core([INTERNAL_A, INTERNAL_B])
         assert routing.all_internal is True

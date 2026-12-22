@@ -21,6 +21,7 @@ from sernia_mcp.config import (
 )
 from sernia_mcp.core.errors import ExternalServiceError
 from sernia_mcp.core.quo.reads import QuoContactReads
+from sernia_mcp.core.quo.recipients import is_internal_sms_contact
 
 # OpenPhone's list endpoints (``/v1/messages``, ``/v1/calls``) cap ``maxResults``
 # at 100 per page; anything higher is rejected with an HTTP 400. Tool callers
@@ -545,7 +546,7 @@ class QuoThreads:
         """Use the same company-based line selection as SMS sending."""
         for contact in contacts:
             fields = contact.get("defaultFields", {})
-            if fields.get("company") != self.internal_company:
+            if not is_internal_sms_contact(contact, self.internal_company):
                 continue
             if any(
                 (p.get("value") if isinstance(p, dict) else p) == phone

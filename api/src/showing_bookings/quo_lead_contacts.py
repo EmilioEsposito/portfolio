@@ -18,6 +18,17 @@ Requests go through the shared OpenPhone client, with its rate limit. Only
 import os
 
 import httpx
+import logfire
+from sernia_mcp.core.quo.recipients import company_needs_review
+
+from api.src.sernia_ai.config import QUO_INTERNAL_COMPANY
+
+
+def reserved_company(company: str | None) -> bool:
+    if company_needs_review(company, QUO_INTERNAL_COMPANY):
+        logfire.warn("lead contacts: refused an internal company")
+        return True
+    return False
 
 
 class LiveQuoInTests(RuntimeError):
@@ -84,6 +95,8 @@ class QuoLeadContacts:
     async def _call(self, method: str, path: str, payload: dict | None = None) -> dict:
         from api.src.open_phone.service import invalidate_contact_cache
 
+        if payload is not None and reserved_company(payload["defaultFields"].get("company")):
+            raise ContactsUnavailable("Lead contacts cannot use a team company.", retryable=False)
         try:
             async with _client() as client:
                 response = await client.request(method, path, json=payload)

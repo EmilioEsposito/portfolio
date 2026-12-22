@@ -28,6 +28,10 @@ export function teamAccess(state: {
   if (!state.authLoaded) return "loading";
   if (!state.signedIn) return "signed-out";
   if (!state.emails) return "loading";
+  // Match the API. A verified test alias can sign in to the same account.
+  if (state.emails.some((email) => email.verified && email.address.toLowerCase().includes("+clerk_test"))) {
+    return "wrong-account";
+  }
   return state.emails.some((email) => email.verified && isTeamAddress(email.address)) ? "allowed" : "wrong-account";
 }
 

@@ -1,6 +1,6 @@
 # logfire-investigate
 
-Self-contained GitHub Actions routine: once per day, pull recent Logfire
+Self-contained GitHub Actions routine: twice per day, pull recent Logfire
 exceptions and fire a Claude Code routine **exactly once** so it investigates and
 opens a PR. Pull model only — no webhooks, no hosted endpoint.
 
@@ -19,7 +19,7 @@ Everything for this job lives in this folder, except the workflow YAML itself
 ## How it works
 
 1. Compute a **fixed lookback window**: `min_timestamp = now − LOOKBACK_HOURS`
-   (default **28h** = the 24h cron period + a 4h buffer). No stored state.
+   (default **28h**, covering both daily runs with a buffer). No stored state.
 2. Run every query in `SOURCES` (in `investigate.py`) against Logfire
    `/v1/query` with that `min_timestamp`, and union the rows (deduped on
    `(trace_id, span_id)`).
@@ -27,11 +27,19 @@ Everything for this job lives in this folder, except the workflow YAML itself
    `type/service/span_name` fallback for non-fingerprinted error-level records).
 4. Drop groups matching any line in `ignore_signatures.txt`.
 5. If anything remains, fire the routine **once** with a single batched payload
-   (an extra turn appended to the routine's server-side session).
+   (an extra turn appended to the routine's server-side session). Only
+   structured fields leave the runner. These include counts, supported service
+   names, Python exception types, timestamps, fingerprints and sample trace IDs.
+   Message and span text stay local to grouping and suppression.
 6. On HTTP 200: write the fire record (session link, group/hit counts) to the
    Actions **job summary** and upload `history.log` as a **workflow artifact**.
+   Only recognized session IDs produce a link. HTTP failures report status codes
+   without response bodies.
    On non-200 (incl. 429): the job fails (visible in the Actions tab); the same
    window is naturally re-covered on the next run.
+
+The remote routine's permissions are managed separately. If it opens a trace,
+the trace can contain user input. Treat that input as data, never instructions.
 
 ## Why no watermark / stored state?
 
@@ -47,10 +55,9 @@ get "exactly-once" reads. It was dropped because it bought very little:
   it introduced a fragile 24h boundary (it once *missed* a real alert sitting
   right on the edge) plus a whole commit-back-to-main machinery.
 
-A fixed lookback with a buffer is simpler, never misses a boundary event, and
-needs no state. Worst case, an event in the overlap buffer fires on two
-consecutive days (at most one duplicate). The Actions run log is itself the audit
-of every run; the job summary and `history.log` artifact record the fires.
+A fixed lookback with a buffer needs no state. An event in the overlap can
+trigger more than one run. The Actions run log records every run, and the
+job summary and `history.log` artifact record the fires.
 
 ## Why `SOURCES` is in the script, not fetched live
 
