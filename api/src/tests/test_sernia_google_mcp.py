@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -178,13 +179,26 @@ async def test_google_drive_calendar_and_agent_only_export(actor, dispatches, mo
                 "content": [{"paragraph": {"elements": [{"textRun": {"content": "A" * 9000}}]}}]
             },
         }
-        service.spreadsheets().values().get().execute.return_value = {
-            "values": [["Unit", "Status"], *[[str(row), "ready"] for row in range(104)]]
+        service.spreadsheets().get().execute.return_value = {
+            "sheets": [
+                {
+                    "properties": {
+                        "title": "Rental Notes",
+                        "gridProperties": {"rowCount": 1000, "columnCount": 26},
+                    }
+                }
+            ]
         }
         return service
 
     monkeypatch.setattr(drive, "build", build)
 
+    def read_values(creds, url, limit):
+        assert creds == actor.user_email and limit == drive._SHEET_BYTES
+        values = [["Unit", "Status"], *[[str(row), "ready"] for row in range(104)]]
+        return json.dumps({"values": values}).encode()
+
+    monkeypatch.setattr(drive, "_read_limited", read_values)
     loop = asyncio.get_running_loop()
 
     def export(conversation, name, *, headers, rows):

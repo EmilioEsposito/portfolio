@@ -102,8 +102,9 @@ async def google_read_sheet(
     Args:
         file_id: Drive file ID (from ``google_search_drive``).
         sheet_name: Optional tab name. Defaults to the first sheet.
-        range: Optional A1 range (e.g. ``"A1:D20"``). Reads entire sheet
-            if omitted (subject to row/char caps above).
+        range: Optional A1 range (e.g. ``"A1:D20"``). Without it, reads the full
+            tab if its grid fits 50,000 rows and 1,000,000 cells. Each read must
+            fit 8 MiB. If too large, request smaller ranges.
     """
     try:
         return await read_google_sheet_core(
@@ -134,7 +135,8 @@ async def google_read_doc(file_id: str) -> str:
 
 @mcp.tool
 async def google_read_pdf(file_id: str) -> str:
-    """Read text content from a PDF stored in Google Drive.
+    """Read text from a Drive PDF up to 25 MiB. Extraction stops at 100 pages
+    or 8,000 characters.
 
     If the file ID actually points at a Google Doc (not a PDF), the call
     transparently falls back to ``google_read_doc``. Image-based PDFs
