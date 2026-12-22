@@ -1,0 +1,126 @@
+// The Codex and Claude Code setups share guards, hooks and skills. These tests keep the
+// two registrations in step and check the parts that only one harness runs.
+const assert = require('node:assert/strict');
+const { execFileSync, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const root = path.resolve(__dirname, '../..');
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const claude = JSON.parse(read('.claude/settings.json')).hooks;
+const codex = JSON.parse(read('.codex/hooks.json')).hooks;
+const PRODUCTION = '50022d5c-db02-4a48-8b5c-864f04af5118';
+
+const run = (script, args, input, env = {}) => spawnSync('bash', [path.join(root, script), ...args], {
+  input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, ...env },
+});
+const guard = (name, tool_name, tool_input) => run('.codex/hooks/guard.sh', [name], { tool_name, tool_input });
+
+function tempRepo(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-setup-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  return dir;
+}
+
+test('Codex guards every tool that Claude Code guards', () => {
+  const codexMatchers = codex.PreToolUse.map(entry => new RegExp(entry.matcher));
+  for (const { matcher } of claude.PreToolUse) {
+    for (const action of matcher.match(/\((.*)\)/)[1].split('|')) {
+      for (const name of [action, action.replaceAll('-', '_')]) {
+        assert.ok(codexMatchers.some(m => m.test(`mcp__some_server__${name}`)), name);
+      }
+    }
+  }
+});
+
+test('every registered hook script exists', () => {
+  const commands = [claude, codex].flatMap(hooks =>
+    Object.values(hooks).flat().flatMap(entry => entry.hooks.map(hook => hook.command)));
+  assert.ok(commands.length > 5);
+  for (const command of commands) {
+    const script = command.match(/\/(\.(?:claude|codex)\/[\w./-]+\.sh)/)?.[1];
+    assert.ok(script && fs.existsSync(path.join(root, script)), command);
+    assert.doesNotMatch(command, /\/Users\/|\/home\//, 'hook paths must not name one machine');
+  }
+});
+
+test('the Codex guard blocks what Claude Code would ask about', () => {
+  const blocked = [
+    guard('neon', 'mcp__neon__run_sql', { sql: 'DELETE FROM contacts' }),
+    guard('neon', 'mcp__neon__delete_branch', {}),
+    guard('railway', 'mcp__railway__set-variables', { projectId: 'p' }),
+    guard('railway', 'mcp__railway__set-variables', { projectId: 'p', environmentId: PRODUCTION }),
+    guard('railway', 'mcp__railway__delete_service', { projectId: 'p', environmentId: 'pr-env' }),
+    guard('missing', 'mcp__neon__run_sql', { sql: 'SELECT 1' }),
+  ];
+  for (const result of blocked) {
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /blocked/);
+  }
+  assert.match(blocked[0].stderr, /not provably read-only/);
+});
+
+test('the Codex guard leaves other calls to normal approval, with no output', () => {
+  for (const result of [
+    guard('neon', 'mcp__neon__run_sql', { sql: 'SELECT 1' }),
+    guard('railway', 'mcp__railway__set-variables', { projectId: 'p', environmentId: 'pr-env' }),
+  ]) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout + result.stderr, '');
+  }
+});
+
+test('the formatter reads both harnesses\' edit payloads', { skip: !fs.existsSync(path.join(root, '.venv/bin/ruff')) && spawnSync('ruff', ['--version']).status !== 0 }, t => {
+  const dir = tempRepo(t);
+  const env = { PATH: `${path.join(root, '.venv/bin')}:${process.env.PATH}` };
+  const ugly = 'x = {  "a":1 }\n';
+  const files = ['claude.py', 'added.py', 'has space.py', 'notes.md'];
+  for (const name of files) fs.writeFileSync(path.join(dir, name), ugly);
+  const command = '*** Begin Patch\n*** Add File: added.py\n+x\n*** Update File: has space.py\n@@\n*** Update File: notes.md\n*** Delete File: gone.py\n*** End Patch';
+  run('.claude/hooks/ruff-format.sh', [], { cwd: dir, tool_input: { file_path: path.join(dir, 'claude.py') } }, env);
+  run('.claude/hooks/ruff-format.sh', [], { cwd: dir, tool_input: { command } }, env);
+  const text = name => fs.readFileSync(path.join(dir, name), 'utf8');
+  for (const name of files.slice(0, 3)) assert.equal(text(name), 'x = {"a": 1}\n', name);
+  assert.equal(text('notes.md'), ugly);
+});
+
+test('the Stop hook retries three times in the cloud and never blocks locally', t => {
+  const dir = tempRepo(t);
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  const check = body => fs.writeFileSync(path.join(dir, 'scripts/check.sh'), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  const stop = (active, remote = 'true') =>
+    run('.claude/hooks/check-on-stop.sh', [], { stop_hook_active: active }, { CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_REMOTE: remote });
+
+  check('echo "Failed: web tests"; exit 1');
+  assert.equal(stop(false, '').status, 0);
+  const first = stop(false);
+  assert.equal(first.status, 2);
+  assert.match(first.stderr, /Failed: web tests/);
+  // Claude Code treats an exit 2 with empty stdout as a missing script in some cases.
+  assert.notEqual(first.stdout, '');
+  assert.deepEqual([stop(true).status, stop(true).status], [2, 2]);
+  const last = stop(true);
+  assert.equal(last.status, 0);
+  assert.match(JSON.parse(last.stdout).systemMessage, /not verified/);
+  assert.equal(stop(false).status, 2, 'a new turn starts a new count');
+  check('exit 0');
+  assert.equal(stop(true).status, 0);
+});
+
+test('shared skills load in both harnesses', () => {
+  const shared = path.join(root, '.agents/skills');
+  for (const name of fs.readdirSync(shared)) {
+    const text = fs.readFileSync(path.join(shared, name, 'SKILL.md'), 'utf8');
+    const frontmatter = text.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? '';
+    assert.match(frontmatter, new RegExp(`^name: ${name}$`, 'm'), name);
+    assert.match(frontmatter, /^description: \S/m, name);
+  }
+  const linked = fs.readdirSync(path.join(root, '.claude/skills'), { withFileTypes: true }).filter(e => e.isSymbolicLink());
+  assert.ok(linked.length > 0);
+  for (const { name } of linked) {
+    assert.equal(fs.realpathSync(path.join(root, '.claude/skills', name)), path.join(fs.realpathSync(shared), name));
+  }
+});

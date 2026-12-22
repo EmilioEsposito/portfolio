@@ -30,3 +30,9 @@ name = "Typecheck"
 icon = "tool"
 command = "./scripts/worktree-run.sh pnpm --filter web-react-router typecheck"
 platform = "darwin"
+
+[[actions]]
+name = "Checks"
+icon = "test"
+command = "./scripts/check.sh"
+platform = "darwin"

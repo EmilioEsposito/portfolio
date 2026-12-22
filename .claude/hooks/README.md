@@ -1,15 +1,9 @@
-# PreToolUse Hooks
+# Hooks
 
-These hooks implement parameter-based permission control for MCP tools. Claude Code's `settings.json` permissions are all-or-nothing per tool - these hooks add granular control based on tool arguments.
-
-## Philosophy
-
-**Protect production, allow development freely.**
-
-- Read operations are always safe
-- Write operations to non-production environments should flow without friction
-- Production modifications require explicit confirmation
-- Destructive operations (deletes) always require confirmation
+The two guards run on `PreToolUse` and decide by a call's arguments, which `settings.json`
+permission rules cannot do for MCP tools. Work outside production flows without a prompt;
+production changes and deletions ask first. Codex uses the same scripts through
+[its adapter](../../.codex/hooks/README.md), so a change here applies to both.
 
 ## Railway (`railway-guard.sh`)
 
@@ -26,7 +20,9 @@ and when it is omitted they act on `production` or on every environment.
 
 Production environment IDs are listed in `PRODUCTION_ENVIRONMENT_IDS` at the top of the
 script; add an ID there to guard another project. The matcher lists the connector's
-write tools under any server prefix. Other connectors reuse a few of those names, so
+write tools under any server prefix. The connector gains tools over time, so compare the
+list with its current write tools when you work on Railway, and update both
+`.claude/settings.json` and `.codex/hooks.json`. Other connectors reuse a few of those names, so
 the script ignores calls that neither come from a server named Railway nor carry a
 `projectId` or `environmentId`.
 
@@ -70,25 +66,18 @@ prompt for everything the word lists catch.
 
 ## Ruff auto-format (`ruff-format.sh`) — PostToolUse
 
-Unlike the guards above (which are `PreToolUse` and gate production), this is a
-`PostToolUse` hook on `Edit|Write|MultiEdit`. After Claude edits a `.py` file it
-runs `ruff check --fix` + `ruff format` on that one file, so formatting is
-*fixed* locally instead of only *checked* in CI.
+Formats each Python file an agent edits, so a formatting-only difference never fails CI.
+Claude Code sends one path per edit; Codex sends an `apply_patch` text that can name
+several files, and the script reads both. Ruff uses the nearest configuration, so
+`apps/sernia_mcp/` keeps its own. It always exits 0 and never blocks an edit. Files
+written from the shell are not covered; `scripts/check.sh` reports those.
 
-**Why:** CI runs `ruff check .` + `ruff format --check .`, which fail the build
-but don't fix anything. A Claude-authored edit (or a raw `cat >>` heredoc
-append) could reach CI unformatted and redden the PR for a purely mechanical
-reason. This closes that gap at the source.
+## Checks before finishing (`check-on-stop.sh`) — Stop
 
-| Property | Behavior |
-|----------|----------|
-| Trigger | `PostToolUse` on `Edit`, `Write`, `MultiEdit` |
-| Scope | Only the edited file, and only when it ends in `.py` and exists |
-| Config | Auto-discovers the nearest `pyproject.toml` / `ruff.toml`, so `apps/sernia_mcp/` files use that subproject's config |
-| Failure mode | Fail-soft — always exits 0. Missing ruff, non-`.py` file, or a parse error is a silent no-op; it never blocks an edit |
-
-It does **not** cover human hand-edits (only Claude's tool calls). If you want a
-committer-agnostic guard too, add `pre-commit` with `ruff-pre-commit`.
+In Claude Code cloud sessions, runs [`scripts/check.sh`](../../scripts/check.sh) when the
+agent tries to end its turn, and sends failures back to it. After three failed tries it
+lets the turn end and says the work is not verified. Local sessions skip it, because each
+pause for a question would wait for the checks.
 
 ## Worktree provisioning (`worktree-provision.sh`) — SessionStart
 
@@ -129,3 +118,4 @@ echo '{"tool_name":"mcp__Railway__set-variables","tool_input":{"projectId":"p","
 
 `scripts/tests/neon-guard.test.cjs` covers the Neon guard's decision table and runs in CI
 with `pnpm test:security`. Add a case there when you change the script.
+`scripts/tests/agent-setup.test.cjs` covers the other hooks and the Codex adapter.

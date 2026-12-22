@@ -31,7 +31,8 @@ if [[ "$TOOL_NAME" != *railway* ]] && [ -z "$PROJECT_ID" ] && [ -z "$ENV_ID" ]; 
 fi
 shopt -u nocasematch
 
-if [[ "$ACTION" == delete-* ]]; then
+# Codex may expose the connector's hyphenated tool names with underscores.
+if [[ "$ACTION" == delete[-_]* ]]; then
   ask "Destructive Railway operation - requires confirmation"
 fi
 

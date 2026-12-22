@@ -11,7 +11,7 @@ code is outside it.
 | --- | --- | --- |
 | [SerniaAI](https://eesposito.com/systems/sernia-ai) | Operations agent with persistent context, business tools, and human approval flows. | [Agent guide](api/src/sernia_ai/README.md) |
 | [Emergency routing](https://eesposito.com/systems/emergency-routing) | Assesses incoming property messages and routes qualifying alerts through Twilio. | [Assessment and dispatch](api/src/open_phone/README.md) |
-| [Zillow Leads Agent](https://eesposito.com/systems/leasing-leads) | Answers from reviewed rental listings, with configurable approval for replies. Showing bookings are planned. | [Lead agent guide](api/src/zillow_leads/README.md) |
+| [Zillow Leads Agent](https://eesposito.com/systems/leasing-leads) | Answers from reviewed rental listings and can offer and book showings, with configurable approval for replies. | [Lead agent guide](api/src/zillow_leads/README.md) |
 | [Public agent demo](https://eesposito.com/multi-agent-chat) | Routed chat with a visible execution trace. | [Demo agents](api/src/portfolio/README.md) |
 
 Operational records and tools require authentication; the team signs in at
@@ -57,10 +57,8 @@ After configuration:
 
 ```bash
 pnpm dev-with-fastapi
-uv run pytest -q
-pnpm --filter web-react-router test
-pnpm --filter web-react-router typecheck
-pnpm build
+scripts/check.sh          # fast checks for the areas you changed
+scripts/check.sh --full   # adds the backend suite and the web build
 ```
 
 Backend tests live in [`api/src/tests/`](api/src/tests/), MCP tests in

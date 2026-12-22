@@ -1,5 +1,1 @@
-"""Unified schedulers API (DBOS + APScheduler).
-
-This package provides thin wrapper endpoints that aggregate and normalize job data
-across different scheduling backends.
-"""
+"""Scheduler API: the jobs APScheduler holds, with their names and descriptions."""
