@@ -19,6 +19,10 @@ function response() {
 for (const path of [
   "/api/ai-demos/chat-emilio", "/api/ai-demos/chat-weather",
   "/api/ai-demos/multi-agent-chat/?qa=1",
+  "/api/ai-demos/chat-%65milio",
+  "/api/ai%2Ddemos/chat-weather",
+  "/api/ai-demos%2Fmulti-agent-chat",
+  "/api/other/../ai-demos/multi-agent-chat",
 ]) {
   test(`browser disconnect cancels public stream: ${path}`, async (t) => {
     let cancelled = false;

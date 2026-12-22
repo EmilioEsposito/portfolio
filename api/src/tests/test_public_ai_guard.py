@@ -6,7 +6,73 @@ import httpx
 import pytest
 from starlette.responses import JSONResponse
 
-from api.src.portfolio.public_ai_guard import PublicAIGuard, validate_public_body
+from api.src.portfolio.public_ai_guard import PUBLIC_PATHS, PublicAIGuard, validate_public_body
+
+
+@pytest.mark.asyncio
+async def test_admitted_demo_requests_reach_the_handlers(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pydantic_ai.ui.vercel_ai import VercelAIAdapter
+    from starlette.responses import StreamingResponse
+
+    from api.index import app
+    from api.src.portfolio.multi_agent_chat.routes import multi_agent_graph
+
+    dispatch = AsyncMock(return_value=JSONResponse({"ok": True}))
+    graph = AsyncMock(
+        return_value=SimpleNamespace(agent_name="emilio", response=StreamingResponse([]))
+    )
+    monkeypatch.setattr(VercelAIAdapter, "dispatch_request", dispatch)
+    monkeypatch.setattr(multi_agent_graph, "run", graph)
+    transport = httpx.ASGITransport(app=app, client=("demo-test", 1))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for path in sorted(PUBLIC_PATHS):
+            response = await client.post(path, json={"messages": [message()]})
+            assert response.status_code == 200
+    assert dispatch.await_count == 2
+    graph.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", sorted(PUBLIC_PATHS))
+async def test_every_demo_spelling_is_rejected_or_budgeted(monkeypatch, path):
+    from unittest.mock import AsyncMock
+
+    from pydantic_ai.ui.vercel_ai import VercelAIAdapter
+
+    from api.index import app
+    from api.src.portfolio.multi_agent_chat.routes import multi_agent_graph
+
+    monkeypatch.delenv("PUBLIC_PORTFOLIO_OPENROUTER_API_KEY")
+    dispatch = AsyncMock(side_effect=AssertionError("Unexpected inference"))
+    monkeypatch.setattr(VercelAIAdapter, "dispatch_request", dispatch)
+    monkeypatch.setattr(multi_agent_graph, "run", dispatch)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", follow_redirects=True
+    ) as client:
+        for spelling in (path, path + "/", path.replace("demos", "d%65mos")):
+            assert (await client.post(spelling, json={"messages": [message()]})).status_code == 503
+            too_long = {"messages": [message("a" * 4000)] * 4}
+            assert (await client.post(spelling, json=too_long)).status_code == 400
+        for spelling in (path + "%0A", path + "%0D", path.replace("demos/", "demos//")):
+            assert (await client.post(spelling, json={"messages": [message()]})).status_code == 404
+    dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_handlers_refuse_requests_without_guard_admission():
+    from fastapi import HTTPException, Request
+
+    from api.src.portfolio.chat_emilio.routes import chat_emilio
+    from api.src.portfolio.chat_weather.routes import chat
+    from api.src.portfolio.multi_agent_chat.routes import multi_agent_chat
+
+    for handler in (chat_emilio, chat, multi_agent_chat):
+        with pytest.raises(HTTPException) as exc:
+            await handler(Request({"type": "http", "method": "POST", "headers": []}))
+        assert exc.value.status_code == 404
 
 
 @pytest.fixture(autouse=True)

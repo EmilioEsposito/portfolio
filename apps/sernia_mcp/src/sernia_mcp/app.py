@@ -39,6 +39,7 @@ from sernia_mcp.config import (
     is_production,
 )
 from sernia_mcp.oauth_diagnostics import OAuthDiagnosticsMiddleware, install_jwt_diagnostics
+from sernia_mcp.request_limits import RequestBodyLimit
 from sernia_mcp.server import _build_auth_provider, health, mcp
 
 install_jwt_diagnostics()
@@ -107,6 +108,7 @@ def _http_app() -> StarletteWithLifespan:
 
 
 app = _http_app()
+app.add_middleware(RequestBodyLimit)
 _inner_lifespan = app.router.lifespan_context
 
 

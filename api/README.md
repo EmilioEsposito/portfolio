@@ -26,6 +26,17 @@ Start with the guides for [public demos](src/portfolio/README.md),
 Production builds use [Dockerfile](Dockerfile) and
 [railway_fastapi.json](railway_fastapi.json).
 
+## HTTP request limits
+
+The API and the MCP listener accept request bodies up to 1 MiB by default.
+The 15-second deadline covers upload only. A larger body gets 413 and a late
+one gets 408. The shared middleware checks both the declared and received
+lengths and passes the original bytes to signature verifiers.
+
+Public booking forms accept 32 KiB and Relay events accept 8 KiB. The
+[public demos and staff chat](src/utils/README.md) keep their own size and
+time limits. Staff chat authenticates the caller before reading attachments.
+
 ## Packages
 
 `src/portfolio/` holds everything that exists only for eesposito.com. Every
