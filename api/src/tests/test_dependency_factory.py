@@ -1,5 +1,7 @@
 """Offline checks for the job that lands dependency fixes on main by itself."""
 
+import base64
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -39,10 +41,25 @@ constraint-dependencies = [
 """
 
 
-def npm_lock(web="1.4.1", mobile="2.0.0", extra="", host="") -> str:
-    tarball = f", tarball: {host}/x.tgz" if host else ""
-    more = f"\n  {extra}:\n    resolution: {{integrity: sha512-z==}}\n" if extra else ""
+def integrity(name: str, release: str) -> str:
+    digest = hashlib.sha512(f"{name}@{release}".encode()).digest()
+    return "sha512-" + base64.b64encode(digest).decode()
+
+
+def npm_lock(web="1.4.1", mobile="2.0.0", extra="") -> str:
+    packages = {"@scope/tool": "5.0.0", "mobile": mobile, "parent": "1.0.0", "webby": web}
+    if extra:
+        packages[extra] = "1.0.0"
+    entries = "\n".join(
+        f"  {repr(key) if key[0] == '@' else key}:\n"
+        f"    resolution: {{integrity: {integrity(name, release)}}}\n"
+        for name, release in packages.items()
+        for key in [f"{name}@{release}"]
+    )
     return f"""lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
 
 importers:
 
@@ -60,18 +77,7 @@ importers:
 
 packages:
 
-  '@scope/tool@5.0.0':
-    resolution: {{integrity: sha512-a==}}
-
-  mobile@{mobile}:
-    resolution: {{integrity: sha512-b==}}
-
-  parent@1.0.0:
-    resolution: {{integrity: sha512-c==}}
-
-  webby@{web}:
-    resolution: {{integrity: sha512-d=={tarball}}}
-{more}
+{entries}
 snapshots:
 
   '@scope/tool@5.0.0':
@@ -88,14 +94,18 @@ snapshots:
 """
 
 
-def uv_lock(release="1.0.0", uploaded=OLD) -> str:
+def uv_lock(release="1.0.0") -> str:
+    digest = hashlib.sha256(f"pylib@{release}".encode()).hexdigest()
     return f"""version = 1
+
+[manifest]
+constraints = [{{ name = "pylib", specifier = ">={release}" }}]
 
 [[package]]
 name = "pylib"
 version = "{release}"
 source = {{ registry = "https://pypi.org/simple" }}
-sdist = {{ url = "https://files.pythonhosted.org/p.tar.gz", upload-time = "{uploaded}" }}
+sdist = {{ url = "https://files.pythonhosted.org/pylib-{release}.tar.gz", hash = "sha256:{digest}", upload-time = "{OLD}" }}
 """
 
 
@@ -124,11 +134,32 @@ def alert(package="webby", fix="1.4.4", spec=None, path="pnpm-lock.yaml", number
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch, tmp_path):
-    monkeypatch.setattr(factory, "npm_publish_time", lambda name, release: OLD)
+def published(monkeypatch, tmp_path):
+    """Stand-ins for both registries. Set a package's date here to make it new."""
+    dates = {}
+
+    def fetch(url):
+        if url.startswith("https://registry.npmjs.org/"):
+            name = url.removeprefix("https://registry.npmjs.org/").replace("%2F", "/")
+            releases = ("1.0.0", "1.3.0", "1.4.1", "1.4.4", "2.0.0", "3.0.0", "5.0.0")
+            return {
+                "versions": {r: {"dist": {"integrity": integrity(name, r)}} for r in releases},
+                "time": dict.fromkeys(releases, dates.get(name, OLD)),
+            }
+        name, release = url.removeprefix("https://pypi.org/pypi/").split("/")[:2]
+        digest = hashlib.sha256(f"{name}@{release}".encode()).hexdigest()
+        file = {
+            "url": f"https://files.pythonhosted.org/{name}-{release}.tar.gz",
+            "digests": {"sha256": digest},
+            "upload_time_iso_8601": dates.get(name, OLD),
+        }
+        return {"urls": [file]}
+
+    monkeypatch.setattr(factory, "fetch", fetch)
     holds = tmp_path / "holds.json"
     holds.write_text("{}")
     monkeypatch.setattr(factory, "HOLDS", holds)
+    return dates
 
 
 @pytest.mark.parametrize(
@@ -259,39 +290,116 @@ def test_a_clean_update_has_no_problems():
     ("lock", "reason"),
     [
         (npm_lock("1.4.1"), "still locks webby 1.4.1"),
-        (npm_lock("1.4.4", extra="surprise@1.0.0"), "adds a new dependency, surprise"),
+        (npm_lock("1.4.4", extra="surprise"), "adds a new dependency, surprise"),
         (npm_lock("1.4.4", mobile="3.0.0"), "moves mobile to a new major version"),
-        (npm_lock("1.4.4", host="https://evil.example"), "downloads from a new place"),
+        (npm_lock("1.3.0"), "moves webby back to an older version"),
     ],
 )
-def test_a_suspect_npm_update_is_refused(lock, reason):
+def test_an_unwanted_npm_change_is_refused(lock, reason):
+    if lock == npm_lock("1.4.1"):
+        lock += "\n"
     assert reason in "; ".join(check(files(**{"pnpm-lock.yaml": lock})))
 
 
-def test_a_release_must_age_before_it_lands(monkeypatch):
+TOOL = f"{{integrity: {integrity('@scope/tool', '5.0.0')}}}"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (TOOL, f"{{integrity: {integrity('other', '1.0.0')}}}"),  # other code, same version
+        (TOOL, TOOL.replace("}", ", tarball: HTTPS://evil.example/x.tgz}")),
+        (TOOL, "\n      integrity: sha512-x\n      tarball: https://evil.example/x.tgz"),
+        (f"{TOOL}\n", f"{TOOL}\n    resolution: {{tarball: https://evil.example/x.tgz}}\n"),
+        ("\n  mobile@2.0.0:\n", "\n  evil@1.0.0: \n    hasBin: true\n\n  mobile@2.0.0:\n"),
+        ("\n  mobile@2.0.0:\n", "\n  evil@1.0.0: {}\n\n  mobile@2.0.0:\n"),
+        ("autoInstallPeers: true", "autoInstallPeers: false"),
+        ("\nsnapshots:\n", "\npackages:\n\nsnapshots:\n"),
+    ],
+)
+def test_a_crafted_npm_lockfile_is_refused(old, new):
+    lock = npm_lock("1.4.4")
+    assert old in lock
+    with pytest.raises(factory.FactoryError):
+        check(files(**{"pnpm-lock.yaml": lock.replace(old, new, 1)}))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("pylib-1.2.0.tar.gz", "other-1.2.0.tar.gz"),
+        ('hash = "sha256:', 'hash = "sha256:0'),
+        ('{ registry = "https://pypi.org/simple" }', '{ "git" = "https://evil.example/x" }'),
+        ('{ registry = "https://pypi.org/simple" }', '{ git = "ssh://evil.example/x" }'),
+        ("version = 1\n", "version = 1\nrequires-python = '>=3'\n"),
+        ("[manifest]\n", "[manifest]\noverrides = [{ name = 'x', specifier = '*' }]\n"),
+    ],
+)
+@pytest.mark.parametrize("release", ["1.0.0", "1.2.0"])
+def test_a_crafted_uv_lockfile_is_refused(old, new, release):
+    lock = uv_lock(release).replace(old.replace("1.2.0", release), new, 1)
+    assert lock != uv_lock(release)
+    with pytest.raises(factory.FactoryError):
+        check(files(**{"uv.lock": lock}), alert("pylib", "1.2.0", path="uv.lock"))
+
+
+def test_a_release_must_age_before_it_lands(published):
     now = datetime.now(UTC).isoformat()
-    monkeypatch.setattr(factory, "npm_publish_time", lambda name, release: now)
+    published.update(webby=now, pylib=now)
     assert "less than 3 days old" in check(files(**{"pnpm-lock.yaml": npm_lock("1.4.4")}))[0]
-    fresh = files(**{"uv.lock": uv_lock("1.2.0", now)})
+    # The lockfile itself claims an old date. Only PyPI's date counts.
+    fresh = files(**{"uv.lock": uv_lock("1.2.0")})
     assert "less than 3 days old" in check(fresh, alert("pylib", "1.2.0", path="uv.lock"))[0]
 
 
-def test_a_refused_package_is_rolled_back_and_the_rest_continue(monkeypatch):
+def test_versions_sort_with_prereleases_first():
+    ordered = ["0.65b1", "0.66b2", "0.66rc1", "0.66", "0.66.post1", "1.0.0-rc.1", "1.0.0", "1.10"]
+    assert sorted(reversed(ordered), key=factory.order) == ordered
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"package": 'x"]\n[tool.uv.sources]\n"y'},
+        {"targets": [{"path": "uv.lock", "line": "1", "fix": '1.2"]\n[tool.uv.sources]'}]},
+    ],
+)
+def test_a_forged_plan_cannot_write_into_a_manifest(change):
+    unit = factory.make_plan([alert("pylib", "1.2.0", path="uv.lock")], files())["routine"][0]
+    with pytest.raises(factory.FactoryError):
+        factory.raise_floors({**unit, **change}, files())
+
+
+@pytest.mark.parametrize("error", [factory.FactoryError("cannot resolve"), KeyError("name")])
+def test_a_refused_package_is_rolled_back_and_the_rest_continue(monkeypatch, tmp_path, error):
     state = files()
     monkeypatch.setattr(factory, "read_files", lambda: dict(state))
     monkeypatch.setattr(factory, "write_files", state.update)
 
     def regenerate(unit, days):
         if unit["package"] == "webby":
-            raise factory.FactoryError("cannot resolve")
+            raise error
         state["uv.lock"] = uv_lock("1.2.0")
 
     monkeypatch.setattr(factory, "regenerate", regenerate)
     plan = factory.make_plan([alert(), alert("pylib", "1.2.0", path="uv.lock")], files())
     result = factory.resolve(plan, 3)
-    assert result["accepted"] == ["pylib"]
-    assert result["refused"] == [{"package": "webby", "reason": "cannot resolve"}]
+    assert result["accepted"] == ["pip:pylib"]
+    assert [entry["package"] for entry in result["refused"]] == ["npm:webby"]
     assert state["pnpm-workspace.yaml"] == WORKSPACE
+    (tmp_path / "result.json").write_text(json.dumps(result))
+    assert factory.stuck(plan, tmp_path) == ["npm:webby"]
+
+
+def test_waiting_for_a_release_to_age_is_not_a_problem_to_report(monkeypatch, tmp_path):
+    state = files()
+    monkeypatch.setattr(factory, "read_files", lambda: dict(state))
+    monkeypatch.setattr(factory, "write_files", state.update)
+    monkeypatch.setattr(factory, "regenerate", lambda unit, days: None)
+    monkeypatch.setattr(factory, "problems", lambda *a: ["webby 1.4.4 is less than 3 days old"])
+    plan = factory.make_plan([alert()], files())
+    (tmp_path / "result.json").write_text(json.dumps(factory.resolve(plan, 3)))
+    assert factory.stuck(plan, tmp_path) == []
 
 
 @pytest.fixture
@@ -307,7 +415,9 @@ def landing(monkeypatch, tmp_path):
         for path, text in content.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(text)
-    (update / "result.json").write_text(json.dumps({"accepted": ["webby", "pylib"]}))
+    (update / "result.json").write_text(
+        json.dumps({"accepted": ["npm:webby", "pip:pylib"], "refused": []})
+    )
 
     def git(*command, cwd=checkout):
         return subprocess.run(
@@ -328,10 +438,20 @@ def landing(monkeypatch, tmp_path):
     real_run = factory.run
 
     def run(*command, cwd=checkout, env=None):
-        if command[0] == "gh":
-            calls.append(command)
-            return ""
-        return real_run(*command, cwd=cwd, env=env)
+        if command[0] != "gh":
+            return real_run(*command, cwd=cwd, env=env)
+        calls.append(command)
+        # Only the App may open and merge, because CI ignores what the workflow token does.
+        acts = command[1:3] in (("pr", "create"), ("pr", "merge"))
+        assert (env == {"GH_TOKEN": "app"}) == acts
+        if command[1:3] == ("pr", "merge"):  # Like GitHub, refuse when main has moved.
+            real_run("git", "push", "origin", f"{command[6]}:refs/heads/main", cwd=checkout)
+        if command[1:3] == ("pr", "view"):
+            return git("rev-parse", "main", cwd=origin)
+        return "https://github.com/owner/repo/pull/9"
+
+    monkeypatch.setenv("APP_TOKEN", "app")
+    monkeypatch.setattr(factory, "wait_for", lambda check, **kwargs: check())
 
     monkeypatch.setattr(factory, "ROOT", checkout)
     monkeypatch.setattr(factory, "run", run)
@@ -359,23 +479,23 @@ def _read(root):
     return {path: (root / path).read_text() for path in [*factory.LOCKS, *factory.MANIFESTS]}
 
 
-def test_main_moves_to_the_tested_commit(landing, monkeypatch):
-    tested = []
+def test_the_tested_commit_is_merged(landing, monkeypatch):
+    tested, deployed = [], []
     start = landing.main()
 
-    def tests_pass(repo, branch, sha):
+    def tests_pass(repo, sha):
         assert landing.main() == start, "main must not move before the tests pass"
         tested.append(sha)
         return True
 
     monkeypatch.setattr(factory, "tests_pass", tests_pass)
-    assert landing.land().startswith("Landed and deployed")
-    assert [landing.main()] == tested
+    monkeypatch.setattr(factory, "deployed", lambda repo, sha: deployed.append(sha) or "succeeded")
+    assert landing.land().startswith("Merged and deployed https://github.com/owner/repo/pull/9")
+    assert [landing.main()] == tested == deployed
     assert landing.branches() == ["main"]
     message = landing.git("log", "-1", "--format=%B")
-    assert message.startswith("Fix 2 dependency alerts: webby, pylib")
-    assert "- webby: 1.4.1 to 1.4.4 (Dependabot alerts 1)" in message
-    assert any("sync-dev.yml" in call for call in landing.calls)
+    assert message.startswith("Fix 2 dependency alerts: `webby`, `pylib`")
+    assert "- `webby`: 1.4.1 to 1.4.4 (Dependabot alerts 1)" in message
 
 
 def test_a_failed_group_is_retried_one_package_at_a_time(landing, monkeypatch):
@@ -384,33 +504,98 @@ def test_a_failed_group_is_retried_one_package_at_a_time(landing, monkeypatch):
     assert "each package alone" in landing.land()
     assert landing.main() == start
     assert landing.branches() == ["main"]
-    assert "packages=webby pylib" in landing.calls[0]
-    assert "one_at_a_time=true" in landing.calls[0]
+    assert [call[1:3] for call in landing.calls] == [("pr", "create"), ("workflow", "run")]
+    assert "packages=npm:webby pip:pylib" in landing.calls[1]
+    assert "one_at_a_time=true" in landing.calls[1]
 
 
 def test_a_single_failure_stops(landing, monkeypatch):
     start = landing.main()
     monkeypatch.setattr(factory, "tests_pass", lambda *a: False)
-    (landing.update / "result.json").write_text(json.dumps({"accepted": ["webby"]}))
-    lock = landing.update / "uv.lock"
-    lock.write_text(uv_lock())
+    (landing.update / "result.json").write_text(
+        json.dumps({"accepted": ["npm:webby"], "refused": []})
+    )
+    (landing.update / "uv.lock").write_text(uv_lock())
     (landing.update / "pyproject.toml").write_text(PYPROJECT)
-    with pytest.raises(factory.FactoryError, match="tests failed with the webby update"):
+    with pytest.raises(factory.FactoryError, match="tests failed with the `npm:webby` update"):
         landing.land()
     assert landing.main() == start
-    assert landing.calls == []
+    assert [call[1:3] for call in landing.calls] == [("pr", "create")]
+
+
+def move_main(landing):
+    landing.git("checkout", "-q", "-b", "other", "origin/main")
+    landing.git("commit", "-q", "--allow-empty", "-m", "someone else")
+    landing.git("push", "-q", "origin", "other:main")
+    landing.git("checkout", "-q", "main")
 
 
 def test_a_newer_main_is_never_overwritten(landing, monkeypatch):
-    def tests_pass(*args):
-        landing.git("checkout", "-q", "-b", "other", "main~1")
-        landing.git("commit", "-q", "--allow-empty", "-m", "someone else")
-        landing.git("push", "-q", "origin", "other:main")
-        return True
-
-    monkeypatch.setattr(factory, "tests_pass", tests_pass)
+    monkeypatch.setattr(factory, "tests_pass", lambda *a: move_main(landing) or True)
     assert "main moved" in landing.land()
     assert landing.git("log", "-1", "--format=%s", "origin/main") == "someone else"
+    assert landing.branches() == ["main"]
+
+
+def test_an_update_made_from_an_older_main_is_dropped(landing):
+    move_main(landing)
+    assert "main moved" in landing.land()
+    assert landing.calls == []
+
+
+def test_a_missing_update_is_reported(landing):
+    (landing.update / "result.json").unlink()
+    with pytest.raises(factory.FactoryError, match="resolve job did not finish"):
+        landing.land()
+
+
+@pytest.mark.parametrize(
+    ("change", "error", "help_text"),
+    [
+        ("plan", None, "the plan changed"),
+        (None, factory.FactoryError("tests failed"), "tests failed"),
+        (None, RuntimeError("surprise"), "surprise"),
+    ],
+)
+def test_every_failed_landing_asks_for_help(monkeypatch, tmp_path, change, error, help_text):
+    asked, started = [], []
+
+    def land(*args):
+        assert not change, "a changed plan must not be used"
+        raise error
+
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"routine": [], "person": [], "later": ["npm:webby"]}))
+    monkeypatch.setenv("PLAN_SHA256", factory.digest(plan))
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    if change:
+        plan.write_text(json.dumps({"routine": [{"forged": True}], "person": []}))
+    monkeypatch.setattr(factory, "land", land)
+    monkeypatch.setattr(factory, "ask_for_help", lambda repo, reason, run: asked.append(reason))
+    monkeypatch.setattr(factory, "start_run", lambda repo, names, days: started.append(names))
+    monkeypatch.setattr(factory.sys, "argv", ["factory.py", "land", "--work", str(tmp_path)])
+    assert factory.main() == 1
+    assert len(asked) == 1 and help_text in asked[0]
+    assert started == ([] if change else [["npm:webby"]])
+
+
+def test_follow_up_runs_tell_two_registries_apart(monkeypatch, tmp_path):
+    """The same name exists on npm and PyPI. Each follow-up run must have fewer packages."""
+    alerts = [alert(), alert("webby", "1.2.0", path="uv.lock", number=2)]
+    lock = uv_lock().replace('"pylib"', '"webby"')
+    monkeypatch.setattr(factory, "open_alerts", lambda repo: alerts)
+    monkeypatch.setattr(factory, "read_files", lambda: files(**{"uv.lock": lock}))
+    names, runs = "", []
+    while len(runs) < 5:
+        argv = ["factory.py", "plan", "--work", str(tmp_path), "--one-at-a-time"]
+        monkeypatch.setattr(factory.sys, "argv", [*argv, "--packages", names])
+        factory.main()
+        plan = json.loads((tmp_path / "plan.json").read_text())
+        runs.append([factory.unit_id(unit) for unit in plan["routine"]])
+        if not plan["later"]:
+            break
+        names = " ".join(plan["later"])
+    assert runs == [["npm:webby"], ["pip:webby"]]
 
 
 @pytest.mark.parametrize("path", factory.MANIFESTS)
@@ -424,10 +609,11 @@ def test_landing_refuses_a_manifest_the_resolve_job_edited(landing, path):
 
 
 def test_landing_repeats_the_checks(landing):
-    lock = landing.update / "pnpm-lock.yaml"
-    lock.write_text(npm_lock("1.4.4", host="https://evil.example"))
-    with pytest.raises(factory.FactoryError, match="new place"):
+    lock = landing.update / "uv.lock"
+    lock.write_text(lock.read_text().replace("pylib-1.2.0.tar.gz", "other-1.2.0.tar.gz"))
+    with pytest.raises(factory.FactoryError, match="a file that PyPI does not list"):
         landing.land()
+    assert landing.calls == []
 
 
 def test_a_failed_deploy_fails_the_run(landing, monkeypatch):
@@ -436,18 +622,24 @@ def test_a_failed_deploy_fails_the_run(landing, monkeypatch):
         landing.land()
 
 
-@pytest.mark.parametrize(("open_issue", "command"), [("", "create"), ("7", "comment")])
-def test_a_stopped_run_asks_for_help_once(monkeypatch, open_issue, command):
+REASON = "tests failed with the `npm:webby` update"
+
+
+@pytest.mark.parametrize(
+    ("issues", "commands"),
+    [
+        ([], ["list", "create"]),
+        ([{"number": 7, "body": "other", "comments": []}], ["list", "comment"]),
+        ([{"number": 7, "body": REASON, "comments": []}], ["list"]),
+        ([{"number": 7, "body": "other", "comments": [{"body": REASON}]}], ["list"]),
+    ],
+)
+def test_each_reason_is_written_once(monkeypatch, issues, commands):
     calls = []
-
-    def run(*args, **kwargs):
-        calls.append(args)
-        return open_issue
-
-    monkeypatch.setattr(factory, "run", run)
-    factory.ask_for_help("owner/repo", "tests failed with the webby update", "42")
-    assert [call[2] for call in calls] == ["list", command]
-    assert "tests failed with the webby update" in calls[1][calls[1].index("--body") + 1]
+    monkeypatch.setattr(factory, "run", lambda *args: calls.append(args) or json.dumps(issues))
+    factory.ask_for_help("owner/repo", REASON, "42")
+    assert [call[2] for call in calls] == commands
+    assert all(REASON in call[call.index("--body") + 1] for call in calls[1:])
 
 
 def test_workflow_keeps_write_access_away_from_package_managers():
@@ -456,22 +648,22 @@ def test_workflow_keeps_write_access_away_from_package_managers():
     assert set(config["on"]) == {"schedule", "workflow_dispatch"}
     assert config["permissions"] == {}
     jobs = config["jobs"]
+    assert set(jobs) == {"plan", "resolve", "land"}
     assert "github.ref == 'refs/heads/main'" in jobs["plan"]["if"]
     assert jobs["resolve"]["permissions"] == {"contents": "read"}
-    assert "secrets." not in text
     for name, job in jobs.items():
-        writes = "write" in job["permissions"].values()
-        assert writes == (name == "land")
-        tools = [s["uses"].split("@")[0] for s in job["steps"] if "uses" in s]
+        trusted = name == "land"
+        assert ("write" in job["permissions"].values()) == trusted
+        assert ("secrets." in json.dumps(job)) == trusted
+        tools = [step.get("uses", "").split("@")[0] for step in job["steps"]]
         assert ("pnpm/action-setup" in tools) == (name == "resolve")
-        checkout = job["steps"][0]["with"]
-        assert checkout["ref"] == "refs/heads/main"
-        assert writes or checkout["persist-credentials"] == "false"
+        checkout = job["steps"][tools.index("actions/checkout")]["with"]
+        # Every job works on the commit that was planned, even if main moves meanwhile.
+        planned = "refs/heads/main" if name == "plan" else "${{ needs.plan.outputs.commit }}"
+        assert checkout["ref"] == planned
+        assert trusted or checkout["persist-credentials"] == "false"
         assert all("${{" not in step.get("run", "") for step in job["steps"])
-
-
-def test_other_workflows_can_be_started_by_the_factory():
-    for name in ("tests.yml", "sync-dev.yml"):
-        path = ROOT / ".github/workflows" / name
-        config = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-        assert "workflow_dispatch" in config["on"]
+    # The resolve job could replace the plan, so the hash must come from the plan job.
+    assert (
+        jobs["land"]["steps"][-1]["env"]["PLAN_SHA256"] == "${{ needs.plan.outputs.plan_sha256 }}"
+    )

@@ -1,9 +1,12 @@
 # Dependency factory
 
 Every morning [this workflow](../workflows/dependency_factory.yml) fixes the routine
-Dependabot alerts and lands them on `main`, which deploys them. Nobody reviews the change.
-That is safe only for updates that the tests can judge, so everything else is left alone
-and listed in the run's summary.
+Dependabot alerts: it opens a pull request as its own bot, merges it when CI passes, and that
+deploys it. Nobody reviews the change. That is safe only for updates that the tests can
+judge, so everything else is left alone and listed in the run's summary.
+
+It is a script, with no AI model. An update that needs a code change fails its tests and
+opens an issue.
 
 ## What it lands
 
@@ -11,28 +14,41 @@ and listed in the run's summary.
 | --- | --- |
 | The fix is in the same major version. For npm, `0.x` versions must keep the second number too | An override replaces the range a consumer asked for, so a larger step can break it |
 | For npm, the web app uses the package | CI builds and tests the web app. Nothing in CI builds the mobile app |
-| Every new version is at least 3 days old | Malicious releases are usually found and removed within days |
-| No new dependency, no other package moves a major version, no new download host | These are how a bad release reaches a project |
+| Every new version is at least 3 days old, by the registry's date | Malicious releases are usually found and removed within days |
+| Every new or changed lockfile entry is in the usual form and has the hash that npm or PyPI lists for that version | A lockfile can keep a version number and point at other code |
+| No new dependency, no other package moves a major version or goes back to an older one | These are how a bad release, or an old vulnerability, gets in |
 | No vulnerable version is left in the lockfile | A resolver can keep an old copy for one Python version, which looks fixed and is not |
-| The whole Tests workflow passes on the exact commit | GitHub refuses the push to `main` without the required checks |
+| The required checks pass on the pull request | GitHub refuses the merge without them |
 
 ## How a run works
 
-1. **Plan** reads the alerts and applies the rules above.
+1. **Plan** reads the alerts and applies the rules above. The later jobs work on the same
+   commit and check that the plan has not changed.
 2. **Resolve** raises the version floors in `pnpm-workspace.yaml` or `pyproject.toml` and
    regenerates the lockfiles, one package at a time. A package that breaks a rule is rolled
    back, and the others continue.
-3. **Land** writes the floors again itself, repeats the checks, runs Tests on a temporary
-   branch, and moves `main` to that commit. If a group fails, it starts a new run that tries
-   each package alone. Then it waits for Railway to report both services.
+3. **Land** writes the floors again itself, repeats the checks against the registries, opens
+   the pull request, and merges it when Tests pass. If a group fails, it closes the pull
+   request and starts a new run that tries each package alone. If `main` moved, it stops and
+   leaves the work to the next run. Then it waits for Railway to report both services.
 
-Package managers can execute code from what they download, so they run only in the resolve
-job, which cannot write. The land job accepts nothing from it except lockfiles.
+The resolve job reads whatever the registries send, so it cannot write, and the land job
+treats its lockfiles as hostile. The land job never runs a package manager.
 
-It works as `github-actions[bot]`, which is not an administrator and cannot skip a required
-check. It commits without a pull request, because CI on a pull request opened with the workflow
-token waits for a person to approve it. The commit message lists the versions, the alerts
-and the run.
+These pull requests get no preview, because nobody opens one.
+
+## The bot
+
+The land job acts as a GitHub App, because GitHub does not count CI started by the workflow
+token towards the required checks. The App is not an administrator, so it cannot skip one.
+
+1. Create a private GitHub App on the repository owner's account, with no webhook and two
+   repository permissions: Contents and Pull requests, both read and write.
+2. Install it on this repository only.
+3. Save its client ID as the repository variable `FACTORY_APP_CLIENT_ID`, and a private key
+   as the repository secret `FACTORY_APP_PRIVATE_KEY`.
+
+The factory stays off until the variable exists.
 
 ## Operating it
 
@@ -40,7 +56,7 @@ and the run.
 - **Undo an update:** revert the commit, then add a hold so it does not return.
 - **Hold a package:** add it to `holds.json` with a date, after which it is tried again:
   `{"vite": {"until": "2027-02-01", "reason": "breaks the build"}}`
-- **Run it now:** `gh workflow run dependency_factory.yml`. Add `-f packages="vite"` for one
+- **Run it now:** `gh workflow run dependency_factory.yml`. Add `-f packages="npm:vite"` for one
   package, or `-f min_age_days=0` for a fix that cannot wait 3 days.
 - **When an update cannot land**, it opens an issue named "Dependency factory needs help",
   assigned to the repository owner, or comments on the open one. The issue has the reason

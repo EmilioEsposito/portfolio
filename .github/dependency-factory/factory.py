@@ -5,7 +5,7 @@ The workflow runs three commands, each in a job with only the access it needs:
 
   plan     reads the open alerts and sorts them into a routine lane and a list for a person
   resolve  raises version floors and regenerates the lockfiles, one package at a time
-  land     checks the result again, runs the Tests workflow on it, and moves main to it
+  land     checks the result again, opens a pull request, and merges it when Tests pass
 
 Only the standard library is used, so nothing the factory updates runs inside `plan` or
 `land`. README.md beside this file has the rules and the reasons for them.
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
+import hashlib
 import json
 import os
 import re
@@ -37,6 +39,17 @@ UV_PROJECTS = {
 NPM_LOCK = "pnpm-lock.yaml"
 NPM_MANIFEST = "pnpm-workspace.yaml"
 NPM_DEPENDENCIES = ("dependencies", "optionalDependencies")
+# The parts of pnpm-lock.yaml that an update may change.
+NPM_CHANGING = ("overrides:", "importers:", "packages:", "snapshots:")
+NPM_FIELDS = (
+    *("engines", "cpu", "os", "libc", "hasBin", "deprecated", "bundledDependencies"),
+    *("peerDependencies", "peerDependenciesMeta"),
+)
+PYPI = {"registry": "https://pypi.org/simple"}
+NAMES = {
+    "npm": r"(@[a-z0-9~-][a-z0-9._~-]*/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*",
+    "pip": r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?",
+}
 LOCKS = [*UV_PROJECTS, NPM_LOCK]
 MANIFESTS = [*UV_PROJECTS.values(), NPM_MANIFEST]
 # CI builds and tests this app. Nothing in CI builds the mobile app.
@@ -54,7 +67,7 @@ class FactoryError(Exception):
 
 def version(text: str) -> tuple[int, ...]:
     """Parse a plain numeric version. Anything else needs a person."""
-    if not re.fullmatch(r"\d+(\.\d+)*", text):
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", text):
         raise FactoryError(f"version {text} is not a plain number")
     parts = [int(part) for part in text.split(".")]
     while len(parts) > 1 and parts[-1] == 0:
@@ -94,20 +107,23 @@ def line(ecosystem: str, text: str) -> str:
     return str(numbers[0])
 
 
+def order(text: str) -> tuple:
+    """A sort key that also places prereleases, such as 0.66b2, before their release."""
+    match = re.match(r"[0-9]+(\.[0-9]+)*", text)
+    if not match:
+        raise FactoryError(f"version {text} is not understood")
+    rest = text[match.end() :].lower()
+    parts = re.findall(r"([a-z]*)[.-]?([0-9]*)", rest)
+    suffix = tuple((word, int(number or 0)) for word, number in parts if word or number)
+    return version(match[0]), not rest or rest.startswith((".post", "+")), suffix
+
+
 # --- Lockfiles ---------------------------------------------------------------
 
 
-def uv_packages(text: str) -> dict[tuple[str, str], str]:
-    """Map each locked (name, version) to its earliest upload time."""
-    found = {}
-    for package in tomllib.loads(text)["package"]:
-        if "registry" not in package["source"]:
-            continue
-        files = [*package.get("wheels", []), *filter(None, [package.get("sdist")])]
-        # tomllib leaves uv's quoted timestamps as strings; ISO strings sort by time.
-        times = [str(file["upload-time"]) for file in files if "upload-time" in file]
-        found[package["name"], package["version"]] = min(times, default="")
-    return found
+def uv_packages(text: str) -> set[tuple[str, str]]:
+    packages = tomllib.loads(text)["package"]
+    return {(package["name"], package.get("version", "")) for package in packages}
 
 
 def _split_key(key: str) -> tuple[str, str]:
@@ -116,9 +132,26 @@ def _split_key(key: str) -> tuple[str, str]:
     return name, rest
 
 
+def npm_sections(text: str) -> list[tuple[str, str]]:
+    """Each line that starts in the first column, with the text below it."""
+    parts = re.split(r"^(\S.*)$", text, flags=re.M)
+    return list(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def npm_entries(text: str) -> dict[str, str]:
+    """Map each key under `packages:` to its fields, and refuse text that is neither."""
+    entries: dict[str, str] = {}
+    for entry in dict(npm_sections(text))["packages:"].strip("\n").split("\n\n"):
+        match = re.fullmatch(r"  (?:'([^' ]+)'|([^' ]+)):\n((?:    .*\n?)+)", entry)
+        key = match and (match[1] or match[2])
+        if not key or key in entries or not all(map(str.isprintable, entry.split("\n"))):
+            raise FactoryError(f"{NPM_LOCK} has an entry in an unknown form: {entry[:80]!r}")
+        entries[key] = match[3].rstrip("\n")
+    return entries
+
+
 def npm_packages(text: str) -> set[tuple[str, str]]:
-    section = text.split("\npackages:\n", 1)[1].split("\nsnapshots:\n", 1)[0]
-    return {_split_key(key) for key in re.findall(r"^  '?([^\s'].*?)'?:$", section, re.M)}
+    return {_split_key(key) for key in npm_entries(text)}
 
 
 def npm_reachable(text: str, importer: str) -> set[tuple[str, str]]:
@@ -158,7 +191,7 @@ def npm_reachable(text: str, importer: str) -> set[tuple[str, str]]:
 
 
 def locked(path: str, text: str) -> set[tuple[str, str]]:
-    return npm_packages(text) if path == NPM_LOCK else set(uv_packages(text))
+    return npm_packages(text) if path == NPM_LOCK else uv_packages(text)
 
 
 def vulnerable(alert: dict, files: dict[str, str]) -> list[str]:
@@ -215,7 +248,10 @@ def set_override(text: str, name: str, release_line: str, fix: str) -> str:
 
 def raise_floors(unit: dict, files: dict[str, str]) -> dict[str, str]:
     changed = {}
+    if not re.fullmatch(NAMES[unit["ecosystem"]], unit["package"]):
+        raise FactoryError(f"{unit['package']!r} is not a package name")
     for target in unit["targets"]:
+        version(target["fix"])  # These values are written into a file, so check them first.
         if unit["ecosystem"] == "npm":
             text = changed.get(NPM_MANIFEST, files[NPM_MANIFEST])
             changed[NPM_MANIFEST] = set_override(
@@ -225,6 +261,11 @@ def raise_floors(unit: dict, files: dict[str, str]) -> dict[str, str]:
             manifest = UV_PROJECTS[target["path"]]
             changed[manifest] = set_constraint(files[manifest], unit["package"], target["fix"])
     return changed
+
+
+def unit_id(unit: dict) -> str:
+    """`npm:vite`. A name alone is not enough, because npm and PyPI share some names."""
+    return f"{unit['ecosystem']}:{unit['package']}"
 
 
 # --- Plan --------------------------------------------------------------------
@@ -302,20 +343,83 @@ def make_plan(alerts: list[dict], files: dict[str, str], include_mobile: bool = 
 # --- Checks ------------------------------------------------------------------
 
 
-def sources(path: str, text: str) -> set[str]:
-    """Hosts that a lockfile downloads from."""
-    pattern = r"resolution:.*" if path == NPM_LOCK else r"\b(?:url|registry|git) = .*"
+@functools.cache
+def fetch(url: str) -> dict:
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return json.load(response)
+        except (OSError, ValueError) as error:
+            reason = error
+            time.sleep(2 * attempt)
+    raise FactoryError(f"{url} could not be read: {reason}")
+
+
+def npm_release(name: str, release: str) -> tuple[str, str]:
+    """The integrity hash and publish time from the npm registry."""
+    data = fetch(f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}")
+    try:
+        return data["versions"][release]["dist"]["integrity"], data["time"][release]
+    except KeyError:
+        raise FactoryError(f"{name} {release} is not in the npm registry") from None
+
+
+def pypi_release(name: str, release: str) -> dict[tuple[str, str], str]:
+    """Map each (url, hash) of a release to its upload time on PyPI."""
+    data = fetch(f"https://pypi.org/pypi/{name}/{release}/json")
     return {
-        host
-        for entry in re.findall(pattern, text)
-        for host in re.findall(r"https?://[^/\"'}]+", entry)
+        (file["url"], f"sha256:{file['digests']['sha256']}"): file["upload_time_iso_8601"]
+        for file in data["urls"]
     }
 
 
-def npm_publish_time(name: str, release: str) -> str:
-    url = f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        return json.load(response)["time"][release]
+def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
+    """Match every changed package against PyPI. Return when each one was uploaded."""
+    old, new = tomllib.loads(before), tomllib.loads(after)
+    for data in (old, new):
+        data["manifest"].pop("constraints", None)  # `uv sync --locked` checks this part.
+    if {**old, "package": 0} != {**new, "package": 0}:
+        raise FactoryError("changes settings in uv.lock")
+    uploaded = {}
+    for package in new["package"]:
+        if package in old["package"]:
+            continue
+        name, release = package["name"], package.get("version", "")
+        files = [*package.get("wheels", []), *filter(None, [package.get("sdist")])]
+        if package["source"] != PYPI or not files:
+            raise FactoryError(f"{name} {release} does not come from PyPI")
+        published = pypi_release(name, release)
+        locked_files = {(file.get("url"), file.get("hash")) for file in files}
+        if not locked_files <= set(published):
+            raise FactoryError(f"{name} {release} has a file that PyPI does not list for it")
+        uploaded[name, release] = max(published[file] for file in locked_files)
+    return uploaded
+
+
+def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
+    """Match every changed package against npm. Return when each one was published."""
+    old, new = npm_sections(before), npm_sections(after)
+    if [title for title, _ in old] != [title for title, _ in new] or any(
+        was != now
+        for (title, was), (_, now) in zip(old, new, strict=True)
+        if title not in NPM_CHANGING
+    ):
+        raise FactoryError(f"changes settings in {NPM_LOCK}")
+    entries, published = npm_entries(before), {}
+    for key, body in npm_entries(after).items():
+        if entries.get(key) == body:
+            continue
+        name, release = _split_key(key)
+        resolution, *fields = body.split("\n")
+        names = [field.strip().split(":")[0] for field in fields if field[4] != " "]
+        found = re.fullmatch(r"    resolution: \{integrity: (sha512-[\w+/]{86}==)\}", resolution)
+        if key != f"{name}@{release}" or not found or not set(names) <= set(NPM_FIELDS):
+            raise FactoryError(f"{key} is locked in an unknown form")
+        integrity, when = npm_release(name, release)
+        if found[1] != integrity:
+            raise FactoryError(f"{key} does not have the hash that npm lists for it")
+        published[name, release] = when
+    return published
 
 
 def problems(
@@ -323,34 +427,35 @@ def problems(
 ) -> list[str]:
     """Reasons that a set of regenerated lockfiles must not land."""
     found = []
-    for unit in units:
-        for alert in unit["alerts"]:
-            if left := vulnerable(alert, after):
-                found.append(f"{alert['path']} still locks {unit['package']} {', '.join(left)}")
     cutoff = datetime.now(UTC) - timedelta(days=min_age_days)
     for path in LOCKS:
         if before[path] == after[path]:
             continue
-        ecosystem = "npm" if path == NPM_LOCK else "pip"
-        if extra := sources(path, after[path]) - sources(path, before[path]):
-            found.append(f"{path} downloads from a new place: {', '.join(sorted(extra))}")
+        ecosystem, check = ("npm", check_npm) if path == NPM_LOCK else ("pip", check_uv)
+        published = check(before[path], after[path])
         old, new = locked(path, before[path]), locked(path, after[path])
-        old_lines = defaultdict(set)
-        for name, release in old:
-            old_lines[name].add(line(ecosystem, release))
-        for name, release in sorted(new - old):
-            if name not in old_lines:
-                found.append(f"{path} adds a new dependency, {name} {release}")
-                continue
-            if line(ecosystem, release) not in old_lines[name]:
-                found.append(f"{path} moves {name} to a new major version, {release}")
-                continue
-            if ecosystem == "npm":
-                published = npm_publish_time(name, release)
-            else:
-                published = uv_packages(after[path])[name, release]
-            if not published or datetime.fromisoformat(published) > cutoff:
+        lines: dict = defaultdict(lambda: defaultdict(lambda: (set(), set())))
+        for index, packages in enumerate((old, new)):
+            for name, release in packages:
+                lines[name][line(ecosystem, release)][index].add(release)
+        known = {name for name, _ in old}
+        for name in sorted({name for name, _ in new ^ old}):
+            for release_line, (was, now) in lines[name].items():
+                if now and name not in known:
+                    found.append(f"{path} adds a new dependency, {name} {', '.join(now)}")
+                elif now and not was:
+                    found.append(f"{path} moves {name} to a new major version, {release_line}")
+                elif now and any(
+                    pick(map(order, now)) < pick(map(order, was)) for pick in (min, max)
+                ):
+                    found.append(f"{path} moves {name} back to an older version")
+        for (name, release), when in sorted(published.items()):
+            if datetime.fromisoformat(when) > cutoff:
                 found.append(f"{name} {release} is less than {min_age_days} days old")
+    for unit in units:
+        for alert in unit["alerts"]:
+            if left := vulnerable(alert, after):
+                found.append(f"{alert['path']} still locks {unit['package']} {', '.join(left)}")
     return found
 
 
@@ -394,19 +499,22 @@ def resolve(plan: dict, min_age_days: int) -> dict:
     """Update one package at a time, so a package that cannot move never blocks the rest."""
     result: dict = {"accepted": [], "refused": []}
     for unit in plan["routine"]:
-        before = read_files()
+        name, before = unit_id(unit), read_files()
         try:
             write_files(raise_floors(unit, before))
             regenerate(unit, min_age_days)
             reasons = problems([unit], before, read_files(), min_age_days)
-        except FactoryError as error:
-            reasons = [str(error)]
+        except (FactoryError, OSError, LookupError, ValueError) as error:
+            reasons = [str(error) or type(error).__name__]
         if reasons:
             write_files(before)
-            result["refused"].append({"package": unit["package"], "reason": "; ".join(reasons)})
+            waiting = all(reason.endswith("days old") for reason in reasons)
+            result["refused"].append(
+                {"package": name, "reason": "; ".join(reasons), "waiting": waiting}
+            )
         else:
-            result["accepted"].append(unit["package"])
-        print(f"{unit['package']}: {'; '.join(reasons) or 'updated'}", flush=True)
+            result["accepted"].append(name)
+        print(f"{name}: {'; '.join(reasons) or 'updated'}", flush=True)
     return result
 
 
@@ -421,7 +529,7 @@ def changes(units: list[dict], before: dict[str, str], after: dict[str, str]) ->
             )
             moved[f"{', '.join(sorted(old - new))} to {', '.join(sorted(new - old))}"] = None
         numbers = ", ".join(str(alert["number"]) for alert in unit["alerts"])
-        rows.append(f"- {unit['package']}: {'; '.join(moved)} (Dependabot alerts {numbers})")
+        rows.append(f"- `{unit['package']}`: {'; '.join(moved)} (Dependabot alerts {numbers})")
     return "\n".join(rows)
 
 
@@ -434,10 +542,28 @@ def wait_for(check, minutes: int, every: int = 20):
     return None
 
 
-def tests_pass(repo: str, branch: str, sha: str) -> bool:
-    """Run the same Tests workflow a pull request gets, on this exact commit."""
-    run("gh", "workflow", "run", "tests.yml", "--repo", repo, "--ref", branch)
-    url = f"repos/{repo}/actions/workflows/tests.yml/runs?head_sha={sha}&event=workflow_dispatch"
+def main_commit() -> str:
+    return run("git", "ls-remote", "origin", "refs/heads/main").split()[0]
+
+
+def stuck(plan: dict, update: Path) -> list[str]:
+    """Packages the resolve job refused for a reason that waiting will not fix."""
+    try:
+        refused = json.loads((update / "result.json").read_text())["refused"]
+    except (OSError, ValueError):
+        return []
+    names = {entry["package"] for entry in refused if not entry["waiting"]}
+    return [unit_id(unit) for unit in plan["routine"] if unit_id(unit) in names]
+
+
+def as_app(*command: str) -> str:
+    """Act as the factory's GitHub App. CI does not count for what the workflow token does."""
+    return run(*command, env={"GH_TOKEN": os.environ["APP_TOKEN"]})
+
+
+def tests_pass(repo: str, sha: str) -> bool:
+    """Wait for the Tests run that the pull request started on this commit."""
+    url = f"repos/{repo}/actions/workflows/tests.yml/runs?head_sha={sha}&event=pull_request"
 
     def finished():
         runs = json.loads(run("gh", "api", url))["workflow_runs"]
@@ -447,6 +573,26 @@ def tests_pass(repo: str, branch: str, sha: str) -> bool:
     if done:
         print(f"Tests: {done['conclusion']} {done['html_url']}", flush=True)
     return bool(done) and done["conclusion"] == "success"
+
+
+def merge(pull: str, sha: str, subject: str, body: str) -> str:
+    """Squash the tested commit into main. GitHub refuses it if main has moved since."""
+    number = pull.rsplit("/", 1)[1]
+    text = ("--subject", f"{subject} (#{number})", "--body", body)
+    refusal = None
+
+    def accepted():
+        nonlocal refusal
+        try:
+            as_app("gh", "pr", "merge", pull, "--squash", "--match-head-commit", sha, *text)
+            return True
+        except FactoryError as error:  # GitHub can need a moment to count finished checks.
+            refusal = error
+            return None
+
+    if not wait_for(accepted, minutes=2):
+        raise refusal
+    return run("gh", "pr", "view", pull, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
 
 
 def deployed(repo: str, sha: str) -> str:
@@ -459,8 +605,7 @@ def deployed(repo: str, sha: str) -> str:
             return "succeeded"
         if any(states.get(name) in ("failure", "error") for name in DEPLOYS):
             # Railway also reports an error here when a newer push cancels this deploy.
-            newer = run("git", "ls-remote", "origin", "refs/heads/main").split()[0] != sha
-            return "succeeded" if newer else "failed"
+            return "succeeded" if main_commit() != sha else "failed"
         return None
 
     return wait_for(reported, minutes=25) or "was not reported within 25 minutes"
@@ -477,24 +622,30 @@ def start_run(repo: str, packages: list[str], min_age_days: int) -> None:
 
 
 def ask_for_help(repo: str, reason: str, run_id: str) -> None:
-    """Keep one open issue. GitHub sends no email about a run that another run started."""
+    """Keep one open issue, and write each reason in it once.
+
+    GitHub sends no email about a run that another run started.
+    """
     title = "Dependency factory needs help"
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     body = f"{reason}\n\n{server}/{repo}/actions/runs/{run_id}"
     listed = ("--state", "open", "--author", "app/github-actions", "--search", f"{title} in:title")
-    query = ("--json", "number", "-q", ".[0].number // empty")
-    if number := run("gh", "issue", "list", "--repo", repo, *listed, *query):
-        run("gh", "issue", "comment", number, "--repo", repo, "--body", body)
-    else:
+    fields = ("--json", "number,body,comments")
+    issues = json.loads(run("gh", "issue", "list", "--repo", repo, *listed, *fields))
+    if not issues:
         owner = repo.split("/")[0]
-        fields = ("--title", title, "--body", body, "--assignee", owner)
-        run("gh", "issue", "create", "--repo", repo, *fields)
+        texts = ("--title", title, "--body", body, "--assignee", owner)
+        run("gh", "issue", "create", "--repo", repo, *texts)
+    elif all(reason not in text["body"] for text in [issues[0], *issues[0]["comments"]]):
+        run("gh", "issue", "comment", str(issues[0]["number"]), "--repo", repo, "--body", body)
 
 
 def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) -> str:
-    """Move main to a tested commit. Returns the line to report; raises when it must not land."""
+    """Merge the update once Tests pass. Returns the line to report, or raises to ask for help."""
+    if not (update / "result.json").exists():
+        raise FactoryError("the resolve job did not finish")
     accepted = set(json.loads((update / "result.json").read_text())["accepted"])
-    units = [unit for unit in plan["routine"] if unit["package"] in accepted]
+    units = [unit for unit in plan["routine"] if unit_id(unit) in accepted]
     if not units:
         return "Nothing to land."
 
@@ -510,36 +661,49 @@ def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) ->
         raise FactoryError("; ".join(reasons))
     write_files(after)
 
-    names = [unit["package"] for unit in units]
+    names = [unit_id(unit) for unit in units]
     count = sum(len(unit["alerts"]) for unit in units)
-    subject = f"Fix {count} dependency alert{'s' if count > 1 else ''}: {', '.join(names)}"
+    # Backticks, because GitHub reads a scoped name such as @hono/x as a person to notify.
+    listed = [f"`{unit['package']}`" for unit in units[:3]]
+    listed += [f"{len(units) - 3} more"] if len(units) > 3 else []
+    subject = f"Fix {count} dependency alert{'s' if count > 1 else ''}: {', '.join(listed)}"
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     body = f"{changes(units, before, after)}\n\n{server}/{repo}/actions/runs/{run_id}"
+    moved = "main moved during this run. The next run starts from the new main."
     base = run("git", "rev-parse", "HEAD")
+    if main_commit() != base:
+        return moved
     run("git", "add", "--", *LOCKS, *MANIFESTS)
     run("git", "commit", "-m", subject, "-m", body)
     sha = run("git", "rev-parse", "HEAD")
     branch = f"dependency-factory/{run_id}"
     run("git", "push", "origin", f"{sha}:refs/heads/{branch}")
     try:
-        if not tests_pass(repo, branch, sha):
+        to_main = ("--repo", repo, "--base", "main", "--head", branch)
+        pull = as_app("gh", "pr", "create", *to_main, "--title", subject, "--body", body)
+        if not tests_pass(repo, sha):
             if len(names) > 1:
                 start_run(repo, names, min_age_days)
-                return "Tests failed for the group. Trying each package alone."
-            raise FactoryError(f"tests failed with the {names[0]} update")
-        if run("git", "ls-remote", "origin", "refs/heads/main").split()[0] != base:
-            return "main moved while the tests ran. The next run starts from the new main."
-        # A plain push: GitHub refuses it unless the required checks passed on this commit.
-        run("git", "push", "origin", f"{sha}:refs/heads/main")
+                return f"Tests failed for the group in {pull}. Trying each package alone."
+            raise FactoryError(f"tests failed with the `{names[0]}` update")
+        try:
+            landed = merge(pull, sha, subject, body)
+        except FactoryError:
+            if main_commit() != base:
+                return moved
+            raise
     finally:
-        # A leftover branch is harmless, so it must not hide what happened above.
+        # Deleting the branch closes a pull request that did not merge. A leftover branch is
+        # harmless, so a failure here must not hide what happened above.
         with contextlib.suppress(FactoryError):
             run("git", "push", "origin", "--delete", f"refs/heads/{branch}")
-    # Pushes made with the workflow token do not start other workflows.
-    run("gh", "workflow", "run", "sync-dev.yml", "--repo", repo, "--ref", "main")
-    if (state := deployed(repo, sha)) != "succeeded":
-        raise FactoryError(f"landed {sha[:8]}, but the production deploy {state}")
-    return f"Landed and deployed {sha[:8]}.\n\n{changes(units, before, after)}"
+    if (state := deployed(repo, landed)) != "succeeded":
+        raise FactoryError(f"merged {pull}, but the production deploy {state}")
+    return f"Merged and deployed {pull}\n\n{changes(units, before, after)}"
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def report(text: str) -> None:
@@ -551,7 +715,7 @@ def report(text: str) -> None:
 
 def report_plan(plan: dict) -> None:
     routine = [
-        f"- {unit['package']}: {len(unit['alerts'])} alert(s), fixed in "
+        f"- {unit_id(unit)}: {len(unit['alerts'])} alert(s), fixed in "
         + ", ".join(dict.fromkeys(target["fix"] for target in unit["targets"]))
         for unit in plan["routine"]
     ]
@@ -576,15 +740,19 @@ def main() -> int:
     if args.command == "plan":
         plan = make_plan(open_alerts(repo), read_files(), args.include_mobile)
         if wanted := args.packages.split():
-            plan["routine"] = [u for u in plan["routine"] if u["package"] in wanted]
+            plan["routine"] = [
+                u for u in plan["routine"] if unit_id(u) in wanted or u["package"] in wanted
+            ]
         if args.one_at_a_time:
-            plan["later"] = [unit["package"] for unit in plan["routine"][1:]]
+            plan["later"] = [unit_id(unit) for unit in plan["routine"][1:]]
             plan["routine"] = plan["routine"][:1]
         plan_file.write_text(json.dumps(plan, indent=1))
         report_plan(plan)
         if path := os.environ.get("GITHUB_OUTPUT"):
             with open(path, "a") as output:
                 output.write(f"routine={len(plan['routine'])}\n")
+                output.write(f"commit={run('git', 'rev-parse', 'HEAD')}\n")
+                output.write(f"plan_sha256={digest(plan_file)}\n")
         return 0
 
     plan = json.loads(plan_file.read_text())
@@ -600,16 +768,23 @@ def main() -> int:
         return 0
 
     run_id = os.environ["GITHUB_RUN_ID"]
+    # The resolve job could have replaced this artifact, so match it to the plan job's output.
+    if digest(plan_file) != os.environ["PLAN_SHA256"]:
+        ask_for_help(repo, "the plan changed after it was made", run_id)
+        return 1
+    failed = ""
     try:
         report(land(plan, update, repo, run_id, args.min_age_days))
-    except FactoryError as error:
-        report(f"**Stopped:** {error}")
-        ask_for_help(repo, str(error), run_id)
-        return 1
+    except Exception as error:  # Nobody watches these runs, so any failure must be reported.
+        failed = str(error) or type(error).__name__
+        report(f"**Stopped:** {failed}")
+        ask_for_help(repo, failed, run_id)
     finally:
         if later := plan.get("later"):
             start_run(repo, later, args.min_age_days)
-    return 0
+    if names := stuck(plan, update):
+        ask_for_help(repo, f"could not update `{', '.join(names)}`", run_id)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

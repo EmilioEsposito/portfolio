@@ -3,8 +3,6 @@ name: Sync dev with main
 on:
   push:
     branches: [main]
-  # The dependency factory starts this after it lands, because its push starts nothing.
-  workflow_dispatch:
 
 permissions:
   contents: write

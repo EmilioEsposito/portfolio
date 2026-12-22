@@ -1,6 +1,7 @@
 name: Dependency factory
 
-# Fixes routine Dependabot alerts and lands them on main without a person.
+# Fixes routine Dependabot alerts and merges them without a person. It stays off until the
+# FACTORY_APP_CLIENT_ID variable is set.
 # Rules, limits and how to stop it: .github/dependency-factory/README.md
 on:
   schedule:
@@ -8,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       packages:
-        description: Only these packages, separated by spaces (empty means all)
+        description: Only these, separated by spaces, such as npm:vite (empty means all)
         type: string
         default: ""
       one_at_a_time:
@@ -33,7 +34,9 @@ env:
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+      && vars.FACTORY_APP_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -41,6 +44,8 @@ jobs:
       vulnerability-alerts: read
     outputs:
       routine: ${{ steps.plan.outputs.routine }}
+      commit: ${{ steps.plan.outputs.commit }}
+      plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -73,7 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: refs/heads/main
+          ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -106,20 +111,32 @@ jobs:
           path: work/update
           retention-days: 14
 
-  # This job can write, so it never runs a package manager or installs anything.
+  # This job can merge, so it never runs a package manager or installs anything.
   land:
     needs: [plan, resolve]
+    # Also after a failed resolve job, so the failure is reported.
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.routine != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      actions: write # start the Tests, sync-dev and follow-up runs
-      contents: write # push the tested commit
+      actions: write # read the Tests run and start a follow-up run
+      contents: read
       issues: write # ask for help when an update cannot land
+      pull-requests: read
       statuses: read # read Railway's deploy result
     steps:
+      # GitHub does not run required checks for a pull request opened with the workflow token.
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@v5
         with:
-          ref: refs/heads/main
+          ref: ${{ needs.plan.outputs.commit }}
+          token: ${{ steps.app.outputs.token }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
@@ -131,9 +148,13 @@ jobs:
         with:
           name: update
           path: work/update
+        continue-on-error: true # land reports a missing update
       - env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
           python .github/dependency-factory/factory.py land --work work --min-age-days "$MIN_AGE_DAYS"
