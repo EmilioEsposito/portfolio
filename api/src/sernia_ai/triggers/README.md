@@ -47,7 +47,7 @@ flowchart TD
 
 ## AI SMS Event Trigger Flow
 
-The AI SMS event trigger treats the SMS thread as a direct conversation. Only internal contacts (Sernia Capital LLC) are allowed. The agent responds natively via SMS.
+The AI SMS event trigger treats the SMS thread as a direct conversation. Only internal contacts (Sernia Capital LLC) are allowed. A contact with role `Lead` never qualifies, even if the company matches. The agent responds natively via SMS.
 
 ### Group Threads
 

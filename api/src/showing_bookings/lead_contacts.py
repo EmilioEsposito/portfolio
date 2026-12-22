@@ -9,7 +9,7 @@ Two sources, each queued as a job in ``lead_contact_jobs``:
   for the person whose number it is, whoever booked.
 - a Zillow lead whose thread gave a phone number: the lead agent's outcome
   (``queue_zillow_lead``, called from ``zillow_leads/handle.py``), with the
-  name and unit the thread gave. No email: a lead's address in the thread is
+  name from the thread and the unit from its matching listing. A lead's email is
   Zillow's relay, never stored.
 
 Each contact follows the team's ``quo-contact`` skill (sernia-knowledge,
@@ -63,7 +63,11 @@ from api.src.schedulers.job_info import JobInfo
 from api.src.showing_bookings import residents
 from api.src.showing_bookings.delivery_checks import WRONG_NUMBER
 from api.src.showing_bookings.models import LeadContactJob, Showing, ShowingAttendee
-from api.src.showing_bookings.quo_lead_contacts import ContactsUnavailable, QuoLeadContacts
+from api.src.showing_bookings.quo_lead_contacts import (
+    ContactsUnavailable,
+    QuoLeadContacts,
+    reserved_company,
+)
 from api.src.showing_bookings.schema import normalize_email, normalize_us_mobile
 from api.src.showing_bookings.settings import current_environment
 from api.src.utils.background_tasks import create_logged_task
@@ -232,8 +236,17 @@ def person_of(job: Claimed) -> Person | None:
     return Person(phone, first, rest or ".", email, prop, number, tags)
 
 
-def new_contact(person: Person) -> dict:
-    """The payload of a new Lead contact."""
+def _editable_lead(contact: dict) -> bool:
+    default = contact.get("defaultFields") or {}
+    if (default.get("role") or "").strip().casefold() != ROLE.casefold():
+        return False
+    return not reserved_company(default.get("company"))
+
+
+def new_contact(person: Person) -> dict | None:
+    """The payload of a new Lead contact, unless the company is reserved."""
+    if reserved_company(person.property):
+        return None
     default = {
         "firstName": person.first_name,
         "lastName": person.last,
@@ -262,8 +275,10 @@ def _entries(items: list[dict] | None) -> list[dict]:
 
 
 def filled_in(contact: dict, person: Person) -> dict | None:
-    """The payload that gives an existing Lead what it lacks, or None when it lacks
-    nothing. Every list goes back whole: Quo's update replaces them."""
+    """Return the update for an eligible Lead with missing details, otherwise None.
+    Every list goes back whole because Quo replaces them."""
+    if reserved_company(person.property) or not _editable_lead(contact):
+        return None
     default = contact.get("defaultFields") or {}
     emails = _entries(default.get("emails"))
     custom = [
@@ -317,6 +332,9 @@ async def sync(person: Person, store: LeadContactStore, *, known: str | None = N
     ``known`` is a contact an earlier job made or found for this number: used when
     Quo's list does not show the number yet, so a contact is never made twice.
     """
+    # Covers both booking jobs and Zillow jobs queued before the listing check.
+    if reserved_company(person.property):
+        return Synced("left_alone", None)
     holding = await store.with_phone(person.phone)
     if not holding and known:
         try:
@@ -328,21 +346,22 @@ async def sync(person: Person, store: LeadContactStore, *, known: str | None = N
         numbers = (earlier or {}).get("defaultFields", {}).get("phoneNumbers") or []
         if any(entry.get("value") == person.phone for entry in numbers):
             holding = [{**earlier, "id": known}]
-    if any(
-        ((contact.get("defaultFields") or {}).get("role") or "").strip().casefold()
-        != ROLE.casefold()
-        for contact in holding
-    ):
+    if any(not _editable_lead(contact) for contact in holding):
         return Synced("left_alone", None)
     if holding:
         lead = sorted(holding, key=lambda contact: contact.get("createdAt") or "")[0]
         fresh = await store.get(lead["id"])
+        if not _editable_lead(fresh):
+            return Synced("left_alone", None)
         payload = filled_in(fresh, person)
         if payload is None:
             return Synced("unchanged", lead["id"])
         await store.update(lead["id"], payload)
         return Synced("updated", lead["id"])
-    return Synced("created", await store.create(new_contact(person)))
+    payload = new_contact(person)
+    if payload is None:
+        return Synced("left_alone", None)
+    return Synced("created", await store.create(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -601,9 +620,9 @@ async def scheduled_run() -> None:
 JOB_INFO = JobInfo(
     name="Showings: Quo Lead contacts",
     summary="Makes or fills in a Quo Lead contact for each person booked with a mobile "
-    "and each Zillow lead who gave a phone number.",
+    "and each Zillow lead with a phone number and a known unit.",
     description=(
-        "A booking with a mobile, a corrected mobile, and a Zillow lead who gave a number "
+        "A booking with a mobile, a corrected mobile, and a Zillow lead with a number and known unit "
         "each queue a job as they are saved. A booking's job waits 10 minutes, so a "
         "confirmation text that finds the number wrong stops it first."
         "\n\n"

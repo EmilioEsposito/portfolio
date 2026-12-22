@@ -1,6 +1,34 @@
-"""Quo contact fields used to keep group recipients in the same unit."""
+"""Quo contact fields shared by recipient checks and contact writers."""
 
+import unicodedata
+
+from sernia_mcp.config import QUO_INTERNAL_COMPANY
 from sernia_mcp.core.errors import ValidationError
+
+
+def _normalized(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def company_needs_review(company: str | None, internal_company: str) -> bool:
+    """Reserve every spelling of a team company, even on a new Lead."""
+    name = _normalized(company or "")
+    return bool(name) and name in {
+        _normalized(internal_company),
+        _normalized(QUO_INTERNAL_COMPANY),
+        "sernia capital llc",
+    }
+
+
+def is_internal_sms_contact(contact: dict, internal_company: str, *, inbound: bool = False) -> bool:
+    """Lead records never confer team access. Preserve each direction's company check."""
+    fields = contact.get("defaultFields") or {}
+    if _normalized(fields.get("role") or "") == "lead":
+        return False
+    company = fields.get("company") or ""
+    if inbound:
+        return company.strip().lower() == internal_company.lower()
+    return bool(company) and company == internal_company
 
 
 def get_contact_unit(contact: dict) -> tuple[str, str] | None:
