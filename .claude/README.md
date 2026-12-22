@@ -1,4 +1,9 @@
-# Claude Code cloud environment
+# Claude Code setup
+
+Shared instructions, skills and checks are described in
+[the agent setup guide](../.agents/README.md). This page covers what only Claude Code uses.
+
+## Cloud environment
 
 When `CLAUDE_CODE_REMOTE=true`, the session-start hook runs `setup_remote.sh`.
 It installs dependencies, starts local PostgreSQL, applies migrations, seeds
@@ -12,7 +17,7 @@ configuration. PR environments are named `portfolio-pr-<number>`.
 Check `/tmp/.claude_remote_setup_ran` to confirm setup completed. Start services
 through the root `pnpm dev`, `pnpm fastapi-dev`, or `pnpm dev-with-fastapi` commands.
 
-## Environment constraints
+### Environment constraints
 
 - PostgreSQL can stop during long sessions. Check `pg_isready -h localhost` and
   restart the local service if needed.
@@ -53,6 +58,13 @@ GitHub has no project MCP entry either; use the account's GitHub integration or
 the `gh` CLI.
 
 ## Permissions and hooks
+
+The allowlist in `settings.json` holds only narrow commands, such as the test runners and
+read-only `git` and `gh` calls. In auto mode an allowed command skips the safety
+classifier, so a broad entry like `Bash(gh:*)` would also wave through a merge. Leave
+other commands to auto mode or a prompt. Deny rules cover what cannot be undone:
+discarded work, force pushes, and secrets read into a transcript. They match the command
+as written, so they stop accidents and are not a security boundary.
 
 [PreToolUse guards](hooks/README.md) protect production and destructive operations
 on Neon and Railway. Preserve them when changing tool allowlists. Allowlist entries

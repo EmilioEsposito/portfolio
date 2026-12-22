@@ -55,18 +55,15 @@ is the URL prefix of each package's routes; "none" means it serves no routes.
 | `contact/` | Sernia | `/api/contacts` |
 | `google/` | Sernia | `/api/google` |
 | `open_phone/` | Sernia | `/api/open_phone` |
-| `prefect/` | Sernia | none; a Prefect example nothing imports |
 | `rental_listings/` | Sernia | `/api/rental-listings` |
 | `sernia_mcp_host/` | Sernia operations | [Dedicated MCP hostname](src/sernia_mcp_host/README.md) at `/mcp` when enabled |
 | `sernia_ai/` | Sernia | `/api/sernia-ai` |
 | `showing_bookings/` | Sernia | `/api/showing-bookings` |
-| `task_ai/` | Sernia | none; a concept note |
 | `team_tasks/` | Sernia | `/api/team-tasks` (the team's Tasks page: open ClickUp and Quo tasks) |
 | `zillow_leads/` | Sernia | `/api/zillow-leads` (settings, and the lead inbox's `/threads`), `/api/sernia-ai/zillow-leads` (the settings' old address) |
 | `apscheduler_service/` | Shared | `/api/apscheduler` |
 | `cron.py` | Shared | `/api/cron` |
 | `database/` | Shared | none |
-| `dbos_service/` | Shared | none; DBOS is disabled |
 | `push/` | Shared | `/api/push` (Expo app tokens) |
 | `schedulers/` | Shared | `/api/schedulers` |
 | `user/` | Shared | `/api/user` |

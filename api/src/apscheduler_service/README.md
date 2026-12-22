@@ -3,7 +3,7 @@
 This service manages background tasks using APScheduler (v3).
 
 APScheduler runs both registered recurring work and dynamically scheduled jobs.
-DBOS is disabled. Startup registration is coordinated by `api/index.py`; the
+Startup registration is coordinated by `api/index.py`; the
 [unified scheduler guide](../schedulers/README.md) lists the current jobs and
 API. The Zillow queue worker runs the dedicated lead agent, independently of
 the general agent's scheduled checks.

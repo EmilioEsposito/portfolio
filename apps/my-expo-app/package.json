@@ -4,7 +4,6 @@
   "version": "1.0.0",
   "scripts": {
     "start": "EXPO_NO_DOTENV=1 expo start",
-    "reset-project": "node ./scripts/reset-project.js",
     "android": "EXPO_NO_DOTENV=1 expo start --android",
     "ios": "EXPO_NO_DOTENV=1 expo start --ios",
     "web": "EXPO_NO_DOTENV=1 expo start --web",

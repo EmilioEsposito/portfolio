@@ -9,7 +9,7 @@ export type SchedulerJob = {
   /** One sentence, or null for a job registered without a description. */
   summary: string | null;
   description: string | null;
-  service: "dbos" | "apscheduler";
+  service: "apscheduler";
   func_ref: string;
   args: unknown[];
   kwargs: Record<string, unknown>;

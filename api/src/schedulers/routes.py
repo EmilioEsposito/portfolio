@@ -1,13 +1,8 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from api.src.apscheduler_service.routes import delete_job as apscheduler_delete_job
-
-# DBOS DISABLED: $75/month DB keep-alive costs too high for hobby project.
-# See api/src/schedulers/README.md for re-enabling instructions.
-# from api.src.dbos_service.routes import get_jobs as dbos_get_jobs
-# from api.src.dbos_service.routes import run_job_now as dbos_run_job_now
 from api.src.apscheduler_service.routes import get_jobs as apscheduler_get_jobs
 from api.src.apscheduler_service.routes import run_job_now as apscheduler_run_job_now
 from api.src.apscheduler_service.tracing import job_name
@@ -15,7 +10,7 @@ from api.src.apscheduler_service.wakeups import WakeQueue, get_queue, queues, ru
 from api.src.schedulers.job_info import info_for
 from api.src.utils.clerk import verify_serniacapital_user
 
-SchedulerService = Literal["dbos", "apscheduler"]
+SchedulerService = Literal["apscheduler"]
 
 router = APIRouter(
     prefix="/schedulers",
@@ -66,10 +61,7 @@ async def get_jobs():
     """
     Retrieve scheduled jobs from APScheduler, and each wake-up queue with
     nothing waiting (``wake_up`` true, no next run).
-
-    DBOS is currently disabled. See api/src/schedulers/README.md for re-enabling.
     """
-    # DBOS DISABLED: Only return APScheduler jobs
     aps_jobs = await apscheduler_get_jobs()
     listed = {j["id"] for j in aps_jobs}
     aps_jobs += [_idle(q) for q in queues() if q.job_id not in listed]
@@ -80,45 +72,21 @@ async def get_jobs():
 
 @router.get("/run_job_now/{service}/{job_id}", response_model=dict)
 async def run_job_now(service: SchedulerService, job_id: str):
-    """
-    Trigger a scheduled job to run immediately.
-
-    DBOS is currently disabled. See api/src/schedulers/README.md for re-enabling.
-    """
-    if service == "dbos":
-        # DBOS DISABLED
-        raise HTTPException(
-            status_code=400,
-            detail="DBOS is currently disabled. See api/src/schedulers/README.md for re-enabling.",
-        )
-    if service == "apscheduler":
-        # A wake-up queue may be idle, with no job to move: set its wake-up for now.
-        if run_soon(job_id):
-            return {
-                "message": f"Job {job_id} has been triggered to run now.",
-                "service": "apscheduler",
-            }
-        result = await apscheduler_run_job_now(job_id)
-        result["service"] = "apscheduler"
-        return result
-
-    # Should be unreachable due to Literal typing, but keep defensive.
-    raise HTTPException(status_code=400, detail=f"Unknown scheduler service: {service}")
+    """Trigger a scheduled job to run immediately."""
+    # A wake-up queue may be idle, with no job to move: set its wake-up for now.
+    if run_soon(job_id):
+        return {
+            "message": f"Job {job_id} has been triggered to run now.",
+            "service": service,
+        }
+    result = await apscheduler_run_job_now(job_id)
+    result["service"] = service
+    return result
 
 
 @router.delete("/delete_job/{service}/{job_id}", response_model=dict)
 async def delete_job(service: SchedulerService, job_id: str):
-    """
-    Delete a scheduled job (only supported for APScheduler).
-    """
-    if service == "apscheduler":
-        result = await apscheduler_delete_job(job_id)
-        result["service"] = "apscheduler"
-        return result
-    if service == "dbos":
-        raise HTTPException(
-            status_code=400,
-            detail="DBOS is currently disabled. See api/src/schedulers/README.md for re-enabling.",
-        )
-
-    raise HTTPException(status_code=400, detail=f"Unknown scheduler service: {service}")
+    """Delete a scheduled job."""
+    result = await apscheduler_delete_job(job_id)
+    result["service"] = service
+    return result

@@ -54,7 +54,7 @@ For baseline development data, run `pnpm api:python -m api.seed_db` with your se
 
 `pnpm dev` starts only the web app; `pnpm fastapi-dev` starts only the API. Stop the combined launcher with `Ctrl+C`.
 
-The development launcher keeps background automation **off by default**. `BACKGROUND_AUTOMATION_ENABLED=true` enables startup scheduling explicitly. This setting does not disable manually invoked integration endpoints, which can still call external services. Use development accounts and data. See [scheduler documentation](../api/src/schedulers/README.md); APScheduler is active and the older DBOS workflows are disabled.
+The development launcher keeps background automation **off by default**. `BACKGROUND_AUTOMATION_ENABLED=true` enables startup scheduling explicitly. This setting does not disable manually invoked integration endpoints, which can still call external services. Use development accounts and data. See [scheduler documentation](../api/src/schedulers/README.md).
 
 ### Tests and isolated worktrees
 
@@ -80,7 +80,7 @@ These commands use the selected database, so keep it separate from operational d
 
 This repository is public, so tests and examples use fictional phone numbers (`+1 412 555 01xx`). Live tests that need a real Quo thread or an internal phone read it from the environment and skip when it is unset: `TEST_QUO_CALL_THREAD_PHONE`, `TEST_QUO_GROUP_THREAD_PHONES` (two numbers, comma-separated), `TEST_INTERNAL_SMS_PHONE` and `TEST_INTERNAL_SMS_PHONE_2`. Supply them only to a deliberately selected `pnpm api:python -m pytest -m live ...` command. Keep real recipients out of Git.
 
-Frontend checks:
+[`scripts/check.sh`](../scripts/check.sh) runs the lint, type and unit checks for the areas that differ from `origin/main`. Add `--full` for every area, the backend suite and the web build. The frontend checks on their own:
 
 ```bash
 pnpm --filter web-react-router typecheck

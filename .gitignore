@@ -3,23 +3,12 @@
 # dependencies
 node_modules/
 **/node_modules/**
-# Additions for monorepo structure
-/apps/web/node_modules
-/.pnp
-.pnp.js
 .pnpm-store
 
 # testing
 /coverage
 .pytest_cache
 api/src/tests/fixtures/
-
-# next.js
-/.next/
-/out/
-# Additions for monorepo structure
-/apps/web/.next/
-/apps/web/out/
 
 # python
 venv/
@@ -47,10 +36,11 @@ yarn-error.log*
 
 # typescript
 *.tsbuildinfo
-next-env.d.ts
-# Additions for monorepo structure
-/apps/web/next-env.d.ts
+
+# editors
 *.swp
+*.code-workspace
+*.session.sql
 
 
 api/tests/requests/
@@ -69,16 +59,14 @@ docker*.log
 
 scratch/
 
-# PDF files in ai/pdfs directory
+# PDFs, which can hold private documents
 *.pdf
 
 .playwright-mcp
 
-# DBOS SQLite databases
+# local SQLite databases
 *.sqlite
 
-# AI agent workspace (managed by Sernia agent)
-# api/src/sernia_ai/workspace/
 # Sanitized seed fixtures — too large for git and may contain unreviewed PII.
 # Stored in the Railway ci-bucket instead (see README "Sanitized Seed Data").
 api/seed_fixtures/
