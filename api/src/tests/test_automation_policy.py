@@ -14,6 +14,8 @@ import railway_automation_policy as policy
     [
         ("production", False, "true"),
         ("development", False, "false"),
+        ("preview-base", False, "false"),
+        ("integration", False, "false"),
         ("portfolio-pr-123", True, "false"),
     ],
 )

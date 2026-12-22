@@ -9,7 +9,54 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  # Railway waits for Actions on the deployed commit. The trusted setup runs
+  # on main, so keep this head check pending until that exact event succeeds.
+  preview-ready:
+    name: Wait for preview database
+    if: |
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref != 'dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Wait for trusted provisioning
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TARGET: Preview ${{ github.event.number }} ${{ github.event.action }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.updated_at }}
+        run: |
+          # The PR introducing this workflow has no pull_request_target run.
+          base=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/neon_workflow.yml?ref=$BASE_SHA" \
+            -H 'Accept: application/vnd.github.raw+json')
+          if grep -qx '  pull_request:' <<< "$base"; then
+            echo "Legacy preview trigger on the base commit. No target run to wait for."
+            exit 0
+          fi
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/neon_workflow.yml/runs?event=pull_request_target&per_page=100"
+          for attempt in {1..72}; do
+            if result=$(gh api "$runs" | jq -er --arg target "$TARGET" '
+              [.workflow_runs[] | select(.display_title == $target)] |
+              max_by(.id).conclusion // "pending"'); then
+              case "$result" in
+                success) exit 0 ;;
+                pending) ;;
+                *) echo "Preview provisioning did not succeed. Check the trusted run."; exit 1 ;;
+              esac
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for preview provisioning."
+          exit 1
+
   security-dependencies:
     name: Security dependency regressions
     runs-on: ubuntu-latest
@@ -18,6 +65,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22.23.4
@@ -61,6 +110,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22.23.4
@@ -110,6 +161,8 @@ jobs:
         working-directory: apps/sernia_mcp
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.4"
@@ -159,16 +212,11 @@ jobs:
       PUBLIC_PORTFOLIO_OPENROUTER_API_KEY: test-public-openrouter-key
       OPENAI_API_KEY: test-openai-key
       ANTHROPIC_API_KEY: test-anthropic-key
-      # Sanitized seed fixture lives in the Railway ci-bucket (too large /
-      # too sensitive for the public repo). When these secrets are unset the
-      # seed step simply skips the fixture — CI stays green either way.
-      SEED_BUCKET_ENDPOINT_URL: ${{ secrets.SEED_BUCKET_ENDPOINT_URL }}
-      SEED_BUCKET_NAME: ${{ secrets.SEED_BUCKET_NAME }}
-      SEED_BUCKET_ACCESS_KEY_ID: ${{ secrets.SEED_BUCKET_ACCESS_KEY_ID }}
-      SEED_BUCKET_SECRET_ACCESS_KEY: ${{ secrets.SEED_BUCKET_SECRET_ACCESS_KEY }}
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v6
