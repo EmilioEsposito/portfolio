@@ -4,10 +4,12 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import certifi
 import logfire
 from fastapi import Depends
 from sqlalchemy import MetaData, text
 from sqlalchemy import create_engine as create_sync_engine  # Explicit import for clarity
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.pool import QueuePool
@@ -107,6 +109,7 @@ async_connect_args["ssl"] = DATABASE_REQUIRE_SSL
 engine = create_async_engine(
     DATABASE_URL,
     echo=False,  # Disable verbose SQL logging by default
+    hide_parameters=True,
     pool_size=10,  # Base concurrent connections (increased from 5 for PubSub + trigger concurrency)
     max_overflow=20,  # Allow up to 20 additional connections (increased from 10)
     pool_timeout=30,  # Wait up to 30 seconds for a connection
@@ -138,7 +141,13 @@ class Base(DeclarativeBase):
 sync_engine = None
 
 if DATABASE_URL_UNPOOLED:
-    sync_db_url = _remove_unsupported_query_params(DATABASE_URL_UNPOOLED)
+    # libpq understands channel_binding. Preserve it on TLS connections, even
+    # when asyncpg needs the same option removed from the pooled URL.
+    sync_db_url = (
+        DATABASE_URL_UNPOOLED
+        if DATABASE_REQUIRE_SSL
+        else _remove_unsupported_query_params(DATABASE_URL_UNPOOLED)
+    )
     if sync_db_url.startswith("postgresql+asyncpg://"):
         sync_db_url = sync_db_url.replace("postgresql+asyncpg://", "postgresql://")
     elif sync_db_url.startswith("postgres://"):  # Normalize postgres:// to postgresql://
@@ -160,7 +169,7 @@ if DATABASE_URL_UNPOOLED:
     try:
         # See module-level comment above for why QueuePool over NullPool.
         sync_connect_args = {
-            "sslmode": "require" if DATABASE_REQUIRE_SSL else "disable",
+            "sslmode": "verify-full" if DATABASE_REQUIRE_SSL else "disable",
             # Bound libpq connection establishment (TCP + TLS + startup). This
             # engine backs APScheduler's synchronous job store, which runs on
             # the event loop; without a timeout a half-open Neon connection
@@ -174,10 +183,15 @@ if DATABASE_URL_UNPOOLED:
             "keepalives_interval": 10,
             "keepalives_count": 3,
         }
+        # connect_args overrides the URL's sslmode. Keep an explicit CA bundle
+        # if supplied, otherwise use the same audited roots as the API image.
+        if DATABASE_REQUIRE_SSL and "sslrootcert" not in make_url(sync_db_url).query:
+            sync_connect_args["sslrootcert"] = certifi.where()
         logfire.info(f"Using sync_connect_args: {sync_connect_args}")
         sync_engine = create_sync_engine(
             sync_db_url,
             echo=os.getenv("DEBUG_SYNC_SQL", "False").lower() == "true",
+            hide_parameters=True,
             poolclass=QueuePool,
             pool_size=2,
             max_overflow=0,
