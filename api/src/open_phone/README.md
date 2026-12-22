@@ -406,6 +406,34 @@ of texts, or an agent escalation right after a webhook one, never rings the same
 person twice. Added after 2026-12-07, when two texts 31 seconds apart each placed
 a call round.
 
+**Staff alerts during the call window.** A different incident sends one text
+from the Quo AI line to each staff contact whose call is suppressed. A burst
+from the same sender in the same Quo conversation counts as one incident.
+When Quo omits the conversation, the sender identifies it. An agent escalation
+uses the agent conversation, so multiple tool calls there count as one.
+These rules group reports by source. They cannot tell whether two people
+are reporting the same event, or two messages in a thread are about
+different emergencies.
+
+Only the default escalation contacts are eligible. Each must still have the
+frozen phone number when the text is attempted. A custom call destination
+never gets an automated text. Only production sends. The text contains the
+incident ID and up to 600 characters of the report, with longer reports marked
+as shortened. The operator error for a distinct suppressed call contains IDs
+and outcome metadata. If either incident cannot be identified, staff review
+is required and the system logs the error without texting.
+
+Migration `0058_escalation_staff_sms` adds nullable columns on
+`escalation_deliveries`. The call stays `suppressed` even during an SMS retry.
+Older workers ignore these texts and no historical alert is queued. Inspect
+`sms_state`, `sms_attempts`, `sms_message_id` and `last_error` on that row.
+The existing wake-up handles `pending` and `retry` texts and expired
+`sending` leases. It retries connection failures and 429 responses within
+the same ten-minute deadline. Quo acceptance does not confirm delivery.
+An interrupted or ambiguous send becomes `unknown` and needs operator review.
+It is never automatically sent again. Before rollback, review outstanding
+texts and handle them manually if needed. Leave the additive columns in place.
+
 The Twilio Studio flow places one call per execution (revision 810). Before that,
 its redial counter read `trigger.parent.parameters.run_num`, which is empty for a
 REST-triggered execution, so the `< 3` cap never tripped and the flow redialed
