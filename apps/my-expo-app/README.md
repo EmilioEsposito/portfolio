@@ -18,6 +18,10 @@ Explicit process variables take precedence. Expo needs no reader token.
 A physical device needs a reachable LAN or tunnel backend URL; `localhost` points
 to the device itself. Cloud builds use the selected EAS environment.
 
+Metro serves the app, `packages/ui`, `packages/features` and the workspace
+`node_modules`. Keep new shared imports within these roots. Restart Expo
+after changing the Metro configuration.
+
 Routes live in `app/`; notification registration is in `utils/notifications.ts`.
 On sign-in, the client requests an Expo push token and registers it with the API
 using a Clerk session token. The backend associates it with the authenticated

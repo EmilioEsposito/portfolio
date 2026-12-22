@@ -90,10 +90,15 @@ pnpm build
 
 ### Docker and mobile
 
-[Compose](../docker-compose.yml) runs Postgres only. Use the launchers above
-for local applications so each process receives its own settings. For image
-checks use the separate [Docker build commands](PYTHON_TRUST.md). Railway
-builds and deployments continue to use service-specific Dockerfiles.
+[Compose](../docker-compose.yml) publishes Postgres on `127.0.0.1:5432` only.
+For an older container, wait for local worktree jobs to finish, then run
+`docker compose --env-file /dev/null up -d postgres` in the updated primary
+checkout. This briefly interrupts local connections and preserves the named
+volume. Check the binding with `docker port portfolio-postgres 5432/tcp`.
+
+Use the launchers above for local applications so each process receives its
+own settings. For image checks use the separate [Docker build commands](PYTHON_TRUST.md).
+Railway builds and deployments continue to use service-specific Dockerfiles.
 
 For Expo, configure `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` and use `pnpm my-expo-app start`. [`app.config.js`](../apps/my-expo-app/app.config.js) reads the public settings from the selected source. A physical device needs `CUSTOM_RAILWAY_BACKEND_URL` set to a reachable LAN or tunnel URL, rather than the device's localhost. The [mobile app directory](../apps/my-expo-app/) contains its EAS build profiles.
 
