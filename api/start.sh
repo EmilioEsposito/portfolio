@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 
+# Validate the target before any database connection or migration.
+if [ -n "${PORTFOLIO_PREVIEW_MODE:-}" ]; then
+    python3 -m api.src.database.preview_seed --check
+fi
 
 # Wait for database to be ready before running migrations
 echo ">>> Waiting for database to be ready..."
@@ -10,6 +14,10 @@ python3 -c "from api.src.database.database import wait_for_db; wait_for_db()"
 echo ">>> Running database migrations..."
 alembic upgrade head
 echo ">>> Migrations completed successfully"
+
+if [ -n "${PORTFOLIO_PREVIEW_MODE:-}" ]; then
+    python3 -m api.src.database.preview_seed
+fi
 
 # Start the Hypercorn server
 # Command to run the Hypercorn server

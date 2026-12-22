@@ -14,9 +14,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   reconcile:
+    if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    environment: preview-provisioning
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
       - name: Apply declared automation defaults
         env:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_GHA_TOKEN }}

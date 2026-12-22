@@ -65,6 +65,14 @@ class NotFound(Exception):
     """No such task among the ones this page shows."""
 
 
+def _provider_key(name: str) -> str:
+    # Previews may need a placeholder to satisfy other modules' startup checks.
+    key = os.environ.get(name, "").strip()
+    if not key or key.casefold() == "disabled":
+        raise Unavailable(f"{name} is not set")
+    return key
+
+
 # ---------------------------------------------------------------------------
 # ClickUp
 # ---------------------------------------------------------------------------
@@ -73,9 +81,7 @@ _CLICKUP_TASK_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
 
 def _clickup_client() -> httpx.AsyncClient:
-    key = os.environ.get("CLICKUP_API_KEY", "")
-    if not key:
-        raise Unavailable("CLICKUP_API_KEY is not set")
+    key = _provider_key("CLICKUP_API_KEY")
     return httpx.AsyncClient(
         base_url="https://api.clickup.com/api/v2",
         headers={"accept": "application/json", "Authorization": key},
@@ -187,9 +193,7 @@ async def clickup_set_completed(
 def _quo_client() -> httpx.AsyncClient:
     from api.src.open_phone.rate_limit import build_rate_limited_transport
 
-    key = os.environ.get("QUO_API_KEY_PORTFOLIO", "")
-    if not key:
-        raise Unavailable("QUO_API_KEY_PORTFOLIO is not set")
+    key = _provider_key("QUO_API_KEY_PORTFOLIO")
     return httpx.AsyncClient(
         base_url="https://api.openphone.com",
         headers={"Authorization": key},

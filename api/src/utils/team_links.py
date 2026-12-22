@@ -2,8 +2,8 @@
 
 The web app serves the team pages under ``/team``. In production they are on
 serniacapital.com. The development environment has no Sernia hostname, so its
-links use dev.eesposito.com, where the web app serves ``/team`` too. Anywhere
-else (a local run, tests, a PR environment) links point at the local web server.
+links use dev.eesposito.com, where the web app serves ``/team`` too. Configured
+previews use their own web service. Other runs use the local web server.
 
 Use a ``*_PATH`` constant or a ``*_path`` function for a link the browser opens
 on the site it is already on (web push, the calendar callback's page), and
@@ -14,6 +14,7 @@ This module imports nothing from the app, so any package may use it.
 """
 
 import os
+import re
 from urllib.parse import quote, urlencode
 
 PRODUCTION_BASE_URL = "https://serniacapital.com"
@@ -39,6 +40,15 @@ def base_url() -> str:
         return PRODUCTION_BASE_URL
     if environment == "development":
         return DEVELOPMENT_BASE_URL
+    mode = os.getenv("PORTFOLIO_PREVIEW_MODE")
+    if (mode == "integration" and environment == "integration") or (
+        mode == "isolated"
+        and re.fullmatch(r"(?:portfolio-)?pr-[1-9][0-9]*(?:-[a-z0-9]+)*", environment)
+    ):
+        # Share the booking site's origin only when it names this preview's web service.
+        expected = f"https://react-router-{environment}.up.railway.app"
+        if os.getenv("SHOWING_PUBLIC_BASE_URL", "").removesuffix("/") == expected:
+            return expected
     return LOCAL_BASE_URL
 
 

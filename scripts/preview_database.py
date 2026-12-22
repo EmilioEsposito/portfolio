@@ -17,7 +17,7 @@ from railway_pr_sleep import query
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api/src/database"))
 from preview_binding import check_urls
 
-PARENT = "development"
+PARENT = "preview-base"
 KEYS = (
     "DATABASE_URL",
     "DATABASE_URL_UNPOOLED",
@@ -65,16 +65,21 @@ def branches(name: str) -> tuple[dict, dict | None]:
     parents = [b for b in result["branches"] if b["name"] == PARENT]
     children = [b for b in result["branches"] if b["name"] == name]
     if len(parents) != 1 or len(children) > 1:
-        raise RuntimeError("Expected one development branch and at most one preview")
+        raise RuntimeError("Expected one preview root and at most one preview")
     parent = parents[0]
     if (
         parent["project_id"] != os.environ["NEON_PROJECT_ID"]
         or not parent["id"]
+        or parent["id"] != os.environ.get("PREVIEW_NEON_PARENT_ID")
+        or parent.get("parent_id") is not None
+        or parent.get("default") is not True
+        # Only protected Neon parents give each child independent passwords.
+        or parent.get("protected") is not True
         or parent["current_state"] not in {"ready", "archived"}
         or parent.get("pending_state")
         or parent.get("expires_at")
     ):
-        raise RuntimeError("Neon development branch unavailable")
+        raise RuntimeError("Protected preview root unavailable")
     child = children[0] if children else None
     if child:
         verify(child, name, parent)
@@ -169,7 +174,7 @@ def binding(child: dict, sha: str) -> dict[str, str]:
 def preview_is_deployed(number: str) -> bool:
     environment = query(
         """query($id: String!) { environment(id: $id) {
-          projectId name isEphemeral serviceInstances { edges { node {
+          projectId name isEphemeral sourceEnvironment { id name } serviceInstances { edges { node {
             serviceId serviceName latestDeployment { id }
           } } }
         } }""",
@@ -183,6 +188,7 @@ def preview_is_deployed(number: str) -> bool:
     if (
         environment["projectId"] != os.environ["RAILWAY_PROJECT_ID"]
         or environment["isEphemeral"] is not True
+        or (environment.get("sourceEnvironment") or {}).get("name") != PARENT
         or not re.fullmatch(rf"(?:portfolio-)?pr-{number}(?:-[\w-]+)?", environment["name"])
         or len(services) != 1
         or services[0]["serviceName"] != "fastapi"
