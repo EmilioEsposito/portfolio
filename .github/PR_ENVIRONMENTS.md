@@ -56,3 +56,49 @@ from the web service's Railway public domain. Set `CUSTOM_RAILWAY_BACKEND_URL`
 on web from the API's Railway private domain on port 8000. Use matching isolated
 Clerk keys for both. The template has no database URL. A preview branch is
 disposable. Never grant more privileges by editing its variables.
+
+The repository Actions event policy for `.github/workflows/neon_workflow.yml`
+allows only `pull_request_target` and `workflow_dispatch` for that file. GitHub
+blocks target workflows in public repositories by default. Keep this exception
+narrow. The controller has read-only repository permissions. It only runs code
+from main and never consumes PR files, artifacts, or cache entries.
+
+## On-demand integration testing
+
+Use a trusted machine to authorize the exact revision before merging. Read the
+diff and confirm the full SHA. Run the installed launcher outside the PR checkout.
+
+```sh
+portfolio-integration 123 --sha <reviewed-full-commit>
+```
+
+The [workflow](workflows/integration-preview.yml) verifies the signed request,
+checks the PR is still open at that revision and deploys both services by SHA.
+When the hold step starts, open [the integration site](https://react-router-integration.up.railway.app/showings/900-01).
+The site has ten minutes for browser checks. A changed or closed PR ends the
+session early. A different commit needs a new request. The controller serializes
+sessions, removes both deployments and drops the disposable database. It checks
+the branch ID before deletion. The database expires after two hours if cleanup
+is interrupted. If a job is forcibly terminated, check for remaining services
+and a stale database before starting another session.
+
+Use a separate Railway environment named `integration` with its own Clerk test
+application, `PORTFOLIO_PREVIEW_MODE=integration`, two services connected to
+the repository with **no deployment triggers**, and no cron services. Configure
+`INTEGRATION_ENVIRONMENT_ID` and `INTEGRATION_APPROVERS` in the main-only
+provisioning environment. Keep component-specific credentials for test accounts
+here only. Do not supply shared business API keys. The default uses capture mode
+and sample calendars. For an isolated calendar test, register the integration
+origin plus `/api/showing-bookings/calendar/callback` on a dedicated test client,
+configure the showing OAuth client and a distinct token key, and set
+`SHOWING_INTEGRATION_OAUTH_ENABLED=true` on this API only. A grant lasts only
+as long as the run's database. Do not connect staff calendars.
+
+Install [the request script](../scripts/request_integration.py) from trusted
+main in a trusted executable location. Use a dedicated Ed25519 signing key
+at `~/.ssh/portfolio_integration` or set `PORTFOLIO_INTEGRATION_SIGNING_KEY` to
+its path. Register its public key as a line starting with `portfolio ` in
+`INTEGRATION_APPROVERS`. Each authorized machine needs a separate key. Keep
+private keys outside repositories, ordinary build sessions and diagnostic jobs.
+A cloud launcher needs its own isolated environment with GitHub Actions dispatch
+access. Do not put a signing key in a shared environment running arbitrary PR code.

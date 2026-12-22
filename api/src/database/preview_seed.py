@@ -31,6 +31,8 @@ def check_target(env: Mapping[str, str]) -> None:
         mode == "integration"
         and name == "integration"
         and env.get("INFORMATIONAL_NEON_BRANCH_NAME") == "integration"
+        and re.fullmatch("[0-9a-f]{40}", env.get("RAILWAY_GIT_COMMIT_SHA", ""))
+        and env.get("RAILWAY_GIT_COMMIT_SHA") == env.get("PR_DATABASE_COMMIT")
     ):
         check_urls(
             env.get("PR_DATABASE_HOST", ""),
