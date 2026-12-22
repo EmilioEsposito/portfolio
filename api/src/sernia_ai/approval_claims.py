@@ -34,6 +34,8 @@ RESUME_TIMEOUT_SECONDS = 15 * 60
 class Decision:
     id: str
     messages: list[ModelMessage]
+    # None for a human run. A scheduled review can have zero or more SMS calls.
+    inbox_sms_internal: dict[str, bool] | None = None
 
 
 async def claim_conversation_decision(
@@ -110,7 +112,19 @@ async def claim_conversation_decision(
     except BaseException:
         await session.rollback()
         raise
-    return Decision(decision_id, messages)
+    inbox_sms = meta.get("scheduled_inbox_review")
+    # Pending checks saved before the policy only paused external SMS.
+    if (
+        "scheduled_inbox_review" not in meta
+        and meta.get("trigger_source") == "scheduled_check"
+        and not run
+    ):
+        inbox_sms = {
+            item["tool_call_id"]: False
+            for item in pending
+            if item["tool_name"] in {"quo_send_sms", "schedule_sms"}
+        }
+    return Decision(decision_id, messages, inbox_sms)
 
 
 def _valid_message_edit(item: dict, changed: dict) -> bool:

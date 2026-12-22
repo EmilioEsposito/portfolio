@@ -72,6 +72,7 @@ async def execute_trigger_run(
             modality="web_chat",
             workspace_path=WORKSPACE_PATH,
             auto_approved_reply_domains=auto_approved_reply_domains,
+            scheduled_inbox=trigger_source == "scheduled_check",
         )
         # The run, the save and the approval push all happen in the shared
         # pipeline (see sernia_ai/runs.py). Generic trigger-completion alerts

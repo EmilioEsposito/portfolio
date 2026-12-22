@@ -450,7 +450,9 @@ async def rental_listing_update(
                 )
             needs_person = True
         # The checks above run first, so approval cannot let a failing change through.
-        if needs_person and not ctx.tool_call_approved:
+        if (
+            needs_person or getattr(ctx.deps, "scheduled_inbox", False)
+        ) and not ctx.tool_call_approved:
             raise ApprovalRequired(
                 metadata={"off_market_effect": effect.sentence()} if effect.showings else None
             )
