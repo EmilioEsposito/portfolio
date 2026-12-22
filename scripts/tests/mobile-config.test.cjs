@@ -35,3 +35,19 @@ test("Expo ignores old files, selects only public settings, and requires explici
   assert.equal(config({ DEV_CONFIG_SOURCE: "local" }).status, 1);
   assert.equal(config({ CODEX_CLOUD: "1", DEV_CONFIG_SOURCE: "1password" }).status, 1);
 });
+
+test("Metro watches only mobile sources and dependencies", () => {
+  const root = path.resolve(__dirname, "../..");
+  const app = path.join(root, "apps/my-expo-app");
+  const config = require(path.join(app, "metro.config.js"));
+  assert.equal(config.projectRoot, app);
+  assert.deepEqual(new Set(config.watchFolders), new Set([
+    path.join(root, "packages/ui"),
+    path.join(root, "packages/features"),
+    path.join(root, "node_modules"),
+  ]));
+  const blocked = file => [config.resolver.blockList].flat().some(pattern => pattern.test(file));
+  assert.ok(blocked(path.join(app, ".local", "fixture.json")));
+  assert.ok(blocked(path.join(app, "__tests__", "fixture.js")));
+  assert.ok(!blocked(path.join(app, "app", "index.tsx")));
+});
