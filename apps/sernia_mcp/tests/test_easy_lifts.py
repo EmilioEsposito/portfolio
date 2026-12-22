@@ -16,6 +16,7 @@ patch the shared ``clickup_request`` helper. No network.
 from __future__ import annotations
 
 import io
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -196,6 +197,38 @@ async def test_read_pdf_image_only_returns_no_text_notice():
 # ---------------------------------------------------------------------------
 # read_email_thread_core
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("agent", [True, False])
+async def test_mail_conversion_runs_in_a_worker_and_preserves_the_read_policy(agent):
+    from sernia_mcp.core.google.gmail import GmailReads
+
+    event_loop = threading.get_ident()
+    html = "<p>Pat says: Can I tour?</p>"
+
+    def extract(_message):
+        assert threading.get_ident() != event_loop
+        return {"html": html}
+
+    def zillow(_sender, _content):
+        assert threading.get_ident() != event_loop
+        return True
+
+    message = {"id": "m1"}
+    service = MagicMock()
+    service.users().threads().get().execute.return_value = {"messages": [message]}
+    reads = GmailReads(
+        "staff@example.com",
+        lambda _: service,
+        AsyncMock(return_value=message),
+        extract,
+        zillow,
+        summarize=AsyncMock() if agent else None,
+    )
+    single = await reads.google_read_email("m1")
+    thread = await reads.google_read_email_thread("t1")
+    assert single.endswith("Can I tour?" if agent else html)
+    assert thread.endswith("Can I tour?")
 
 
 @pytest.mark.asyncio
