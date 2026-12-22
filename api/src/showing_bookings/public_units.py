@@ -11,6 +11,7 @@ has an open time right now.
 
 import re
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import logfire
 from pydantic import BaseModel
@@ -67,19 +68,26 @@ def list_order(item: UnitOnOffer) -> tuple:
 
 async def units_on_offer(*, now: datetime) -> UnitsOnOffer:
     try:
+        # Let open_times release its own database session before contacting Google.
+        found = await open_times.open_times(now=now)
         async with AsyncSessionFactory() as session:
             listings = await listings_service.read_listings(session)
-            found = await open_times.open_times(now=now, session=session)
             settings = await settings_for_delivery(session)
     except RentalDataInvalid:
         logfire.exception("showing bookings: rental data fails its checks")
         raise Refused(503, "unavailable", "Booking is not available right now.") from None
     by_unit = {listing.unit: listing for listing in listings}
+    today = now.astimezone(ZoneInfo(found.timezone)).date()
     units = []
     for offers in found.units:
-        if not unit_open(settings, offers.unit):
+        # The listing may have been removed or withdrawn during the calendar read.
+        listing = by_unit.get(offers.unit)
+        if (
+            listing is None
+            or not open_times.on_offer(listing, today)
+            or not unit_open(settings, offers.unit)
+        ):
             continue
-        listing = by_unit[offers.unit]
         earliest, latest = listing.next_lease_start_earliest, listing.next_lease_start_latest
         units.append(
             UnitOnOffer(

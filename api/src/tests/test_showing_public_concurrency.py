@@ -17,12 +17,21 @@ from datetime import timedelta
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from api.src.database.database import AsyncSessionFactory
+from api.src.database.database import AsyncSessionFactory, engine
 from api.src.rental_listings.schema import RentalListing
-from api.src.showing_bookings import bookings, open_times
+from api.src.showing_bookings import (
+    bookings,
+    connections,
+    open_times,
+    public_routes,
+    public_units,
+    token_crypto,
+)
 from api.src.showing_bookings.fakes import InMemoryCalendar, RecordingTextSender
-from api.src.showing_bookings.models import ShowingAgentRecord, ShowingNotice
+from api.src.showing_bookings.models import CalendarConnection, ShowingAgentRecord, ShowingNotice
+from api.src.tests.showing_google import FakeGoogle, configure
 from api.src.tests.showing_helpers import clear_showing_data, store_settings
 from api.src.tests.showing_public import (
     ALEX_EMAIL,
@@ -46,6 +55,7 @@ from api.src.tests.showing_public import (
 PUBLIC = "/api/showing-bookings/public"
 OTHER_UNIT = "412-01"  # another building
 SAM = "sam.rivera@example.com"
+REAL_CALENDAR = connections.calendar_for_connection
 
 
 @pytest_asyncio.fixture
@@ -87,6 +97,97 @@ def host_events(world: PublicWorld) -> list:
 
 async def live() -> None:
     await store_settings(send_mode="test")
+
+
+@pytest_asyncio.fixture
+async def one_connection(world, monkeypatch):
+    """Bound the booking modules to one connection to the same disposable test database."""
+    db = create_async_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=2)
+    factory = async_sessionmaker(db, expire_on_commit=False, autoflush=False)
+    for module in (bookings, public_routes, public_units, open_times, connections):
+        monkeypatch.setattr(module, "AsyncSessionFactory", factory)
+    try:
+        yield factory
+    finally:
+        await asyncio.gather(*connections._STATUS_TASKS)
+        await db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_unit_pages_share_a_calendar_read_without_holding_the_pool(
+    world, one_connection, monkeypatch
+):
+    release = asyncio.Event()
+    both_ready = asyncio.Event()
+    readers = 0
+    calls = 0
+    read = open_times._read_calendars
+
+    async def ready(*args, **kwargs):
+        nonlocal readers
+        readers += 1
+        if readers == 2:
+            both_ready.set()
+        return await read(*args, **kwargs)
+
+    async def delayed(calendar_ids, start, end):
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return {key: [] for key in calendar_ids}
+
+    monkeypatch.setattr(open_times, "_read_calendars", ready)
+    monkeypatch.setattr(world.calendar, "busy_blocks", delayed)
+    async with world.client() as client:
+        pages = asyncio.gather(client.get(f"{PUBLIC}/units"), client.get(f"{PUBLIC}/units/{UNIT}"))
+        try:
+            await asyncio.wait_for(both_ready.wait(), timeout=3)
+            async with one_connection() as session:
+                assert await session.scalar(select(1)) == 1
+        finally:
+            release.set()
+            listing, page = await pages
+    assert listing.status_code == page.status_code == 200
+    assert page.json()["offers"]
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_grant_during_recheck_blocks_the_booking_and_marks_it_lost(
+    world, one_connection, monkeypatch
+):
+    configure(monkeypatch)
+    google = FakeGoogle().install(monkeypatch)
+    monkeypatch.setattr(connections, "calendar_for_connection", REAL_CALENDAR)
+    async with one_connection() as session, session.begin():
+        row = await session.scalar(select(CalendarConnection))
+        row.encrypted_refresh_token = token_crypto.encrypt(google.refresh_token_for())
+    google.revoke_everything()
+
+    assert (await book(world, booking())).status_code == 409
+    await asyncio.gather(*connections._STATUS_TASKS)
+    async with one_connection() as session:
+        row = await session.scalar(select(CalendarConnection))
+        assert row.status == "lost" and row.last_read_ok is False
+
+
+@pytest.mark.asyncio
+async def test_locked_bookings_can_record_fresh_calendar_reads_with_one_connection(
+    world, one_connection, monkeypatch
+):
+    configure(monkeypatch)
+    google = FakeGoogle().install(monkeypatch)
+    monkeypatch.setattr(connections, "calendar_for_connection", REAL_CALENDAR)
+    async with one_connection() as session, session.begin():
+        row = await session.scalar(select(CalendarConnection))
+        row.encrypted_refresh_token = token_crypto.encrypt(google.refresh_token_for())
+
+    results = await asyncio.gather(book(world, booking()), book(world, robin()))
+    assert [result.status_code for result in results] == [201, 201]
+    await asyncio.gather(*connections._STATUS_TASKS)
+    async with one_connection() as session:
+        assert await session.scalar(select(CalendarConnection.last_read_ok)) is True
+    assert len(google.sent("POST", "/calendar/v3/freeBusy")) == 1  # the second guest joins
 
 
 # One booking at a time

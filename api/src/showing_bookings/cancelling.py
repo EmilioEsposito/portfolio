@@ -439,6 +439,9 @@ async def cancel_by_token(
     One whose showing has started is refused with 409 ``started``.
     """
     async with AsyncSessionFactory() as session:
+        # Reject unknown tokens before joining the booking queue. The locked
+        # transaction below still looks up the current rows for a valid token.
+        await bookings.by_token(session, token)
         rules = await listings_service.read_showing_rules(session)
     queued: list[int] = []
     host: list[int] = []

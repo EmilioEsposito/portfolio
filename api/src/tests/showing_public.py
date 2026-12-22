@@ -140,7 +140,9 @@ def install(world: PublicWorld, monkeypatch) -> None:
 
     monkeypatch.setattr(listings_service, "read_listings", read_listings)
     monkeypatch.setattr(listings_service, "read_showing_rules", read_rules)
-    monkeypatch.setattr(connections, "calendar_for_connection", lambda row: world.calendar)
+    monkeypatch.setattr(
+        connections, "calendar_for_connection", lambda row, **kwargs: world.calendar
+    )
     monkeypatch.setattr(connections, "unusable_reason", lambda row: None)
     monkeypatch.setattr(residents, "contact_source", lambda: world.residents)
     monkeypatch.setattr(

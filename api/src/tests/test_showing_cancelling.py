@@ -243,9 +243,13 @@ async def test_a_showing_that_has_started_cannot_be_cancelled(world):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("token", ["nope", "", "x" * 101])
-async def test_an_unknown_link_is_404(world, token):
+async def test_an_unknown_link_is_404(world, token, monkeypatch):
     await book(world)
 
+    async def unexpected_lock(*args):
+        pytest.fail("An unknown token should not need the booking lock")
+
+    monkeypatch.setattr(cancelling.bookings, "lock", unexpected_lock)
     answer = await cancel(world, token)
 
     assert refusal(answer) == (404, "unknown_booking")
