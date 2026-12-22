@@ -42,6 +42,7 @@ from api.src.sernia_ai.agent_messaging import client as messaging_client
 from api.src.sernia_ai.agent_messaging import tools as messaging_tools
 from api.src.sernia_ai.config import MAIN_AGENT_MODEL, WEB_SEARCH_ALLOWED_DOMAINS, WORKSPACE_PATH
 from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.inbox_policy import InboxPolicy
 from api.src.sernia_ai.instructions import (
     DYNAMIC_INSTRUCTIONS,
     STATIC_INSTRUCTIONS,
@@ -271,6 +272,7 @@ sernia_agent = Agent(
         ErrorLoggingToolset(duckdb_toolset, name="duckdb"),
     ],
     capabilities=[
+        InboxPolicy(),
         # The workspace file tools; each run's workspace is its deps.workspace_path.
         workspace_capability,
         workspace_skills,

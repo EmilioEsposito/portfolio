@@ -34,6 +34,7 @@ import httpx
 import logfire
 from fastmcp import FastMCP
 from fastmcp.server.providers.openapi import MCPType, RouteMap
+from pydantic import Field
 from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
@@ -76,6 +77,7 @@ from api.src.sernia_ai.config import (
     SMS_MAX_LENGTH,
 )
 from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.inbox_policy import review_sms
 from api.src.sernia_ai.tools._logging import log_tool_error
 from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils import team_links
@@ -670,6 +672,12 @@ def _build_quo_client() -> httpx.AsyncClient:
     )
 
 
+class _AgentTask(tasks.NewTask):
+    # Keep the tool's flat task arguments. The source belongs to the inbox
+    # review, never the provider payload or the shared MCP schema.
+    source_message_id: str | None = Field(default=None, exclude=True)
+
+
 def _build_quo_toolset():
     spec = _fetch_and_patch_spec()
     client = _build_quo_client()
@@ -713,8 +721,12 @@ def _build_quo_toolset():
         return await call_tool(ctx, task_tools.quo_get_task, task_id=task_id)
 
     @custom_toolset.tool
-    async def create_task(ctx: RunContext[SerniaDeps], task: tasks.NewTask) -> dict:
-        """Create a task when the user chooses Quo. Omit link IDs for an organization-wide task."""
+    async def create_task(ctx: RunContext[SerniaDeps], task: _AgentTask) -> dict:
+        """Create a task when the user chooses Quo. Omit link IDs for an organization-wide task.
+
+        Scheduled inbox checks only: source_message_id identifies the original Gmail message
+        or Quo activity for duplicate prevention. It does not set the task's link.
+        """
         return await call_tool(ctx, task_tools.quo_create_task, task=task)
 
     @custom_toolset.tool
@@ -820,7 +832,6 @@ def _build_quo_toolset():
 
         if ctx.tool_call_approved:
             # Re-evaluate the contact and group gates after the approval delay.
-            # Only external sends can pause, so never switch to the AI line.
             invalidate_contact_cache()
 
         # ---- Group send path ----
@@ -832,7 +843,7 @@ def _build_quo_toolset():
             # Conditional approval: any external recipient requires HITL.
             if include_chat_link and group.has_external:
                 return "Blocked: include_chat_link is for internal team recipients."
-            if ctx.tool_call_approved and group.all_internal:
+            if not review_sms(ctx, group.all_internal):
                 return "Blocked: the approved SMS group changed lines. Review the recipients again."
             if group.has_external and not ctx.tool_call_approved:
                 raise ApprovalRequired()
@@ -908,7 +919,7 @@ def _build_quo_toolset():
         # Conditional approval: external recipients require HITL
         if include_chat_link and not routing.is_internal:
             return "Blocked: include_chat_link is for internal team recipients."
-        if ctx.tool_call_approved and routing.is_internal:
+        if not review_sms(ctx, routing.is_internal):
             return "Blocked: the approved SMS contact changed lines. Review the recipient again."
         if not routing.is_internal and not ctx.tool_call_approved:
             raise ApprovalRequired()

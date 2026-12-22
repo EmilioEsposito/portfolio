@@ -47,3 +47,7 @@ class SerniaDeps:
     relay_request: dict | None = None
     relay_reply_submitted: bool = False
     relay_targets: dict[str, dict] = field(default_factory=dict)
+    # Set by the scheduler and restored from a claimed approval, never tool arguments.
+    scheduled_inbox: bool = False
+    inbox_sms_internal: dict[str, bool] = field(default_factory=dict)
+    inbox_workspace_changed: bool = False

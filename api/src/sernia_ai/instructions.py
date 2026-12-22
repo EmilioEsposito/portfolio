@@ -18,6 +18,7 @@ from sernia_mcp.core.message_templates import GUIDANCE as TEMPLATE_GUIDANCE
 from sernia_mcp.core.skills import MEMORY_URI, Knowledge, read_memory
 
 from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.inbox_policy import INBOX_INSTRUCTIONS
 from api.src.sernia_ai.tools import local_mcp
 
 # Filetree is uncurated — keep capped to avoid noise. MEMORY.md is the agent's
@@ -284,6 +285,7 @@ def inject_context(ctx: RunContext[SerniaDeps]) -> str:
         f"Speaking with {ctx.deps.user_name} ({ctx.deps.user_email}) via {ctx.deps.modality}. "
         f"When creating calendar events, always include {ctx.deps.user_email} as an attendee unless told otherwise.\n"
         f"This conversation's deeplink: {deeplink}"
+        + (INBOX_INSTRUCTIONS if getattr(ctx.deps, "scheduled_inbox", False) else "")
     )
 
 

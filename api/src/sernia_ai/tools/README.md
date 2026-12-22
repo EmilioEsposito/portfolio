@@ -2,6 +2,15 @@
 
 Agent tools for the Sernia AI assistant. Each module exposes a toolset consumed by the main agent.
 
+The approval tables below describe team-initiated calls. For
+[scheduled inbox checks](../triggers/README.md#scheduled-inbox-approvals),
+[`InboxPolicy`](../inbox_policy.py) runs before provider dispatch, including
+local MCP. New tools require review by default. A few tools perform their own
+review after validating recipients or preparing an exact effect. A reviewed SMS
+cannot switch between the internal and external lines. Tools that can persist
+changes also wait, including `run_sql`, `load_dataset` and `showings_read`
+when it may create a thread link.
+
 ## In-process MCP tools
 
 Sernia AI and the [private HTTP connector](../../../../apps/sernia_mcp/README.md)
@@ -250,8 +259,7 @@ One-time scheduled SMS and email delivery via APScheduler date trigger.
 |------|----------|-------------|
 | `trigger_escalation` | No | Trigger the Twilio Studio Flow escalation: an immediate phone call to the escalation contacts (Emilio + Peppino, resolved from the contacts DB) from the dedicated Twilio number that bypasses Do Not Disturb. Registered on the agent with the `emergency` prefix, so the model sees it as `emergency_trigger_escalation`. |
 
-Deliberately **not** behind HITL approval — the tool exists to reach a human
-immediately when nobody is watching, so an approval gate would defeat it. The
+Only a scheduled inbox check needs approval to call this tool. The
 tool docstring carries strict use criteria (fires/floods/break-ins yes;
 lockouts/outages/drips no), the message is capped at 500 chars, and every call
 logs the conversation ID + message to Logfire. The underlying flow execution is
@@ -312,8 +320,8 @@ sentence added it was a table in nine runs of ten and an HTML list in the other.
 
 `save_email_draft` (the model sees `google_save_email_draft`) saves an email in
 Gmail Drafts through `gmail/service.save_draft`, for a person to review and send
-from Gmail. It never asks for HITL approval, for any recipient: a draft reaches
-nobody until a person sends it, and it can be edited or discarded in Gmail.
+from Gmail. A new draft reaches nobody until a person sends it. A scheduled
+inbox check needs approval to replace an existing draft.
 
 | Case | Where the draft is saved |
 |------|--------------------------|

@@ -105,6 +105,14 @@ async def history(subject: str | None = None):
 @pytest.mark.usefixtures("on_file")
 class TestTypedFieldsAreSavedAtOnce:
     @pytest.mark.asyncio
+    async def test_a_scheduled_inbox_check_needs_review_even_for_rent(self):
+        caller = ctx()
+        caller.deps.scheduled_inbox = True
+        with pytest.raises(ApprovalRequired):
+            await tools.rental_listing_update(caller, unit="12-A", asking_rent=1600)
+        assert (await unit("12-A")).asking_rent == 1500
+
+    @pytest.mark.asyncio
     async def test_marking_a_unit_rented(self):
         said = await tools.rental_listing_update(
             ctx(), unit="12-a ", off_market_on=date(2027, 6, 1)
