@@ -42,9 +42,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sernia_mcp.request_limits import DEFAULT_BODY_BYTES, RequestBodyLimit
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.types import Scope
 
-from api.src.portfolio.public_ai_guard import PublicAIGuard
+from api.src.portfolio.public_ai_guard import PUBLIC_PATHS, PublicAIGuard
 from api.src.utils.automation import background_automation_enabled
 
 logfire.info("STARTUP1")
@@ -64,7 +66,7 @@ from api.src.clickup.service import register_clickup_apscheduler_jobs
 from api.src.contact.routes import router as contact_router
 from api.src.cron import router as cron_router
 from api.src.google.common.routes import router as google_router
-from api.src.open_phone.routes import router as open_phone_router
+from api.src.open_phone import routes as open_phone_routes
 from api.src.push.routes import router as push_router
 from api.src.rental_listings.routes import router as rental_listings_router
 from api.src.schedulers.routes import router as schedulers_router
@@ -341,8 +343,27 @@ _untraced_urls = [
 ]
 logfire.instrument_fastapi(app, excluded_urls=",".join(url for url in _untraced_urls if url))
 
+
+def _request_body_limit(scope: Scope) -> int | None:
+    path = scope["path"]
+    if path == "/api/open_phone/webhook":
+        # The webhook answers unsupported methods with 405 without reading.
+        return open_phone_routes.MAX_WEBHOOK_BYTES if scope["method"] == "POST" else None
+    if scope["method"] == "POST":
+        # PublicAIGuard owns demo budgets. Staff chat reads attachments only
+        # after authentication and enforces its own 16 MiB / 15 second limit.
+        if path.rstrip("/") in PUBLIC_PATHS or path == "/api/sernia-ai/chat":
+            return None
+        if path == agent_messaging_callbacks.prefix + "/events":
+            return 8192
+    if path.startswith("/api" + showing_bookings_public_router.prefix + "/"):
+        return 32 * 1024
+    return DEFAULT_BODY_BYTES
+
+
 # --- Middleware Registration ---
 app.add_middleware(PublicAIGuard)
+app.add_middleware(RequestBodyLimit, limit=_request_body_limit)
 
 is_hosted = len(os.getenv("RAILWAY_ENVIRONMENT_NAME", "")) > 0
 
@@ -380,7 +401,7 @@ app.include_router(agent_conversations_router, prefix="/api/sernia-ai")
 app.include_router(zillow_leads_router, prefix="/api")
 app.include_router(zillow_leads_inbox_router, prefix="/api")
 app.include_router(team_tasks_router, prefix="/api")
-app.include_router(open_phone_router, prefix="/api")
+app.include_router(open_phone_routes.router, prefix="/api")
 app.include_router(cron_router, prefix="/api")
 app.include_router(google_router, prefix="/api")
 app.include_router(push_router, prefix="/api")

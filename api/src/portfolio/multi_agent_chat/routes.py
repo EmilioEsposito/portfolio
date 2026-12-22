@@ -18,6 +18,7 @@ from api.src.portfolio.multi_agent_chat.graph import (
     MultiAgentState,
     multi_agent_graph,
 )
+from api.src.portfolio.public_ai_guard import read_public_body
 from api.src.portfolio.swagger_schema import expand_json_schema
 
 router = APIRouter(prefix="/multi-agent-chat", tags=["ai"])
@@ -160,7 +161,7 @@ async def multi_agent_chat(request: Request) -> Response:
     logfire.info("CLASSIC LOGGER: Multi-agent chat request using Graph Beta API")
 
     # Read and sanitize request body to prevent SSRF attacks via document-url parts
-    request_json = await request.json()
+    request_json = await read_public_body(request)
     sanitized_json = sanitize_request_json(request_json)
     # Replace request body so downstream agents (VercelAIAdapter) use sanitized version
     request._body = json.dumps(sanitized_json).encode()

@@ -11,6 +11,23 @@ import httpx
 import pytest
 
 
+@pytest.mark.parametrize("path", ["/mcp", "/register", "/token"])
+async def test_connector_rejects_large_uploads_before_parsing(monkeypatch, path):
+    from sernia_mcp import request_limits
+    from sernia_mcp.app import app as application
+
+    monkeypatch.setattr(request_limits, "DEFAULT_BODY_BYTES", 4)
+
+    async def chunks():
+        yield b"1234"
+        yield b"5"
+        pytest.fail("The connector continued reading an oversized upload")
+
+    transport = httpx.ASGITransport(app=application)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.post(path, content=chunks())).status_code == 413
+
+
 @pytest.mark.asyncio
 async def test_mcp_endpoint_no_redirect_on_canonical_path():
     """``POST /mcp`` must respond directly (not 307) — Claude posts there.
