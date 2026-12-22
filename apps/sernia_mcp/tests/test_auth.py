@@ -47,6 +47,42 @@ def test_allows_uppercase_and_whitespace():
     assert require_allowed_email_domain(ctx) is True
 
 
+@pytest.mark.parametrize(
+    "email,allowed",
+    [
+        ("staff+ops@serniacapital.com", True),
+        ("staff+clerk_test@serniacapital.com", False),
+        (" Staff+CLERK_TEST_123@SerniaCapital.com ", False),
+    ],
+)
+async def test_clerk_identity_on_tools_and_resources(monkeypatch, email, allowed):
+    from sernia_mcp.auth import SerniaAuthMiddleware, require_allowed_email_domain
+
+    token = _FakeToken(claims={"email": email, "email_verified": True})
+    monkeypatch.setattr("fastmcp.server.middleware.authorization.get_access_token", lambda: token)
+    monkeypatch.setattr("sernia_mcp.auth.get_access_token", lambda: token)
+    middleware = SerniaAuthMiddleware(auth=require_allowed_email_domain)
+    server = SimpleNamespace(get_tool=AsyncMock(), get_resource=AsyncMock())
+    for check, target in [
+        (middleware.on_call_tool, {"name": "example"}),
+        (middleware.on_call_tool, {"name": "abc123def456_confirm_send_sms"}),
+        (middleware.on_read_resource, {"uri": "file:///example.md"}),
+        (middleware.on_read_resource, {"uri": "ui://prefab/tool/abc123/renderer.html"}),
+    ]:
+        context = SimpleNamespace(
+            message=SimpleNamespace(meta=None, **target),
+            fastmcp_context=SimpleNamespace(fastmcp=server),
+        )
+        dispatch = AsyncMock()
+        if allowed:
+            await check(context, dispatch)
+            dispatch.assert_awaited_once_with(context)
+        else:
+            with pytest.raises(AuthorizationError, match="staff email"):
+                await check(context, dispatch)
+            dispatch.assert_not_called()
+
+
 def test_rejects_external_domain():
     from sernia_mcp.auth import require_allowed_email_domain
 

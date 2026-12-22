@@ -514,7 +514,11 @@ class TestCaller:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("email", "status"),
-        [("pat@gmail.com", "verified"), ("pat@serniacapital.com", "unverified")],
+        [
+            ("pat@gmail.com", "verified"),
+            ("pat@serniacapital.com", "unverified"),
+            ("pat+CLERK_TEST_123@serniacapital.com", "verified"),
+        ],
     )
     async def test_the_user_must_have_a_verified_sernia_email(self, clerk, email, status):
         clerk.users.get_async.return_value = self.user(email=email, status=status)

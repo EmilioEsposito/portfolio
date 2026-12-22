@@ -6,6 +6,7 @@ from typing import Annotated, Any
 import logfire
 from clerk_backend_api import AuthenticateRequestOptions, Clerk, RequestState, Session, User
 from fastapi import Depends, HTTPException, Request, status
+from sernia_mcp.core.identity import is_clerk_test_email
 
 # Initialize Clerk client
 clerk_secret_key = os.getenv("CLERK_SECRET_KEY")
@@ -114,18 +115,29 @@ async def get_auth_user(request: Request) -> User:
 AuthUser = Annotated[User, Depends(get_auth_user)]
 
 
+def verified_domain_email(user: User, domain: str) -> str | None:
+    """Select a verified mailbox only for accounts without a verified test alias.
+
+    A second sign-in address authenticates the same account. Check all of them
+    even when the first one already matches the team domain.
+    """
+    match = None
+    for address in user.email_addresses or []:
+        if getattr(getattr(address, "verification", None), "status", None) != "verified":
+            continue
+        email = address.email_address
+        if is_clerk_test_email(email):
+            return None
+        if match is None and email.endswith(domain):
+            match = email
+    return match
+
+
 def _require_verified_domain(user: User, domain: str) -> User:
     """``user`` if they have a verified email at ``domain``, otherwise 401."""
-    for email in user.email_addresses:
-        if (
-            email.email_address.endswith(domain)
-            and email.verification
-            and email.verification.status == "verified"
-        ):
-            logfire.info(
-                f"User {user.id} successfully verified for domain '{domain}' with email: {email.email_address}."
-            )
-            return user
+    if verified_domain_email(user, domain):
+        logfire.info(f"User {user.id} successfully verified for domain '{domain}'.")
+        return user
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail=f"User is not authorized to access this resource. Please use a verified {domain} email.",
