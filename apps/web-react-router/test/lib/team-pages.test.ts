@@ -32,6 +32,7 @@ test("the guard waits for Clerk, then lets in a verified @serniacapital.com addr
   // Signed in, but the user's addresses have not loaded yet.
   assert.equal(teamAccess({ authLoaded: true, signedIn: true, emails: undefined }), "loading");
   assert.equal(teamAccess({ authLoaded: true, signedIn: true, emails: [verified("ana@serniacapital.com")] }), "allowed");
+  assert.equal(teamAccess({ authLoaded: true, signedIn: true, emails: [verified("ana+ops@serniacapital.com")] }), "allowed");
   assert.equal(teamAccess({ authLoaded: true, signedIn: true, emails: [verified("Ana@SerniaCapital.com ")] }), "allowed");
   assert.equal(
     teamAccess({ authLoaded: true, signedIn: true, emails: [verified("ana@example.com"), verified("ana@serniacapital.com")] }),
@@ -43,6 +44,8 @@ test("the guard waits for Clerk, then lets in a verified @serniacapital.com addr
     [{ address: "ana@serniacapital.com", verified: false }],
     [verified("ana@serniacapital.com.example.com")],
     [verified("ana@notserniacapital.com")],
+    [verified("ana+clerk_test@serniacapital.com")],
+    [verified("ana@serniacapital.com"), verified("ana+CLERK_TEST_123@serniacapital.com")],
   ]) {
     assert.equal(teamAccess({ authLoaded: true, signedIn: true, emails }), "wrong-account", JSON.stringify(emails));
   }

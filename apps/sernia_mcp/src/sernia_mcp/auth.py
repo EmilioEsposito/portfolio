@@ -34,6 +34,7 @@ from fastmcp.utilities.authorization import AuthContext, run_auth_checks
 from fastmcp.utilities.components import FastMCPComponent
 
 from sernia_mcp.config import ALLOWED_EMAIL_DOMAINS, local_auth_bypass_enabled
+from sernia_mcp.core.identity import is_clerk_test_email
 
 
 def require_allowed_email_domain(ctx: AuthContext) -> bool:
@@ -44,8 +45,8 @@ def require_allowed_email_domain(ctx: AuthContext) -> bool:
     provider is accidentally omitted by a future caller.
 
     Raises:
-        AuthorizationError: when the token has no email claim, or when the
-            email's domain is not in ``ALLOWED_EMAIL_DOMAINS``.
+        AuthorizationError: when the token has no usable email claim, uses
+            a test address, or is outside ``ALLOWED_EMAIL_DOMAINS``.
     """
     token = ctx.token
     if token is None:
@@ -59,6 +60,8 @@ def require_allowed_email_domain(ctx: AuthContext) -> bool:
     email = email.strip().lower()
     if "@" not in email:
         raise AuthorizationError(f"malformed email claim: {email!r}")
+    if is_clerk_test_email(email):
+        raise AuthorizationError("a staff email address is required")
     domain = email.rsplit("@", 1)[1]
     if domain not in ALLOWED_EMAIL_DOMAINS:
         raise AuthorizationError(f"access denied: email domain {domain!r} is not in the allowlist")
@@ -82,10 +85,14 @@ class SerniaAuthMiddleware(AuthMiddleware):
     UI). User-defined resources use ``file://``, ``https://``, ``data://``,
     etc., so bypassing the ``get_resource`` precheck for ``ui://`` URIs
     doesn't widen the trust boundary — those URIs aren't user-addressable
-    surface anyway. The tool call that produced the renderer URI has already
-    passed the email-domain authorization check via the same middleware's
-    ``on_call_tool`` hook.
+    surface anyway. We still check the caller's identity on every read.
     """
+
+    async def _authorize_app_request(self) -> None:
+        """Check identity when FastMCP cannot resolve a component before dispatch."""
+        ctx = AuthContext(token=get_access_token(), component=cast(FastMCPComponent, None))
+        if not await run_auth_checks(self.auth, ctx):
+            raise AuthorizationError("insufficient permissions")
 
     async def on_read_resource(
         self,
@@ -93,6 +100,7 @@ class SerniaAuthMiddleware(AuthMiddleware):
         call_next: CallNext[mt.ReadResourceRequestParams, ResourceResult],
     ) -> ResourceResult:
         if str(context.message.uri).startswith("ui://"):
+            await self._authorize_app_request()
             return await call_next(context)
         return await super().on_read_resource(context, call_next)
 
@@ -117,15 +125,6 @@ class SerniaAuthMiddleware(AuthMiddleware):
         in ``call_next`` resolves and routes via the hash.
         """
         if parse_hashed_backend_name(context.message.name) is not None:
-            token = get_access_token()
-            # No component to resolve here — the hashed dispatcher in
-            # ``call_next`` does that. The check function (require_allowed_email_domain)
-            # only inspects ``ctx.token``; the cast keeps ty happy.
-            ctx = AuthContext(token=token, component=cast(FastMCPComponent, None))
-            if not await run_auth_checks(self.auth, ctx):
-                raise AuthorizationError(
-                    f"Authorization failed for app tool '{context.message.name}': "
-                    "insufficient permissions"
-                )
+            await self._authorize_app_request()
             return await call_next(context)
         return await super().on_call_tool(context, call_next)
