@@ -170,6 +170,39 @@ async def test_a_number_held_by_anyone_but_a_lead_is_left_alone(role, company):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("company", [QUO_INTERNAL_COMPANY, "  ＳERNIA   capital LLC  "])
+async def test_lead_writes_leave_internal_companies_alone(company):
+    # Both booking jobs and old Zillow jobs pass through these same builders.
+    store = StandInLeadContacts()
+    person = person_of(claimed(unit=f"{company}-01"))
+    assert new_contact(person) is None
+    assert filled_in(lead(), person) is None
+    assert (await lead_contacts.sync(person, store)).result == "left_alone"
+    store.add(lead())
+    assert (await lead_contacts.sync(person, store)).result == "left_alone"
+
+    staff_lead = lead(company=company)
+    store.add(staff_lead)
+    ordinary = person_of(claimed())
+    assert filled_in(staff_lead, ordinary) is None
+    assert (await lead_contacts.sync(ordinary, store)).result == "left_alone"
+    assert (store.created, store.updated) == ([], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"company": QUO_INTERNAL_COMPANY}, {"role": "Tenant"}])
+async def test_lead_is_checked_again_on_the_fresh_read(monkeypatch, change):
+    from unittest.mock import AsyncMock
+
+    store = StandInLeadContacts()
+    store.add(lead())
+    monkeypatch.setattr(store, "get", AsyncMock(return_value=lead(**change)))
+
+    assert (await lead_contacts.sync(person_of(claimed()), store)).result == "left_alone"
+    assert (store.created, store.updated) == ([], [])
+
+
+@pytest.mark.asyncio
 async def test_a_new_number_is_made_and_a_second_time_finds_it():
     store = StandInLeadContacts()
     person = person_of(claimed())
@@ -462,6 +495,20 @@ class Quo:
 
 
 @pytest.mark.asyncio
+async def test_the_writer_refuses_a_reserved_company_before_http(monkeypatch):
+    quo = Quo()
+    monkeypatch.setattr(quo_lead_contacts, "_client", quo.client)
+    payload = new_contact(person_of(claimed()))
+    payload["defaultFields"]["company"] = QUO_INTERNAL_COMPANY.swapcase()
+    with pytest.raises(ContactsUnavailable) as created:
+        await QuoLeadContacts().create(payload)
+    with pytest.raises(ContactsUnavailable) as updated:
+        await QuoLeadContacts().update("CTexisting", payload)
+    assert not created.value.retryable and not updated.value.retryable
+    assert quo.requests == []
+
+
+@pytest.mark.asyncio
 async def test_the_writer_creates_and_updates_as_quo_documents(monkeypatch):
     quo = Quo(
         httpx.Response(201, json={"data": {"id": "CTnew"}}),
@@ -568,24 +615,40 @@ def world_day():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phone, queued", [("412-555-0131", True), (None, False)])
-async def test_the_lead_agents_outcome_with_a_number_queues_its_contact(
-    conversation_id, monkeypatch, phone, queued
+@pytest.mark.parametrize("action", ["reply", "no_reply", "escalate"])
+@pytest.mark.parametrize(
+    "phone, unit, expected",
+    [
+        (PHONE, " 324-a ", "324-A"),
+        (PHONE, "320-03", "320-03"),  # rented
+        (None, "324-A", None),
+        (PHONE, None, None),
+        (PHONE, "999-Z", None),
+        (PHONE, f" {QUO_INTERNAL_COMPANY.swapcase()} -01", None),
+    ],
+)
+async def test_lead_outcome_queues_only_a_known_unit(
+    conversation_id, monkeypatch, action, phone, unit, expected
 ):
     from unittest.mock import AsyncMock
 
     from api.src.tests.showing_helpers import clear_showing_data
     from api.src.tests.test_zillow_lead_handle import message, outcome, thread
-    from api.src.zillow_leads import handle
+    from api.src.zillow_leads import handle, listing_data
+    from api.src.zillow_leads.case import Listing, ListingData
 
     await clear_showing_data()
-    lead = {"name": "Quinn Example", "phone": phone, "unit": "324-11"}
+    data = ListingData(listings=[Listing(unit="324-A")], rented_units=["320-03"])
+    monkeypatch.setattr(listing_data, "load", AsyncMock(return_value=listing_data.Loaded(data)))
+    lead = {"name": "Quinn Example", "phone": phone, "unit": unit}
     monkeypatch.setattr(handle, "load_lead_thread", AsyncMock(return_value=thread(message(0))))
-    monkeypatch.setattr(handle, "respond", AsyncMock(return_value=outcome(lead=lead)))
+    monkeypatch.setattr(handle, "respond", AsyncMock(return_value=outcome(action, lead=lead)))
     try:
         await handle.handle_thread("T", conversation_id=conversation_id, metadata={})
-        keys = [job.key for job in await jobs()]
-        assert keys == ([f"thread:T:{lead_contacts.digest(PHONE)}"] if queued else [])
+        queued = [(job.key, job.unit) for job in await jobs()]
+        assert queued == (
+            [(f"thread:T:{lead_contacts.digest(PHONE)}", expected)] if expected else []
+        )
     finally:
         await clear_showing_data()
 

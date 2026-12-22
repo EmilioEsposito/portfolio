@@ -934,6 +934,15 @@ class TestVerifyInternalContact:
             assert contact["defaultFields"]["firstName"] == "John"
 
     @pytest.mark.asyncio
+    async def test_lead_cannot_grant_internal_access(self, monkeypatch):
+        from api.src.sernia_ai.triggers import ai_sms_event_trigger as trigger
+
+        fields = {"company": trigger.QUO_INTERNAL_COMPANY, "role": " LEAD "}
+        lookup = AsyncMock(return_value=[{"defaultFields": fields}])
+        monkeypatch.setattr(trigger, "find_contacts_by_phone", lookup)
+        assert await trigger._verify_internal_contact("+14155550100") is None
+
+    @pytest.mark.asyncio
     async def test_returns_none_for_external(self):
         fake_contact = {
             "defaultFields": {

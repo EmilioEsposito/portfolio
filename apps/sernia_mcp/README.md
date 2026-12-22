@@ -472,8 +472,8 @@ See the [Quo API changelog](https://www.quo.com/docs/mdx/api-reference/changelog
 
 Inbox sweeps scan both the shared tenant-facing line and the AI Intern line,
 label each conversation with its inbox, and fetch snippets from that same line.
-Direct history uses the sending convention: contacts whose company is
-`Sernia Capital LLC` use the AI line; other contacts use the shared line.
+Direct history follows the sending rules. Team contacts at `Sernia Capital LLC`
+use the AI line. Leads and other external contacts use the shared line.
 Thus Peppino task replies and AI-to-shared-team notifications are visible.
 Pass `inbox="team"` or `inbox="ai"` to inspect a listed conversation on that
 specific line, including older history on a contact’s other line.

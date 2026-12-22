@@ -38,6 +38,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from sernia_mcp.core.quo.recipients import is_internal_sms_contact
 
 from api.src.agent_conversations.identity import TRIGGER_BOT_ID
 from api.src.agent_conversations.models import (
@@ -191,8 +192,7 @@ async def _verify_internal_contact(phone: str) -> dict | None:
             return None
 
         for contact in contacts:
-            company = contact.get("defaultFields", {}).get("company", "") or ""
-            if company.strip().lower() == QUO_INTERNAL_COMPANY.lower():
+            if is_internal_sms_contact(contact, QUO_INTERNAL_COMPANY, inbound=True):
                 return contact
         return None
     except Exception:

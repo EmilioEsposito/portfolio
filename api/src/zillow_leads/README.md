@@ -62,9 +62,12 @@ that setting cannot be read, it is `NoTours`, which returns no open times and
 no booked showings. With the switch on, the booking service's open times and
 showings with room come through `tours_for_case` like any other source. Booking supplies a per-thread link for eligible units; without one, the policy tells the lead that the team will check and get
 back, and records a team note. With the switch off, a tour recorded in an
-outcome does not create a booking, phone contact, or calendar event. With it
-on, a sent reply that confirms a tour books it; see "Showings agreed by email"
-below.
+outcome does not create a booking or calendar event. With it on, a sent
+reply that confirms a tour books it. See "Showings agreed by email" below.
+
+Independently of the booking switch, any saved decision with a mobile number
+and a matching listed or rented unit queues a [Quo Lead contact](../showing_bookings/README.md#quo-lead-contacts).
+An unrecognized unit skips the contact and leaves reply handling unchanged.
 
 ### What the case knows about showings
 
