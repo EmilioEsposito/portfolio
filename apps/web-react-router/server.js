@@ -112,15 +112,17 @@ export async function proxyToBackend(req, res, targetUrl, logTag) {
   const loggedRequest = `${req.method} ${pathForLog(req.originalUrl)}`;
   console.log(`[${logTag}] ${loggedRequest}`);
 
-  // Keep aligned with PublicAIGuard.PUBLIC_PATHS. Operational conversations
-  // deliberately keep draining after disconnect so persistence can finish.
-  const publicInferencePaths = new Set([
-    "/api/ai-demos/chat-emilio",
-    "/api/ai-demos/chat-weather",
-    "/api/ai-demos/multi-agent-chat",
-  ]);
+  // Match the decoded demo prefix used by the API, including encoded path
+  // segments. Operational conversations must keep draining for persistence.
   const pathname = req.originalUrl.split("?")[0].replace(/\/+$/, "");
-  const controller = req.method === "POST" && publicInferencePaths.has(pathname)
+  let demo = false;
+  try {
+    const upstreamPath = new URL(req.originalUrl, "http://proxy.local").pathname;
+    demo = decodeURIComponent(upstreamPath).startsWith("/api/ai-demos/");
+  } catch {
+    // Malformed URLs cannot name a valid demo endpoint.
+  }
+  const controller = req.method === "POST" && demo
     ? new AbortController() : undefined;
   let reader;
   const cancelPublicInference = () => {

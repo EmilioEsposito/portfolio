@@ -8,7 +8,10 @@ indented and in the model's font.
 import base64
 import email
 
-from api.src.google.gmail.content import email_body_html, plain_text_as_html
+import pytest
+from fastapi import HTTPException
+
+from api.src.google.gmail.content import email_body_html
 from api.src.google.gmail.service import create_message, create_reply_message
 
 # The shape of a leasing checklist Sernia AI sent, with made-up words.
@@ -110,12 +113,59 @@ def test_a_reply_is_sent_with_the_body_content_only():
     assert _html_part(raw) == email_body_html(PAGE)
 
 
-def test_html_with_nothing_in_its_body_falls_back_to_the_text():
-    raw = create_message(
-        "team@example.com",
-        "jane@example.com",
-        "Hello",
-        "Hi Jane",
+@pytest.mark.parametrize(
+    "html",
+    [
         "<html><head><style>p{}</style></head><body></body></html>",
+        "<!-- empty -->",
+        "  \t",
+        "<ol><li></li></ol>",
+        "<p>&nbsp;<br></p>",
+    ],
+)
+def test_an_empty_rich_message_cannot_switch_to_plain_text(html):
+    with pytest.raises(HTTPException) as error:
+        create_message("team@example.com", "jane@example.com", "Hello", "Other words", html)
+    assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<head><p>Hello</p><p>Jane</p>",
+        "<p>Hello</p><head><p>Jane</p>",
+        "<html><head><title>Title</title></head><body><p>Hello</p><p>Jane</p></body></html>",
+    ],
+)
+def test_only_the_rich_message_supplies_both_parts(html):
+    raw = create_message("team@example.com", "jane@example.com", "Notice", "Other words", html)
+    assert _html_part(raw) == "<p>Hello</p><p>Jane</p>"
+    plain, _ = email.message_from_bytes(base64.urlsafe_b64decode(raw["raw"])).get_payload()
+    assert plain.get_payload(decode=True).decode().split() == ["Hello", "Jane"]
+
+
+def test_rich_reply_preserves_links_lists_tables_and_quoted_mail():
+    html = (
+        '<p>See <a href="https://example.com/a?b=1&amp;c=2">the plan</a>.</p>'
+        '<ol start="3"><li>First <b>step</b></li><li>Next step</li></ol>'
+        "<table><tr><td>Unit</td><td>3</td></tr><tr><td>Floor</td><td>2</td></tr></table>"
+        "<blockquote>Forwarded message<br>From Pat<br>Monday at <i>noon</i>.</blockquote>"
     )
-    assert _html_part(raw) == plain_text_as_html("Hi Jane")
+    raw = create_reply_message(
+        "a@example.com",
+        "b@example.com",
+        "Re: Hi",
+        "Other words",
+        "<first@x>",
+        "<first@x>",
+        message_html=html,
+    )
+    msg = email.message_from_bytes(base64.urlsafe_b64decode(raw["raw"]))
+    plain = msg.get_payload()[0].get_payload(decode=True).decode()
+    assert msg["In-Reply-To"] == "<first@x>"
+    assert _html_part(raw) == html
+    assert "Other words" not in plain
+    assert "the plan" in plain and "https://example.com/a?b=1&c=2" in plain
+    assert "3. First step\n4. Next step" in plain
+    assert "Unit | 3" in plain and "Floor | 2" in plain
+    assert "> Forwarded message\n> From Pat\n> Monday at noon." in plain

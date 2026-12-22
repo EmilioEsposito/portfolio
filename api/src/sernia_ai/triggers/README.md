@@ -162,6 +162,31 @@ duplicate sends by the other.
 
 Uses `background_agent_runner.run_agent_for_trigger()` with the silent/alert pattern. When the agent uses the `NoAction` structured output, the shared pipeline persists the conversation but delivers nothing.
 
+### Scheduled inbox approvals
+
+The scheduled inbox check can read, save a **new** Gmail draft and create
+tasks. Before an automatic ClickUp or Quo task, the server checks the supplied
+Gmail message ID or Quo activity ID against records ingested in the last 36
+hours. It reserves one attempt per item across both providers in
+`auto_approved_sends`. A linked Quo activity must match that source. A
+different title, a later check or a missing checkpoint cannot renew the
+reservation. Missing, older, ambiguous or already attempted items wait for
+review. Check the task board before approving a retry, including after a
+provider timeout. Distinct source messages about one issue still need the
+skill's normal duplicate checks.
+
+Review is required for all other changes, including task edits, draft
+replacement, internal summaries, contact changes, calendar actions, escalation
+calls and every workspace write. This includes saving the check's own progress
+and outbound ledger. Until approved, a proposed checkpoint **has not advanced**.
+Pending actions appear in the team's approvals queue. Approving one action
+does not authorize new actions requested when the check continues.
+
+The server sets the policy on the scheduled run and restores it from the
+claimed approval. A new human chat turn follows the usual tool rules.
+The independent emergency dispatcher, fixed lease reminders, and Zillow
+agent keep their own delivery rules.
+
 ## Universal Kill Switch (`is_sernia_ai_enabled`)
 
 The `triggers_enabled` app setting in the DB acts as a universal kill switch for all **automated** agent runs. It prevents triggers from firing in lower environments (dev, PR envs) where webhooks or schedulers might still deliver events.

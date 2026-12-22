@@ -2,6 +2,15 @@
 
 Agent tools for the Sernia AI assistant. Each module exposes a toolset consumed by the main agent.
 
+The approval tables below describe team-initiated calls. For
+[scheduled inbox checks](../triggers/README.md#scheduled-inbox-approvals),
+[`InboxPolicy`](../inbox_policy.py) runs before provider dispatch, including
+local MCP. New tools require review by default. A few tools perform their own
+review after validating recipients or preparing an exact effect. A reviewed SMS
+cannot switch between the internal and external lines. Tools that can persist
+changes also wait, including `run_sql`, `load_dataset` and `showings_read`
+when it may create a thread link.
+
 ## In-process MCP tools
 
 Sernia AI and the [private HTTP connector](../../../../apps/sernia_mcp/README.md)
@@ -250,8 +259,7 @@ One-time scheduled SMS and email delivery via APScheduler date trigger.
 |------|----------|-------------|
 | `trigger_escalation` | No | Trigger the Twilio Studio Flow escalation: an immediate phone call to the escalation contacts (Emilio + Peppino, resolved from the contacts DB) from the dedicated Twilio number that bypasses Do Not Disturb. Registered on the agent with the `emergency` prefix, so the model sees it as `emergency_trigger_escalation`. |
 
-Deliberately **not** behind HITL approval — the tool exists to reach a human
-immediately when nobody is watching, so an approval gate would defeat it. The
+Only a scheduled inbox check needs approval to call this tool. The
 tool docstring carries strict use criteria (fires/floods/break-ins yes;
 lockouts/outages/drips no), the message is capped at 500 chars, and every call
 logs the conversation ID + message to Logfire. The underlying flow execution is
@@ -312,8 +320,8 @@ sentence added it was a table in nine runs of ten and an HTML list in the other.
 
 `save_email_draft` (the model sees `google_save_email_draft`) saves an email in
 Gmail Drafts through `gmail/service.save_draft`, for a person to review and send
-from Gmail. It never asks for HITL approval, for any recipient: a draft reaches
-nobody until a person sends it, and it can be edited or discarded in Gmail.
+from Gmail. A new draft reaches nobody until a person sends it. A scheduled
+inbox check needs approval to replace an existing draft.
 
 | Case | Where the draft is saved |
 |------|--------------------------|
@@ -381,16 +389,21 @@ the old showing, which sends the team's cancellation text for the old time.
 
 **Contract with the model.** Captured `print()` output, then the value of the last expression; `(no return value)` when there is neither; cut at `_OUTPUT_CAP` (5,000 characters) with `...(truncated)`. Every failure comes back as a `Code execution error: ...` string and nothing is raised into the run. Snippet errors read `ErrorType: message (line N)`.
 
-**What the code can reach.** Nothing is mounted and no `os=` handler is passed, so there is no filesystem (`open()` raises `PermissionError`), no environment variables, and no network or subprocess modules. Monty's standard-library subset is importable (`json`, `re`, `math`, `datetime`, `decimal`, `csv`, `collections`, `itertools`, `functools`, `random`, `hashlib`, `base64` and a few more); third-party packages, `zoneinfo` and `statistics` are not. The sandbox clock is UTC. The only host code it can call is the helper functions in `_EXTERNAL_FUNCTIONS` (`now_iso`, `hours_between`, `json_loads`, `re_findall`, `math_fn`, ...). Those date from 0.0.9 and are kept so existing skills keep working; they run in the API process, so keep them pure and never evaluate their arguments.
+**What the code can reach.** Nothing is mounted and no `os=` handler is passed, so there is no filesystem (`open()` raises `PermissionError`), no environment variables, and no network or subprocess modules. Monty's standard-library subset is importable (`json`, `re`, `math`, `datetime`, `decimal`, `csv`, `collections`, `itertools`, `functools`, `random`, `hashlib`, `base64` and a few more); third-party packages, `zoneinfo` and `statistics` are not. The sandbox clock is UTC.
+
+**Compatibility helpers.** Each fresh session loads `code_prelude.py` as a separate feed. Date, regex, math and JSON read helpers use Monty's standard library inside the worker and count against the snippet's execution and memory limits. Old skills can still call them without imports. `re_findall` and `json_loads` return Python representations as text.
+
+The legacy `json_dumps` accepts Python literal text, which needs `ast.literal_eval` outside Monty. The API suspends the snippet and passes bounded text over stdin to a one-shot, isolated Python interpreter running `literal_json_worker.py` with an empty environment. Only this conversion crosses the helper boundary. Non-literal text passes through unchanged. For native objects and loops, use `import json` and `json.dumps(obj)`.
 
 **Limits** (`_LIMITS`, per call):
 
 | Limit | Value | Why |
 |-------|-------|-----|
-| Execution time | 10 s | Snippets are millisecond jobs; a runaway loop ends in seconds. Time inside helpers and sleeps is not counted. |
-| Memory | 64 MiB heap | Far above what reshaping tool output needs; at most 4 workers, so 256 MiB worst case. |
+| Execution time | 10 s | Host calls and sleeps have separate limits. |
+| Memory | 64 MiB heap | Up to four Monty workers for 256 MiB of sandbox heaps. Each can wait for at most one literal conversion process at a time. |
 | Recursion depth | 1000 | Monty's default. |
-| Host round trips | 10,000 | Each helper call is one. Monty's default of 1000 would stop a per-row helper loop. |
+| Host round trips | 10,000 | Includes external calls, OS callbacks and name lookups. |
+| Literal conversion | 32 calls and 2 s total | Each process gets up to 64 KiB of input, 256 KiB of output and one CPU second. Linux also enforces a 64 MiB address-space limit. |
 | Total sleep | 5 s | `time.sleep()` is importable; a tool call has no reason to wait. |
 
 Host-side backstops on the pool: a call waits at most 10 s for a free worker, and a worker that has not answered for 30 s is killed.

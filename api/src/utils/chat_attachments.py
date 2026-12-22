@@ -140,9 +140,13 @@ def validate_chat_attachments(body: object) -> dict:
 async def read_chat_request(request: Request) -> dict:
     """Bound streaming input before JSON/base64 allocation, after route authentication."""
     raw = bytearray()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 15
     try:
-        async with asyncio.timeout(15):
+        async with asyncio.timeout_at(deadline):
             async for chunk in request.stream():
+                if loop.time() >= deadline:
+                    raise TimeoutError
                 if len(raw) + len(chunk) > MAX_REQUEST_BYTES:
                     raise HTTPException(413, "Chat request exceeds 16 MB.")
                 raw.extend(chunk)

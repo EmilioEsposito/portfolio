@@ -6,11 +6,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("dev_config", ROOT / "scripts/dev_config.py")
 config = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(config)
+
+
+def test_local_postgres_only_publishes_on_loopback():
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    assert compose["services"]["postgres"]["ports"] == ["127.0.0.1:5432:5432"]
 
 
 def test_railway_configuration_does_not_import_infrastructure_or_other_service_credentials():

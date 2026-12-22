@@ -9,6 +9,7 @@ import json
 import time
 from collections import deque
 
+from fastapi import HTTPException, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -22,6 +23,14 @@ PUBLIC_PATHS = frozenset(
     }
 )
 MAX_BODY = 24000
+_ADMITTED = "portfolio.public_ai_admitted"
+
+
+async def read_public_body(request: Request) -> dict:
+    """Only the guard can admit a request, regardless of how routing matched it."""
+    if request.scope.get(_ADMITTED) is not True:
+        raise HTTPException(404, "Not Found")
+    return await request.json()
 
 
 def validate_public_body(data: object) -> None:
@@ -69,11 +78,7 @@ class PublicAIGuard:
         self.active = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] != "http"
-            or scope.get("method") != "POST"
-            or scope["path"].rstrip("/") not in PUBLIC_PATHS
-        ):
+        if scope["type"] != "http" or scope.get("method") != "POST":
             await self.app(scope, receive, send)
             return
 
@@ -84,26 +89,39 @@ class PublicAIGuard:
                 headers={"Retry-After": "60"} if status == 429 else {},
             )(scope, receive, send)
 
-        body = bytearray()
-        try:
-            async with asyncio.timeout(10):
-                while True:
-                    event = await receive()
-                    if event["type"] == "http.disconnect":
-                        return
-                    body.extend(event.get("body", b""))
-                    if len(body) > MAX_BODY:
-                        await reject(413, "Request is too large.")
-                        return
-                    if not event.get("more_body"):
-                        break
-        except TimeoutError:
-            await reject(408, "Request timed out.")
+        path = scope["path"]
+        if path.rstrip("/") not in PUBLIC_PATHS:
+            if path.startswith("/api/ai-demos/"):
+                await reject(404, "Not Found")
+            else:
+                await self.app(scope, receive, send)
             return
+
+        body = bytearray()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 10
+        while True:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    event = await receive()
+                if loop.time() >= deadline:
+                    raise TimeoutError
+            except TimeoutError:
+                await reject(408, "Request timed out.")
+                return
+            if event["type"] == "http.disconnect":
+                return
+            chunk = event.get("body", b"")
+            if len(body) + len(chunk) > MAX_BODY:
+                await reject(413, "Request is too large.")
+                return
+            body.extend(chunk)
+            if not event.get("more_body"):
+                break
         try:
             data = json.loads(body)
             validate_public_body(data)
-        except (ValueError, TypeError, UnicodeDecodeError) as exc:
+        except (ValueError, TypeError, UnicodeDecodeError, RecursionError) as exc:
             await reject(400, str(exc)[:180])
             return
 
@@ -156,7 +174,7 @@ class PublicAIGuard:
 
         try:
             async with asyncio.timeout(60):
-                await self.app(scope, bounded_receive, tracked_send)
+                await self.app({**scope, _ADMITTED: True}, bounded_receive, tracked_send)
         except TimeoutError:
             if not started:
                 await reject(504, "This run took too long. Please try a shorter question.")

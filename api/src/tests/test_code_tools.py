@@ -203,8 +203,12 @@ async def test_days_between():
         ("json_loads('{\"a\": [1, 2]}')", "{'a': [1, 2]}"),
         ("json_dumps(\"{'a': 1}\")", '{"a": 1}'),
         ("json_dumps(json_loads('{\"a\": [1, 2]}'))", '{"a": [1, 2]}'),
+        ("json_dumps({'flag': True})", "{'flag': True}"),
+        ("convert = json_dumps\nconvert(\"{'flag': True}\")", '{"flag": true}'),
         ("re_findall(r'\\d+', 'a1b22')", "['1', '22']"),
+        ("re_findall(r'(?i)([a-z]+)(?=\\d)', 'One1 Two2')", "['One', 'Two']"),
         ("re_sub(r'\\s+', ' ', 'a   b')", "a b"),
+        (r"re_sub(r'(?P<n>\d+)', r'[\g<n>]', 'a12 b34')", "a[12] b[34]"),
         ('math_fn("sqrt", "144")', "12.0"),
         ('math_fn("pow", "2", "10")', "1024.0"),
     ],
@@ -224,20 +228,95 @@ async def test_now_iso_helper_returns_a_parseable_timestamp():
 
 @pytest.mark.asyncio
 async def test_helper_in_a_long_loop_stays_under_the_suspension_limit():
-    """Each helper call is a host round trip; Monty's default limit of 1000 would stop this."""
+    """Date helpers can still process long lists one row at a time."""
     code = "sum(int(days_between('2026-01-01', add_days('2026-01-01', str(i % 5)))) for i in range(1500))"
     assert await run_python(CTX, code) == "3000"
 
 
 @pytest.mark.asyncio
 async def test_json_dumps_helper_does_not_evaluate_code():
-    """json_dumps runs in the API process, so its argument must never be executed."""
+    """Non-literal strings pass through unchanged."""
     marker = "SERNIA_CODE_TOOL_EVAL_PROBE"
     os.environ.pop(marker, None)
     payload = f"__import__('os').environ.__setitem__('{marker}', '1')"
     result = await run_python(CTX, f"json_dumps({payload!r})")
     assert marker not in os.environ
     assert result == payload  # returned unchanged, as any non-literal string is
+
+
+@pytest.mark.asyncio
+async def test_only_literal_conversion_uses_the_host_and_rejects_large_inputs(monkeypatch):
+    assert set(code_tools._EXTERNAL_FUNCTIONS) == {"_literal_json"}
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Oversized text reached the literal worker")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected)
+    for code in ("json_dumps('x' * 65537)", "_literal_json('é' * 33000)"):
+        result = await run_python(CTX, code)
+        assert result.startswith(ERROR_PREFIX + "ValueError: json_dumps input exceeds")
+
+
+@pytest.mark.asyncio
+async def test_literal_worker_bounds_expanded_output():
+    # A control character occupies six bytes when escaped as JSON.
+    result = await run_python(CTX, r"""json_dumps("'" + "\x01" * 50000 + "'")""")
+    assert result.startswith(ERROR_PREFIX + "ValueError: json_dumps exceeded a resource limit")
+    assert await run_python(CTX, "json_dumps('True')") == "true"
+
+
+@pytest.mark.asyncio
+async def test_literal_call_limit_is_per_snippet(monkeypatch):
+    monkeypatch.setattr(code_tools, "_LITERAL_CALLS", 1)
+    result = await run_python(CTX, "json_dumps('1')\njson_dumps('2')")
+    assert result.startswith(ERROR_PREFIX + "ValueError: Too many json_dumps calls")
+    assert await run_python(CTX, "json_dumps('3')") == "3"
+
+
+@pytest.mark.asyncio
+async def test_literal_timeout_reaps_the_child(monkeypatch, tmp_path):
+    worker = tmp_path / "slow.py"
+    worker.write_text("import time\ntime.sleep(30)")
+    monkeypatch.setattr(code_tools, "_LITERAL_WORKER", worker)
+    monkeypatch.setattr(code_tools, "_LITERAL_TIMEOUT", 0.3)
+    start = asyncio.create_subprocess_exec
+    children = []
+
+    async def observe(*args, **kwargs):
+        assert kwargs["env"] == {}
+        assert args[1:3] == ("-I", "-S")
+        child = await start(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
+    result = await asyncio.wait_for(run_python(CTX, "json_dumps('1')"), timeout=3)
+    assert result.startswith(ERROR_PREFIX + "TimeoutError")
+    assert len(children) == 1 and children[0].returncode is not None
+    assert await run_python(CTX, "1 + 1") == "2"
+
+
+@pytest.mark.asyncio
+async def test_regex_helper_obeys_the_worker_heap_limit(monkeypatch):
+    monkeypatch.setitem(code_tools._LIMITS, "max_memory", 220_000)
+    result = await run_python(CTX, "re_sub('x', 'a' * 512, 'x' * 1000)")
+    assert result.startswith(ERROR_PREFIX + "MemoryError")
+    assert await run_python(CTX, "re_sub('x', 'a', 'xx')") == "aa"
+
+
+@pytest.mark.asyncio
+async def test_regex_work_uses_worker_time_and_leaves_the_event_loop_free(monkeypatch):
+    monkeypatch.setitem(code_tools._LIMITS, "max_feed_duration_secs", 0.2)
+    task = asyncio.create_task(
+        run_python(
+            CTX,
+            r"""while True:
+    re_findall(r'\d+', 'item 123')""",
+        )
+    )
+    await asyncio.sleep(0.025)
+    assert not task.done()
+    assert (await asyncio.wait_for(task, timeout=3)).startswith(ERROR_PREFIX + "TimeoutError")
 
 
 # ---------------------------------------------------------------------------
@@ -266,8 +345,9 @@ async def test_raised_exception_inside_function():
 
 @pytest.mark.asyncio
 async def test_error_in_helper_function_is_returned():
-    result = await run_python(CTX, 'parse_date("not a date")')
+    result = await run_python(CTX, 'x = 1\nparse_date("not a date")')
     assert result.startswith(ERROR_PREFIX + "ValueError")
+    assert result.endswith("(line 2)")
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +432,7 @@ async def test_worker_killed_mid_call_is_reported_and_replaced(monkeypatch):
         worker_pid = session.worker_pid
     assert worker_pid is not None
 
-    def kill_worker() -> int:
+    async def kill_worker() -> int:
         os.kill(worker_pid, signal.SIGKILL)
         return 1
 

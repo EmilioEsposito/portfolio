@@ -326,6 +326,40 @@ async def test_mail_writes_keep_delegation_and_gate_before_dispatch(actor, dispa
     assert dispatches == ["google_save_email_draft", "google_send_email", "google_send_email"]
 
 
+@pytest.mark.parametrize("selection", [frozenset(), local_mcp.GOOGLE_WRITES])
+async def test_rich_approval_reaches_gmail_only_with_the_reviewed_body(
+    actor, dispatches, monkeypatch, selection
+):
+    import email
+
+    from fastapi import HTTPException
+
+    from api.src.google.gmail import service
+
+    mailbox = MagicMock()
+    send = mailbox.users.return_value.messages.return_value.send
+    send.return_value.execute.return_value = {"id": "sent"}
+    monkeypatch.setattr(local_mcp, "ENABLED", selection)
+    monkeypatch.setattr(service, "get_gmail_service", lambda credentials: mailbox)
+    monkeypatch.setattr(
+        google,
+        "get_delegated_credentials",
+        lambda **kw: SimpleNamespace(scopes=["https://mail.google.com"]),
+    )
+    ctx = SimpleNamespace(deps=actor, tool_call_approved=True)
+    args = (ctx, ["person@example.org"], "Notice", "Other words")
+    with pytest.raises(HTTPException) as error:
+        await google.send_email(*args, body_html="<head><title>Empty</title></head>")
+    assert error.value.status_code == 422
+    send.assert_not_called()
+    await google.send_email(*args, body_html="<p>Reviewed</p>")
+    send.assert_called_once()
+    raw = base64.urlsafe_b64decode(send.call_args.kwargs["body"]["raw"])
+    parts = email.message_from_bytes(raw).get_payload()
+    assert [p.get_payload(decode=True).decode() for p in parts] == ["Reviewed", "<p>Reviewed</p>"]
+    assert dispatches == (["google_send_email"] * 2 if selection else [])
+
+
 async def test_no_provider_lookup_without_a_run(actor, monkeypatch):
     monkeypatch.setattr(local_mcp, "ENABLED", local_mcp.GOOGLE_READS | local_mcp.GOOGLE_WRITES)
     lookup = AsyncMock()

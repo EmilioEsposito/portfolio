@@ -388,12 +388,15 @@ async def create_task(
     due_date: str | None = None,
     custom_fields: list[dict] | None = None,
     assignee_ids: list[int] | None = None,
+    source_message_id: str | None = None,
 ) -> str:
     """Create a new task in a ClickUp list.
 
     Args:
         list_id: The list to create the task in (use list_clickup_lists to find IDs).
         name: Task name.
+        source_message_id: Scheduled inbox checks only. Original Gmail message ID or
+            Quo activity ID for duplicate prevention.
         description: Optional task description (supports markdown).
         status: Optional status string (e.g. "to do", "in progress").
         priority: Optional priority 1-4 (1=urgent, 2=high, 3=normal, 4=low).

@@ -13,6 +13,7 @@ from starlette.responses import Response
 
 from api.src.portfolio.chat_weather.agent import ChatContext, agent
 from api.src.portfolio.input_sanitization import sanitize_request_json
+from api.src.portfolio.public_ai_guard import read_public_body
 from api.src.portfolio.swagger_schema import expand_json_schema
 from api.src.utils.llm import demo_usage_limits
 
@@ -143,7 +144,7 @@ async def chat(request: Request) -> Response:
     logfire.info("Weather chat request using VercelAIAdapter")
 
     # Read and sanitize request body to prevent SSRF attacks via document-url parts
-    request_json = await request.json()
+    request_json = await read_public_body(request)
     sanitized_json = sanitize_request_json(request_json)
     # Replace request body so VercelAIAdapter uses sanitized version
     request._body = json.dumps(sanitized_json).encode()

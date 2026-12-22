@@ -65,6 +65,11 @@ class EscalationDelivery(Base):
     execution_sid: Mapped[str | None] = mapped_column(String, nullable=True)
     conflict_sid: Mapped[str | None] = mapped_column(String, nullable=True)
     last_error: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The call stays suppressed even if its staff text needs a retry.
+    sms_key: Mapped[str | None] = mapped_column(String(64), index=True, unique=True)
+    sms_state: Mapped[str | None] = mapped_column(String)
+    sms_attempts: Mapped[int | None] = mapped_column()
+    sms_message_id: Mapped[str | None] = mapped_column(String)
 
 
 class EscalationAttempt(Base):

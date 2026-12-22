@@ -387,8 +387,11 @@ cancellation by email. The outbox sends a calendar notice through the
 connection whose showings calendar the notice names.
 
 Access tokens are refreshed from the stored refresh token as needed and held in
-memory until a minute before they expire, never saved. Each read through Google
-saves `last_read_at`, `last_read_ok` and `last_error` on the row. When Google
+memory until a minute before they expire, never saved. Reads through Google
+save `last_read_at`, `last_read_ok` and `last_error` on the row. Availability
+checks save connection health in the background so the booking transaction
+never waits for a second database connection. A failed status update is logged
+and does not change availability. "Check now" waits for the update. When Google
 rejects the refresh token (`invalid_grant`: access removed in the Google
 account, or expired) the row becomes `lost` and an error-level log goes out,
 which the Logfire error alert picks up; its calendars then count as busy until
@@ -566,7 +569,10 @@ What other code calls:
 Every call takes `now`. Calendars come through
 `connections.calendar_for_connection`: one free/busy read per connection
 covers its agents, and the answer is kept in memory for 90 seconds per
-connection and set of calendars. A calendar that cannot be read makes its
+connection and set of calendars. Public list and detail pages release their
+database connections before calling Google and share a pending read of the
+same calendars. Booking still rechecks under the lock with fresh data.
+A calendar that cannot be read makes its
 agent count as busy, never free; it is logged at error level and the tab shows
 it.
 

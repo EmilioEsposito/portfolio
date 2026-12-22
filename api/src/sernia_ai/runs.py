@@ -144,9 +144,23 @@ async def finalize_run(
     """
     conversation_id = deps.conversation_id
     # Memory and notes the agent wrote during the run.
-    create_logged_task(commit_and_push(deps.workspace_path), name="git_sync")
+    if not deps.scheduled_inbox or deps.inbox_workspace_changed:
+        create_logged_task(commit_and_push(deps.workspace_path), name="git_sync")
 
     pending = extract_pending_approvals(result)
+    if deps.scheduled_inbox and pending:
+        approvals = getattr(result.output, "metadata", None) or {}
+        metadata = {
+            **(metadata or {}),
+            "scheduled_inbox_review": {
+                p["tool_call_id"]: approvals[p["tool_call_id"]]["inbox_sms_internal"]
+                for p in pending
+                if "inbox_sms_internal" in (approvals.get(p["tool_call_id"]) or {})
+            },
+        }
+    elif expected_run_id or (deps.scheduled_inbox and expected_decision_id):
+        # A later human turn may reuse this conversation and have its own approval.
+        metadata = {**(metadata or {}), "scheduled_inbox_review": None}
     if deps.relay_reply_submitted:
         metadata = {**(metadata or {}), "relay_reply_submitted": True}
     if any(p["tool_name"] == "agent_share" for p in pending):
