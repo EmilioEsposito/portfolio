@@ -99,6 +99,23 @@ async def test_tool_triggers_and_reports_success():
 
 
 @pytest.mark.asyncio
+async def test_tool_reports_staff_text_separately_from_call_acceptance():
+    report = DeliveryReport(
+        request_id="test",
+        recipients={"slug:staff": "suppressed"},
+        staff_sms={"slug:staff": "accepted"},
+    )
+    with patch(
+        "api.src.sernia_ai.tools.escalation_tools.trigger_twilio_escalation",
+        AsyncMock(return_value=report),
+    ):
+        result = await trigger_escalation(_make_ctx(), "Synthetic emergency")
+    assert "0 recipient(s) accepted by Twilio" in result
+    assert "Staff SMS: slug:staff: accepted" in result
+    assert "does not confirm human receipt" in result
+
+
+@pytest.mark.asyncio
 async def test_tool_reports_failure_when_no_calls_placed():
     with patch(
         "api.src.sernia_ai.tools.escalation_tools.trigger_twilio_escalation",

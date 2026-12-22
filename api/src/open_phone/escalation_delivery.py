@@ -14,6 +14,7 @@ takes its lease. After every attempt the wake-up is moved to the earliest
 import asyncio
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -22,16 +23,18 @@ from uuid import uuid4
 
 import httpx
 import logfire
-from pydantic import BaseModel
-from sqlalchemy import func, or_, select, update
+from pydantic import BaseModel, Field
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.apscheduler_service import wakeups
 from api.src.apscheduler_service.tracing import scheduled_job
+from api.src.contact.models import Contact
 from api.src.contact.service import get_contact_by_slug
 from api.src.database.database import AsyncSessionFactory
 from api.src.open_phone.models import EscalationAttempt, EscalationDelivery, EscalationRequest
+from api.src.open_phone.rate_limit import CONNECT_ERRORS
 from api.src.schedulers.job_info import JobInfo
 
 JOB_ID = "escalation-outbox"
@@ -49,6 +52,7 @@ CALL_COOLDOWN = timedelta(minutes=30)
 # Attempt outcomes where a call may have reached the phone.
 CALL_PLACED = ("sending", "accepted", "unknown")
 TERMINAL = {"accepted", "failed", "manual", "duplicate", "suppressed"}
+SMS_WAITING = ("pending", "retry", "sending")
 SID_PATTERN = re.compile(r"FN[0-9a-fA-F]{32}\Z")
 
 
@@ -63,6 +67,7 @@ def identity(key: str) -> str:
 class DeliveryReport(BaseModel):
     request_id: str
     recipients: dict[str, str]
+    staff_sms: dict[str, str] = Field(default_factory=dict)
 
     @property
     def accepted(self) -> int:
@@ -78,6 +83,7 @@ class Outcome:
     retry_after: float = 15
     http_status: int | None = None
     provider_code: int | None = None
+    staff_sms: str | None = None
 
 
 async def enqueue_assessment(session: AsyncSession, event: dict) -> str:
@@ -181,7 +187,9 @@ async def report(request_id: str) -> DeliveryReport:
             )
         ).all()
     return DeliveryReport(
-        request_id=request_id, recipients={r.recipient_key: r.state for r in rows}
+        request_id=request_id,
+        recipients={r.recipient_key: r.state for r in rows},
+        staff_sms={r.recipient_key: r.sms_state for r in rows if r.sms_state},
     )
 
 
@@ -381,8 +389,10 @@ class StudioClient:
         )
 
 
-async def called_recently(session: AsyncSession, delivery: EscalationDelivery) -> bool:
-    """Whether another delivery may have called this number within ``CALL_COOLDOWN``.
+async def recent_call(
+    session: AsyncSession, delivery: EscalationDelivery
+) -> EscalationRequest | None:
+    """The request that may have called this number within the cooldown.
 
     Runs inside the claim transaction just before a send. The advisory lock is
     per phone number and held until that transaction commits, so two requests
@@ -391,18 +401,193 @@ async def called_recently(session: AsyncSession, delivery: EscalationDelivery) -
     await session.execute(
         select(func.pg_advisory_xact_lock(func.hashtext(f"escalation-call:{delivery.recipient}")))
     )
-    placed = await session.scalar(
-        select(EscalationAttempt.id)
-        .join(EscalationDelivery, EscalationAttempt.delivery_id == EscalationDelivery.id)
+    return await session.scalar(
+        select(EscalationRequest)
+        .join(EscalationDelivery, EscalationDelivery.request_id == EscalationRequest.id)
+        .join(EscalationAttempt, EscalationAttempt.delivery_id == EscalationDelivery.id)
         .where(
             EscalationDelivery.recipient == delivery.recipient,
             EscalationDelivery.id != delivery.id,
             EscalationAttempt.started_at > utcnow() - CALL_COOLDOWN,
             EscalationAttempt.outcome.in_(CALL_PLACED),
         )
+        .order_by(EscalationAttempt.started_at.desc())
         .limit(1)
     )
-    return placed is not None
+
+
+def _incident(request: EscalationRequest) -> str | None:
+    """A burst from one sender in one thread is one incident for this call window."""
+    if request.event_payload:
+        sender = request.event_payload.get("from_number")
+        conversation = request.event_payload.get("conversation_id") or ""
+        if isinstance(sender, str) and re.fullmatch(r"\+[1-9][0-9]{7,14}", sender):
+            return f"quo:{sender}:{conversation}"
+    elif request.source_key.startswith("agent:"):
+        conversation, _, tool_call = request.source_key.removeprefix("agent:").rpartition(":")
+        if conversation.strip() and tool_call.strip():
+            return f"agent:{conversation}"
+    return None
+
+
+def _staff_recipient(row: EscalationDelivery) -> bool:
+    from api.src.open_phone.escalate import DEFAULT_ESCALATION_CONTACT_SLUGS
+
+    # Only the existing escalation contacts, at their frozen numbers. Never
+    # send to a caller-supplied destination, even if it looks like a staff number.
+    return row.recipient_key in {
+        f"slug:{slug}" for slug in DEFAULT_ESCALATION_CONTACT_SLUGS
+    } and bool(re.fullmatch(r"\+1[0-9]{10}", row.recipient or ""))
+
+
+async def _suppress_call(
+    session: AsyncSession,
+    row: EscalationDelivery,
+    request: EscalationRequest,
+    prior: EscalationRequest,
+) -> Outcome:
+    """Record suppression and reserve a distinct incident under the same per-phone lock."""
+    row.state = "suppressed"
+    row.lease_token = row.lease_until = None
+    row.last_error = "recipient_called_recently"
+    if _staff_recipient(row):
+        incident, previous = _incident(request), _incident(prior)
+        if not incident or not previous:
+            row.sms_state, row.last_error = "manual", "incident_identity_unavailable"
+        elif incident != previous:
+            key = identity(f"{prior.id}:{row.recipient}:{incident}")
+            exists = await session.scalar(
+                select(EscalationDelivery.id).where(EscalationDelivery.sms_key == key)
+            )
+            if not exists:
+                row.sms_key, row.sms_state = key, "pending"
+                row.next_attempt_at = utcnow()
+    return Outcome("suppressed", row.last_error, staff_sms=row.sms_state)
+
+
+async def _send_staff_sms(row: EscalationDelivery, request: EscalationRequest) -> Outcome:
+    from api.src.open_phone.service import send_message
+    from api.src.sernia_ai.config import QUO_SERNIA_AI_PHONE_ID
+
+    # Keep a single bounded text. No model supplies recipients or a sender.
+    text = " ".join((request.message_text or "").split())
+    if len(text) > 600:
+        text = text[:600] + "… [report shortened]"
+    try:
+        async with asyncio.timeout(45):
+            response = await send_message(
+                message=f"Emergency report {request.id[:12]} (call limit active). Check now.\n{text}",
+                to_phone_number=row.recipient,
+                from_phone_number=QUO_SERNIA_AI_PHONE_ID,
+            )
+    except CONNECT_ERRORS:
+        return Outcome("retry", "sms_connection_failed")
+    except Exception:
+        return Outcome("unknown", "sms_send_uncertain")
+    status = response.status_code
+    if status == 429:
+        return Outcome("retry", "sms_rate_limited", http_status=status)
+    if 400 <= status < 500 and status != 408:
+        return Outcome("failed", "sms_rejected", http_status=status)
+    if status in (200, 201, 202):
+        try:
+            data = response.json()["data"]
+            message_id = data["id"]
+            if isinstance(message_id, str) and re.fullmatch(r"AC[A-Za-z0-9]+", message_id):
+                if data.get("status") in ("failed", "undelivered"):
+                    return Outcome(
+                        "failed", "sms_not_delivered", sid=message_id, http_status=status
+                    )
+                return Outcome("accepted", sid=message_id, http_status=status)
+        except (ValueError, KeyError, TypeError):
+            pass
+    return Outcome("unknown", "sms_send_uncertain", http_status=status)
+
+
+async def process_staff_sms(delivery_id: str) -> None:
+    """One durable attempt. A lost response never authorizes another text."""
+    token, now = str(uuid4()), utcnow()
+    async with AsyncSessionFactory() as session, session.begin():
+        row = await session.scalar(
+            select(EscalationDelivery)
+            .where(
+                EscalationDelivery.id == delivery_id,
+                EscalationDelivery.state == "suppressed",
+                EscalationDelivery.sms_state.in_(SMS_WAITING),
+            )
+            .with_for_update()
+        )
+        if not row or row.next_attempt_at > now or (row.lease_until and row.lease_until > now):
+            return
+        request = await session.get(EscalationRequest, row.request_id)
+        if row.sms_state == "sending":
+            await session.execute(
+                update(EscalationAttempt)
+                .where(EscalationAttempt.id == row.lease_token)
+                .values(outcome="sms_unknown", finished_at=now)
+            )
+            row.sms_state, row.last_error = "unknown", "sms_send_interrupted"
+        elif request.expires_at <= now or (row.sms_attempts or 0) >= MAX_SEND_ATTEMPTS:
+            row.sms_state, row.last_error = "manual", "sms_retry_exhausted"
+        elif (
+            not _staff_recipient(row)
+            or not row.sms_key
+            or not _incident(request)
+            or os.getenv("RAILWAY_ENVIRONMENT_NAME") != "production"
+            or not await session.scalar(
+                select(Contact.id).where(
+                    Contact.slug == row.recipient_key.removeprefix("slug:"),
+                    Contact.phone_number == row.recipient,
+                )
+            )
+        ):
+            row.sms_state, row.last_error = "manual", "sms_not_permitted"
+        if row.sms_state in {"manual", "unknown"}:
+            row.lease_token = row.lease_until = None
+            logfire.error(
+                "Emergency staff SMS requires attention",
+                request_id=row.request_id,
+                delivery_id=row.id,
+                reason=row.last_error,
+            )
+            return
+        row.sms_state, row.sms_attempts = "sending", (row.sms_attempts or 0) + 1
+        row.lease_token, row.lease_until = token, now + timedelta(seconds=LEASE_SECONDS)
+        session.add(
+            EscalationAttempt(id=token, delivery_id=row.id, started_at=now, outcome="sms_sending")
+        )
+
+    outcome = await _send_staff_sms(row, request)
+    async with AsyncSessionFactory() as session, session.begin():
+        owned = await session.scalar(
+            select(EscalationDelivery)
+            .where(EscalationDelivery.id == row.id, EscalationDelivery.lease_token == token)
+            .with_for_update()
+        )
+        if not owned:
+            return
+        owned.sms_state, owned.sms_message_id = outcome.state, outcome.sid
+        owned.last_error = outcome.reason or "recipient_called_recently"
+        owned.lease_until = owned.lease_token = None
+        delay = min(120, 15 * 2 ** (row.sms_attempts - 1))
+        owned.next_attempt_at = min(utcnow() + timedelta(seconds=delay), request.expires_at)
+        await session.execute(
+            update(EscalationAttempt)
+            .where(EscalationAttempt.id == token)
+            .values(
+                finished_at=utcnow(),
+                outcome=f"sms_{outcome.state}",
+                http_status=outcome.http_status,
+            )
+        )
+    logger = logfire.error if outcome.state in {"failed", "unknown"} else logfire.info
+    logger(
+        "Emergency staff SMS outcome",
+        request_id=row.request_id,
+        delivery_id=row.id,
+        state=outcome.state,
+        reason=outcome.reason,
+    )
 
 
 async def process_delivery(delivery_id: str, studio: StudioClient) -> None:
@@ -506,8 +691,8 @@ async def process_delivery(delivery_id: str, studio: StudioClient) -> None:
                         current_request = await session.get(EscalationRequest, row.request_id)
                         if current_request.expires_at <= utcnow():
                             outcome = Outcome("manual", "delivery_deadline_exceeded")
-                        elif await called_recently(session, claimed):
-                            outcome = Outcome("suppressed", "recipient_called_recently")
+                        elif prior := await recent_call(session, claimed):
+                            outcome = await _suppress_call(session, claimed, current_request, prior)
                         else:
                             claimed.state = "sending"
                             claimed.attempts += 1
@@ -535,6 +720,21 @@ async def process_delivery(delivery_id: str, studio: StudioClient) -> None:
             else "retry"
         )
         outcome = Outcome(state, type(exc).__name__, conflict_sid=row.conflict_sid, retry_after=30)
+
+    if outcome.state == "suppressed":
+        # The claim transaction has committed the cap and any pending text
+        # together. A concurrent wake-up will use the same SMS lease.
+        logger = logfire.error if outcome.staff_sms else logfire.info
+        logger(
+            "Emergency call suppressed",
+            request_id=row.request_id,
+            delivery_id=row.id,
+            staff_sms=outcome.staff_sms,
+            reason=outcome.reason,
+        )
+        if outcome.staff_sms == "pending":
+            await process_staff_sms(row.id)
+        return
 
     async with AsyncSessionFactory() as session, session.begin():
         owned = await session.scalar(
@@ -581,6 +781,13 @@ async def process_delivery(delivery_id: str, studio: StudioClient) -> None:
     )
 
 
+def _waiting_deliveries() -> ColumnElement[bool]:
+    return or_(
+        EscalationDelivery.state.not_in(TERMINAL),
+        EscalationDelivery.sms_state.in_(SMS_WAITING),
+    )
+
+
 async def process_deliveries(request_id: str | None = None) -> None:
     from api.src.open_phone.escalate import (
         ESCALATE_FROM_NUMBER,
@@ -591,9 +798,9 @@ async def process_deliveries(request_id: str | None = None) -> None:
 
     async with AsyncSessionFactory() as session:
         query = (
-            select(EscalationDelivery.id)
+            select(EscalationDelivery.id, EscalationDelivery.state)
             .where(
-                EscalationDelivery.state.not_in(TERMINAL),
+                _waiting_deliveries(),
                 EscalationDelivery.next_attempt_at <= utcnow(),
                 or_(
                     EscalationDelivery.lease_until.is_(None),
@@ -605,12 +812,17 @@ async def process_deliveries(request_id: str | None = None) -> None:
         )
         if request_id:
             query = query.where(EscalationDelivery.request_id == request_id)
-        ids = (await session.scalars(query)).all()
+        due = (await session.execute(query)).all()
     async with httpx.AsyncClient(
         auth=(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN), timeout=20
     ) as client:
         studio = StudioClient(client, TWILIO_FLOW_ID, ESCALATE_FROM_NUMBER)
-        await asyncio.gather(*(process_delivery(i, studio) for i in ids))
+        await asyncio.gather(
+            *(
+                process_staff_sms(i) if state == "suppressed" else process_delivery(i, studio)
+                for i, state in due
+            )
+        )
 
 
 async def next_due_at() -> datetime | None:
@@ -636,7 +848,7 @@ async def next_due_at() -> datetime | None:
         deliveries = (
             await session.execute(
                 select(EscalationDelivery.next_attempt_at, EscalationDelivery.lease_until).where(
-                    EscalationDelivery.state.not_in(TERMINAL)
+                    _waiting_deliveries()
                 )
             )
         ).all()
@@ -683,7 +895,7 @@ RECOVERY_JOB_INFO = JobInfo(
     name="Emergency escalations: retry checks and calls",
     summary=(
         "Finishes the emergency check on texts to the team line, and the emergency phone "
-        "calls, when the first attempt did not complete."
+        "calls or staff alerts, when the first attempt did not complete."
     ),
     description=(
         "When a text arrives on the team's shared Quo line, the webhook saves it and at "
@@ -693,8 +905,9 @@ RECOVERY_JOB_INFO = JobInfo(
         "This job finishes that work when the first attempt did not. Each run takes up to "
         "10 texts whose check is still waiting or was cut off, and up to 20 calls Twilio "
         "has not yet accepted. It asks the model again (at most three tries per text), "
-        "starts the calls that are due, skips a contact already called in the last 30 "
-        "minutes, and looks up calls whose outcome is uncertain in Twilio instead "
+        "starts the calls that are due and keeps a 30-minute cap per phone. For a different "
+        "incident during that window, it texts the staff contact instead. It looks up "
+        "calls whose outcome is uncertain in Twilio instead "
         "of placing them a second time. Anything still not done ten minutes after the text "
         "arrived, or out of tries, is left for a person and logged as an error."
         "\n\n"
