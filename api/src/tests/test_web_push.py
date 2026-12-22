@@ -486,7 +486,13 @@ async def test_approval_route_skips_push_when_persistence_fails(monkeypatch):
         coro.close()
         return MagicMock()
 
-    monkeypatch.setattr(conversation_handler, "claim_conversation_decision", AsyncMock())
+    from api.src.sernia_ai.approval_claims import Decision
+
+    monkeypatch.setattr(
+        conversation_handler,
+        "claim_conversation_decision",
+        AsyncMock(return_value=Decision(id="web-decision", messages=[])),
+    )
     monkeypatch.setattr(conversation_handler, "capture_run_messages", FakeCaptureContext)
     monkeypatch.setattr(
         conversation_handler, "resume_with_approvals", AsyncMock(return_value=result)
@@ -499,7 +505,9 @@ async def test_approval_route_skips_push_when_persistence_fails(monkeypatch):
     monkeypatch.setattr(
         runs,
         "extract_pending_approvals",
-        MagicMock(return_value=[{"tool_name": "send_email", "args": {}}]),
+        MagicMock(
+            return_value=[{"tool_call_id": "next-call", "tool_name": "send_email", "args": {}}]
+        ),
     )
     monkeypatch.setattr(conversation_handler, "extract_tool_results", MagicMock(return_value={}))
     monkeypatch.setattr(runs, "create_logged_task", capture_task)
@@ -563,7 +571,13 @@ async def test_approval_route_schedules_response_preview_after_persistence(monke
 
         return completed()
 
-    monkeypatch.setattr(conversation_handler, "claim_conversation_decision", AsyncMock())
+    from api.src.sernia_ai.approval_claims import Decision
+
+    monkeypatch.setattr(
+        conversation_handler,
+        "claim_conversation_decision",
+        AsyncMock(return_value=Decision(id="web-decision", messages=[])),
+    )
     monkeypatch.setattr(conversation_handler, "capture_run_messages", FakeCaptureContext)
     monkeypatch.setattr(
         conversation_handler, "resume_with_approvals", AsyncMock(return_value=result)

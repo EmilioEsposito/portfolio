@@ -17,7 +17,9 @@ from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
 
 from api.src.apscheduler_service.service import get_scheduler
 from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
+from api.src.open_phone.service import invalidate_contact_cache
 from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.inbox_policy import review_sms
 from api.src.sernia_ai.tools.google_tools import resolve_email_routing
 from api.src.sernia_ai.tools.quo_tools import (
     _build_quo_client,
@@ -148,6 +150,9 @@ async def schedule_sms(
         context: Optional hidden context (same as send_sms).
     """
     logfire.info("schedule_sms called", to=to, send_at=str(send_at), timezone=timezone)
+    inbox = getattr(ctx.deps, "scheduled_inbox", False)
+    if inbox and ctx.tool_call_approved:
+        invalidate_contact_cache()
 
     # Resolve routing (same logic as send_sms)
     client = _build_quo_client()
@@ -160,6 +165,8 @@ async def schedule_sms(
         return routing
 
     # Same conditional approval as send_sms
+    if inbox and not review_sms(ctx, routing.is_internal):
+        return "Blocked: the approved SMS contact changed lines. Review the recipient again."
     if not routing.is_internal and not ctx.tool_call_approved:
         raise ApprovalRequired()
 

@@ -121,6 +121,7 @@ function getToolSummary(p: PendingApproval): string {
   if (p.toolName === "quo_create_contact") {
     return [p.args.first_name, p.args.last_name].filter(Boolean).join(" ");
   }
+  if (p.toolName === "quo_update_contact") return `Update ${p.args.id}`;
   // For email tools, show recipient
   if (p.args?.to) {
     const to = Array.isArray(p.args.to) ? p.args.to.join(", ") : p.args.to;
@@ -193,11 +194,12 @@ export function ToolApprovalCard({
   const pendingList = allPending && allPending.length > 0 ? allPending : [pending];
   const hasMultiple = pendingList.length > 1;
   const agentReview = !hasMultiple && pending.toolName === "agent_share";
-  const internalContact = !hasMultiple && pending.toolName === "quo_create_contact";
+  const createContact = !hasMultiple && pending.toolName === "quo_create_contact";
+  const updateContact = !hasMultiple && pending.toolName === "quo_update_contact";
   const approvedLabel = agentReview
     ? (pending.args.action === "reply" ? "Confirm reply" :
       pending.args.action === "send" ? "Confirm message" : "Confirm board update")
-    : internalContact ? "Create internal contact" : "Approve";
+    : createContact ? "Create contact" : updateContact ? "Update contact" : "Approve";
 
   // Track individual decisions for each pending approval
   const [decisions, setDecisions] = useState<Record<string, ApprovalItemDecision>>(() => {
@@ -396,7 +398,7 @@ export function ToolApprovalCard({
             {processing ? "Processing..." : hasMultiple ? "Submit Decisions"
               : !allDecided ? "Choose Action"
               : decisions[pending.toolCallId]?.approved ? approvedLabel
-              : agentReview || internalContact ? "Confirm denial" : "Deny"}
+              : agentReview || createContact || updateContact ? "Confirm denial" : "Deny"}
           </Button>
         </div>
       </CardContent>
@@ -557,10 +559,11 @@ function ApprovalItem({
         )}
       </button>
 
-      {item.toolName === "quo_create_contact" && (
+      {(item.toolName === "quo_create_contact" || item.toolName === "quo_update_contact") && (
         <div className="space-y-1 px-3 pb-2 text-sm [overflow-wrap:anywhere]">
-          <p className="font-medium">This internal contact may gain access to Sernia AI by SMS.</p>
-          <p>{item.args.company}</p>
+          <p className="font-medium">If the company is internal, every number on this contact may gain access to Sernia AI by SMS.</p>
+          {item.toolName === "quo_update_contact" && <p>Contact ID · {item.args.id}</p>}
+          <p>Company · {item.args.company ?? (item.toolName === "quo_update_contact" ? "Unchanged" : "None")}</p>
           {Array.isArray(item.args.phone_numbers) && item.args.phone_numbers.length > 0 ? (
             <>
               <p>Verify every number before approving.</p>
@@ -570,7 +573,9 @@ function ApprovalItem({
                 ))}
               </ul>
             </>
-          ) : <p>No phone numbers included.</p>}
+          ) : item.toolName === "quo_update_contact" && item.args.phone_numbers == null
+            ? <p>Phone numbers unchanged. Verify the existing numbers in Quo before approving.</p>
+            : <p>No phone numbers included.</p>}
         </div>
       )}
       {/* Expanded content */}

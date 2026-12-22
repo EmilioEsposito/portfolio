@@ -97,6 +97,9 @@ async def resume_general_decision(
     user_message: str | None = None,
 ):
     conversation_id = deps.conversation_id
+    if claim.inbox_sms_internal is not None:
+        deps.scheduled_inbox = True
+        deps.inbox_sms_internal = claim.inbox_sms_internal
     captured_messages = None
     try:
         async with asyncio.timeout(RESUME_TIMEOUT_SECONDS):

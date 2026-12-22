@@ -214,6 +214,10 @@ class WorkspaceFileToolset(WrapperToolset[SerniaDeps]):
             raise WorkspaceToolError(message) from e
         if name in ("search_files", "find_files") and isinstance(result, str):
             return _keep_workspace_files(result)
+        if name in ("write_file", "edit_file", "delete_file") and getattr(
+            ctx.deps, "scheduled_inbox", False
+        ):
+            ctx.deps.inbox_workspace_changed = True
         return result
 
 
