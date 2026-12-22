@@ -15,8 +15,8 @@ opens an issue.
 | The fix is in the same major version. For npm, `0.x` versions must keep the second number too | An override replaces the range a consumer asked for, so a larger step can break it |
 | For npm, the web app uses the package | CI builds and tests the web app. Nothing in CI builds the mobile app |
 | Every new version is at least 3 days old, by the registry's date | Malicious releases are usually found and removed within days |
-| Every new or changed lockfile entry is in the usual form and has the hash that npm or PyPI lists for that version | A lockfile can keep a version number and point at other code |
-| No new dependency, no other package moves a major version or goes back to an older one | These are how a bad release, or an old vulnerability, gets in |
+| Every new or changed package has the hash that npm or PyPI lists for that version, and every line of the npm lockfile is in a form that pnpm writes | A lockfile can keep a version number and point at other code |
+| No new dependency, and nothing moves to another major version or back to an older one | These are how a bad release, or an old vulnerability, gets in |
 | No vulnerable version is left in the lockfile | A resolver can keep an old copy for one Python version, which looks fixed and is not |
 | The required checks pass on the pull request | GitHub refuses the merge without them |
 
@@ -52,7 +52,8 @@ The factory stays off until the variable exists.
 
 ## Operating it
 
-- **Stop it:** `gh workflow disable dependency_factory.yml`
+- **Stop it:** `gh workflow disable dependency_factory.yml`. To stop an update that is already
+  running, cancel the run before its pull request merges.
 - **Undo an update:** revert the commit, then add a hold so it does not return.
 - **Hold a package:** add it to `holds.json` with a date, after which it is tried again:
   `{"vite": {"until": "2027-02-01", "reason": "breaks the build"}}`

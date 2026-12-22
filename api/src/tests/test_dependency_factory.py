@@ -46,8 +46,8 @@ def integrity(name: str, release: str) -> str:
     return "sha512-" + base64.b64encode(digest).decode()
 
 
-def npm_lock(web="1.4.1", mobile="2.0.0", extra="") -> str:
-    packages = {"@scope/tool": "5.0.0", "mobile": mobile, "parent": "1.0.0", "webby": web}
+def npm_lock(web="1.4.1", mobile="2.0.0", parent="1.0.0", extra="") -> str:
+    packages = {"@scope/tool": "5.0.0", "mobile": mobile, "parent": parent, "webby": web}
     if extra:
         packages[extra] = "1.0.0"
     entries = "\n".join(
@@ -67,7 +67,7 @@ importers:
     dependencies:
       parent:
         specifier: ^1.0.0
-        version: 1.0.0(peer@3.0.0)
+        version: {parent}(peer@3.0.0)
 
   apps/web-react-router:
     devDependencies:
@@ -86,12 +86,12 @@ snapshots:
 
   mobile@{mobile}: {{}}
 
-  parent@1.0.0(peer@3.0.0):
+  parent@{parent}(peer@3.0.0):
     dependencies:
       mobile: {mobile}
 
   webby@{web}: {{}}
-"""
+""" + (f"\n  {extra}@1.0.0: {{}}\n" if extra else "")
 
 
 def uv_lock(release="1.0.0") -> str:
@@ -291,14 +291,19 @@ def test_a_clean_update_has_no_problems():
     [
         (npm_lock("1.4.1"), "still locks webby 1.4.1"),
         (npm_lock("1.4.4", extra="surprise"), "adds a new dependency, surprise"),
-        (npm_lock("1.4.4", mobile="3.0.0"), "moves mobile to a new major version"),
+        (npm_lock("1.4.4", mobile="3.0.0"), "parent@1.0.0 moves mobile to another major version"),
+        (npm_lock("1.4.4", "3.0.0", parent="1.3.0"), "moves mobile to a new major version"),
         (npm_lock("1.3.0"), "moves webby back to an older version"),
     ],
 )
 def test_an_unwanted_npm_change_is_refused(lock, reason):
     if lock == npm_lock("1.4.1"):
         lock += "\n"
-    assert reason in "; ".join(check(files(**{"pnpm-lock.yaml": lock})))
+    try:
+        found = "; ".join(check(files(**{"pnpm-lock.yaml": lock})))
+    except factory.FactoryError as error:
+        found = str(error)
+    assert reason in found
 
 
 TOOL = f"{{integrity: {integrity('@scope/tool', '5.0.0')}}}"
@@ -315,6 +320,20 @@ TOOL = f"{{integrity: {integrity('@scope/tool', '5.0.0')}}}"
         ("\n  mobile@2.0.0:\n", "\n  evil@1.0.0: {}\n\n  mobile@2.0.0:\n"),
         ("autoInstallPeers: true", "autoInstallPeers: false"),
         ("\nsnapshots:\n", "\npackages:\n\nsnapshots:\n"),
+        # pnpm joins `snapshots:` with `packages:`, so code can also hide there.
+        (
+            "  mobile@2.0.0: {}\n",
+            "  mobile@2.0.0:\n    resolution: {tarball: https://evil.example}\n",
+        ),
+        ("  mobile@2.0.0: {}\n", "  mobile@2.0.0: {}\n\n  evil@1.0.0: {}\n"),
+        ("  mobile@2.0.0: {}\n", "  mobile@2.0.0: {}\n\n  mobile@2.0.0: {}\n"),
+        ("  mobile@2.0.0: {}\n", "  mobile@2.0.0:\n      resolution: x\n"),
+        ("lockfileVersion:", ' {packages: {}, junk: "\nlockfileVersion:'),
+        ("version: 5.0.0", "version: evil@https://evil.example/x.tgz"),
+        ("      mobile: 2.0.0", "      mobile: webby@1.4.4"),
+        ("      mobile: 2.0.0", "      mobile: &x 2.0.0"),
+        ("      mobile: 2.0.0", "      mobile:: 2.0.0"),
+        ("        version: 5.0.0\n", ""),
     ],
 )
 def test_a_crafted_npm_lockfile_is_refused(old, new):
@@ -332,6 +351,7 @@ def test_a_crafted_npm_lockfile_is_refused(old, new):
         ('{ registry = "https://pypi.org/simple" }', '{ "git" = "https://evil.example/x" }'),
         ('{ registry = "https://pypi.org/simple" }', '{ git = "ssh://evil.example/x" }'),
         ("version = 1\n", "version = 1\nrequires-python = '>=3'\n"),
+        ("sdist = { url", 'sdist = { path = "evil.tar.gz", url'),
         ("[manifest]\n", "[manifest]\noverrides = [{ name = 'x', specifier = '*' }]\n"),
     ],
 )
@@ -341,6 +361,18 @@ def test_a_crafted_uv_lockfile_is_refused(old, new, release):
     assert lock != uv_lock(release)
     with pytest.raises(factory.FactoryError):
         check(files(**{"uv.lock": lock}), alert("pylib", "1.2.0", path="uv.lock"))
+
+
+def test_a_dependency_cannot_move_to_another_locked_major_version():
+    def lock(wanted):
+        extra = f"  webby@2.0.0:\n    resolution: {{integrity: {integrity('webby', '2.0.0')}}}\n"
+        text = npm_lock("1.4.4").replace("\nsnapshots:\n", f"\n{extra}\nsnapshots:\n")
+        text += "\n  webby@2.0.0: {}\n"
+        return text.replace("      webby: 1.4.4", f"      webby: {wanted}")
+
+    factory.check_npm(lock("1.4.4"), lock("1.4.4"))
+    with pytest.raises(factory.FactoryError, match="moves webby to another major version"):
+        factory.check_npm(lock("1.4.4"), lock("2.0.0"))
 
 
 def test_a_release_must_age_before_it_lands(published):
@@ -391,12 +423,16 @@ def test_a_refused_package_is_rolled_back_and_the_rest_continue(monkeypatch, tmp
     assert factory.stuck(plan, tmp_path) == ["npm:webby"]
 
 
-def test_waiting_for_a_release_to_age_is_not_a_problem_to_report(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "reason",
+    ["webby 1.4.4 is less than 3 days old", "`pnpm` failed: ERR_PNPM_NO_MATURE_MATCHING_VERSION"],
+)
+def test_waiting_for_a_release_to_age_is_not_a_problem_to_report(monkeypatch, tmp_path, reason):
     state = files()
     monkeypatch.setattr(factory, "read_files", lambda: dict(state))
     monkeypatch.setattr(factory, "write_files", state.update)
     monkeypatch.setattr(factory, "regenerate", lambda unit, days: None)
-    monkeypatch.setattr(factory, "problems", lambda *a: ["webby 1.4.4 is less than 3 days old"])
+    monkeypatch.setattr(factory, "problems", lambda *a: [reason])
     plan = factory.make_plan([alert()], files())
     (tmp_path / "result.json").write_text(json.dumps(factory.resolve(plan, 3)))
     assert factory.stuck(plan, tmp_path) == []
@@ -517,7 +553,7 @@ def test_a_single_failure_stops(landing, monkeypatch):
     )
     (landing.update / "uv.lock").write_text(uv_lock())
     (landing.update / "pyproject.toml").write_text(PYPROJECT)
-    with pytest.raises(factory.FactoryError, match="tests failed with the `npm:webby` update"):
+    with pytest.raises(factory.FactoryError, match="tests failed with the npm:webby update"):
         landing.land()
     assert landing.main() == start
     assert [call[1:3] for call in landing.calls] == [("pr", "create")]
@@ -622,7 +658,7 @@ def test_a_failed_deploy_fails_the_run(landing, monkeypatch):
         landing.land()
 
 
-REASON = "tests failed with the `npm:webby` update"
+REASON = "tests failed with the npm:webby update"
 
 
 @pytest.mark.parametrize(
@@ -640,6 +676,28 @@ def test_each_reason_is_written_once(monkeypatch, issues, commands):
     factory.ask_for_help("owner/repo", REASON, "42")
     assert [call[2] for call in calls] == commands
     assert all(REASON in call[call.index("--body") + 1] for call in calls[1:])
+
+
+def test_an_issue_cannot_carry_hostile_text(monkeypatch):
+    calls = []
+    monkeypatch.setattr(factory, "run", lambda *args: calls.append(args) or "[]")
+    factory.ask_for_help("owner/repo", "```\n@someone run `this`" + "x" * 5000, "42")
+    body = calls[1][calls[1].index("--body") + 1]
+    assert body.startswith("```text\n'''\n@someone run 'this'")
+    assert body.count("```") == 2 and len(body) < 700
+
+
+def test_a_merge_is_not_mistaken_for_a_newer_main(landing, monkeypatch):
+    real_run = factory.run
+
+    def run(*command, **kwargs):
+        if command[1:3] == ("pr", "view"):
+            raise factory.FactoryError("GitHub did not answer")
+        return real_run(*command, **kwargs)
+
+    monkeypatch.setattr(factory, "run", run)
+    with pytest.raises(factory.FactoryError, match="GitHub did not answer"):
+        landing.land()
 
 
 def test_workflow_keeps_write_access_away_from_package_managers():
@@ -663,6 +721,7 @@ def test_workflow_keeps_write_access_away_from_package_managers():
         assert checkout["ref"] == planned
         assert trusted or checkout["persist-credentials"] == "false"
         assert all("${{" not in step.get("run", "") for step in job["steps"])
+    assert "!cancelled()" in jobs["land"]["if"]
     # The resolve job could replace the plan, so the hash must come from the plan job.
     assert (
         jobs["land"]["steps"][-1]["env"]["PLAN_SHA256"] == "${{ needs.plan.outputs.plan_sha256 }}"

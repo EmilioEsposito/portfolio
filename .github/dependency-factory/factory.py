@@ -38,14 +38,43 @@ UV_PROJECTS = {
 }
 NPM_LOCK = "pnpm-lock.yaml"
 NPM_MANIFEST = "pnpm-workspace.yaml"
-NPM_DEPENDENCIES = ("dependencies", "optionalDependencies")
 # The parts of pnpm-lock.yaml that an update may change.
 NPM_CHANGING = ("overrides:", "importers:", "packages:", "snapshots:")
-NPM_FIELDS = (
-    *("engines", "cpu", "os", "libc", "hasBin", "deprecated", "bundledDependencies"),
-    *("peerDependencies", "peerDependenciesMeta"),
-)
+# Every line that pnpm writes in these sections, by indentation. Nothing else is accepted, so
+# reading the file line by line gives the same answer as pnpm's own YAML parser.
+_NAME = r"(?:'[^'\"\\:\s]+'|[\w.^~][\w./@()+=^~-]*)"
+_TOKEN = r"(?:'[^'\"\\\s]+'|[\w.^~][\w./@()+=^~:-]*)"  # a version, or a `link:` path
+_RANGE = r"(?:'[^'\"\\]+'|[\w.^~][\w./@()+=^~:<>|* -]*)"
+_MAP = r"\{(?:[^{}'\"#]|'[^'\"]*')*\}"
+_LIST = r"\[(?:[^\[\]'\"#]|'[^'\"]*')*\]"
+_TEXT = r"(?:'(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\"|\w.*)"
+NPM_LINES = {
+    "overrides:": {2: rf"{_RANGE}: {_TOKEN}"},
+    "importers:": {
+        2: rf"{_NAME}:",
+        4: r"(?:dependencies|devDependencies|optionalDependencies):",
+        6: rf"{_NAME}:",
+        8: rf"specifier: {_RANGE}|version: {_TOKEN}",
+    },
+    "packages:": {
+        2: rf"{_NAME}:",
+        4: rf"(?:resolution|engines): {_MAP}|(?:cpu|os|libc): {_LIST}|hasBin: true"
+        rf"|deprecated: {_TEXT}|(?:peerDependencies|peerDependenciesMeta|bundledDependencies):",
+        6: rf"{_NAME}: {_RANGE}|{_NAME}:|- {_NAME}",
+        8: r"optional: true",
+    },
+    "snapshots:": {
+        2: rf"{_NAME}:(?: \{{\}})?",
+        4: r"(?:dependencies|optionalDependencies|transitivePeerDependencies):|optional: true",
+        6: rf"{_NAME}: {_TOKEN}|- {_NAME}",
+    },
+}
 PYPI = {"registry": "https://pypi.org/simple"}
+UV_FILE = {"url", "hash", "size", "upload-time"}
+UV_FIELDS = {
+    *("name", "version", "source", "resolution-markers", "sdist", "wheels"),
+    *("dependencies", "optional-dependencies"),
+}
 NAMES = {
     "npm": r"(@[a-z0-9~-][a-z0-9._~-]*/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*",
     "pip": r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?",
@@ -134,19 +163,30 @@ def _split_key(key: str) -> tuple[str, str]:
 
 def npm_sections(text: str) -> list[tuple[str, str]]:
     """Each line that starts in the first column, with the text below it."""
-    parts = re.split(r"^(\S.*)$", text, flags=re.M)
-    return list(zip(parts[1::2], parts[2::2], strict=True))
+    above, *parts = re.split(r"^(\S.*)$", text, flags=re.M)
+    if above or not all(map(str.isprintable, text.split("\n"))):
+        raise FactoryError(f"{NPM_LOCK} has text in an unknown form")
+    sections = list(zip(parts[::2], parts[1::2], strict=True))
+    for title, body in sections:
+        deepest = 2
+        for raw in filter(None, body.split("\n")) if title in NPM_LINES else ():
+            indent = len(raw) - len(raw.lstrip(" "))
+            form = NPM_LINES[title].get(indent)
+            if not form or indent > deepest or not re.fullmatch(form, raw[indent:]):
+                raise FactoryError(f"{NPM_LOCK} has a line in an unknown form: {raw[:80]!r}")
+            deepest = indent + 2
+    return sections
 
 
 def npm_entries(text: str) -> dict[str, str]:
-    """Map each key under `packages:` to its fields, and refuse text that is neither."""
+    """Map each key under `packages:` to its fields."""
     entries: dict[str, str] = {}
-    for entry in dict(npm_sections(text))["packages:"].strip("\n").split("\n\n"):
-        match = re.fullmatch(r"  (?:'([^' ]+)'|([^' ]+)):\n((?:    .*\n?)+)", entry)
-        key = match and (match[1] or match[2])
-        if not key or key in entries or not all(map(str.isprintable, entry.split("\n"))):
-            raise FactoryError(f"{NPM_LOCK} has an entry in an unknown form: {entry[:80]!r}")
-        entries[key] = match[3].rstrip("\n")
+    _, *parts = re.split(r"^  (\S.*):$", dict(npm_sections(text))["packages:"], flags=re.M)
+    for key, fields in zip(parts[::2], parts[1::2], strict=True):
+        key = key.strip("'")
+        if key in entries:
+            raise FactoryError(f"{NPM_LOCK} lists {key} twice")
+        entries[key] = fields.strip("\n")
     return entries
 
 
@@ -154,31 +194,39 @@ def npm_packages(text: str) -> set[tuple[str, str]]:
     return {_split_key(key) for key in npm_entries(text)}
 
 
-def npm_reachable(text: str, importer: str) -> set[tuple[str, str]]:
-    """Every (name, version) installed for one workspace package."""
-    graph: dict[str, list[str]] = defaultdict(list)
-    roots: list[str] = []
-    section = owner = group = name = ""
-    for raw in text.splitlines():
-        if not raw.strip():
-            continue
-        indent = len(raw) - len(raw.lstrip())
-        key, _, value = raw.strip().partition(": ")
+def npm_graph(text: str, title: str) -> dict[str, dict[str, str]]:
+    """Map each owner under `importers:` or `snapshots:` to its dependencies' snapshot keys."""
+    graph: dict[str, dict[str, str]] = {}
+    owner = group = name = ""
+    for raw in filter(None, dict(npm_sections(text))[title].split("\n")):
+        indent = len(raw) - len(raw.lstrip(" "))
+        key, _, value = raw.strip().removesuffix(" {}").partition(": ")
         key, value = key.removesuffix(":").strip("'"), value.strip("'")
-        if indent == 0:
-            section, owner, group = key, "", ""
-        elif indent == 2:
-            owner, group = key, ""
+        if key in {2: graph, 6: graph.get(owner, {})}.get(indent, ()):
+            raise FactoryError(f"{NPM_LOCK} lists {key} twice")
+        if indent == 2:
+            owner, graph[key] = key, {}
         elif indent == 4:
             group = key
-        elif section == "importers" and owner == importer:
-            if indent == 6:
-                name = key
-            elif indent == 8 and key == "version":
-                roots.append(value if "@" in value.split("(")[0] else f"{name}@{value}")
-        elif section == "snapshots" and indent == 6 and group in NPM_DEPENDENCIES:
-            aliased = "@" in value.split("(")[0].lstrip("@")
-            graph[owner].append(value if aliased else f"{key}@{value}")
+        elif indent == 6 and group != "transitivePeerDependencies":
+            name, graph[owner][key] = key, value
+        elif key == "version":
+            graph[owner][name] = value
+    for owner, targets in graph.items():
+        for name, value in list(targets.items()):
+            if not value:
+                raise FactoryError(f"{NPM_LOCK} has no version of {name} for {owner}")
+            if value.startswith("link:"):
+                del targets[name]
+            elif "@" not in value.split("(")[0].lstrip("@"):
+                targets[name] = f"{name}@{value}"
+    return graph
+
+
+def npm_reachable(text: str, importer: str) -> set[tuple[str, str]]:
+    """Every (name, version) installed for one workspace package."""
+    graph = npm_graph(text, "snapshots:")
+    roots = list(npm_graph(text, "importers:").get(importer, {}).values())
     if not roots:
         raise FactoryError(f"{importer} is not in {NPM_LOCK}")
     seen: set[str] = set()
@@ -186,7 +234,7 @@ def npm_reachable(text: str, importer: str) -> set[tuple[str, str]]:
         node = roots.pop()
         if node not in seen:
             seen.add(node)
-            roots.extend(graph[node])
+            roots.extend(graph[node].values())
     return {_split_key(node) for node in seen}
 
 
@@ -388,12 +436,25 @@ def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
         files = [*package.get("wheels", []), *filter(None, [package.get("sdist")])]
         if package["source"] != PYPI or not files:
             raise FactoryError(f"{name} {release} does not come from PyPI")
+        if not package.keys() <= UV_FIELDS or any(file.keys() - UV_FILE for file in files):
+            raise FactoryError(f"{name} {release} is locked in an unknown form")
         published = pypi_release(name, release)
         locked_files = {(file.get("url"), file.get("hash")) for file in files}
         if not locked_files <= set(published):
             raise FactoryError(f"{name} {release} has a file that PyPI does not list for it")
         uploaded[name, release] = max(published[file] for file in locked_files)
     return uploaded
+
+
+def npm_edges(text: str) -> dict[tuple[str, str], set[tuple[str, str]]]:
+    """Map each (owner, dependency) to the packages and release lines it resolves to."""
+    edges = defaultdict(set)
+    for title in ("importers:", "snapshots:"):
+        for owner, targets in npm_graph(text, title).items():
+            for name, target in targets.items():
+                package, release = _split_key(target)
+                edges[owner.split("(")[0], name].add((package, line("npm", release)))
+    return edges
 
 
 def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
@@ -405,15 +466,24 @@ def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
         if title not in NPM_CHANGING
     ):
         raise FactoryError(f"changes settings in {NPM_LOCK}")
+    # pnpm joins a package's two entries, so a package must be in both sections or neither.
+    snapshots = npm_graph(after, "snapshots:")
+    if {key.split("(")[0] for key in snapshots} != set(npm_entries(after)):
+        raise FactoryError(f"{NPM_LOCK} has packages and snapshots that do not match")
+    for owner, targets in [*npm_graph(after, "importers:").items(), *snapshots.items()]:
+        if missing := set(targets.values()) - set(snapshots):
+            raise FactoryError(f"{owner} depends on {min(missing)}, which is not locked")
+    edges = npm_edges(before)
+    for (owner, name), lines in npm_edges(after).items():
+        if (owner, name) in edges and not lines <= edges[owner, name]:
+            raise FactoryError(f"{owner} moves {name} to another major version")
     entries, published = npm_entries(before), {}
     for key, body in npm_entries(after).items():
         if entries.get(key) == body:
             continue
         name, release = _split_key(key)
-        resolution, *fields = body.split("\n")
-        names = [field.strip().split(":")[0] for field in fields if field[4] != " "]
-        found = re.fullmatch(r"    resolution: \{integrity: (sha512-[\w+/]{86}==)\}", resolution)
-        if key != f"{name}@{release}" or not found or not set(names) <= set(NPM_FIELDS):
+        found = re.match(r"    resolution: \{integrity: (sha512-[A-Za-z0-9+/]{86}==)\}(\n|$)", body)
+        if key != f"{name}@{release}" or not found or body.count("\n    resolution:"):
             raise FactoryError(f"{key} is locked in an unknown form")
         integrity, when = npm_release(name, release)
         if found[1] != integrity:
@@ -508,7 +578,10 @@ def resolve(plan: dict, min_age_days: int) -> dict:
             reasons = [str(error) or type(error).__name__]
         if reasons:
             write_files(before)
-            waiting = all(reason.endswith("days old") for reason in reasons)
+            waiting = all(
+                reason.endswith("days old") or "NO_MATURE_MATCHING_VERSION" in reason
+                for reason in reasons
+            )
             result["refused"].append(
                 {"package": name, "reason": "; ".join(reasons), "waiting": waiting}
             )
@@ -575,7 +648,7 @@ def tests_pass(repo: str, sha: str) -> bool:
     return bool(done) and done["conclusion"] == "success"
 
 
-def merge(pull: str, sha: str, subject: str, body: str) -> str:
+def merge(pull: str, sha: str, subject: str, body: str) -> None:
     """Squash the tested commit into main. GitHub refuses it if main has moved since."""
     number = pull.rsplit("/", 1)[1]
     text = ("--subject", f"{subject} (#{number})", "--body", body)
@@ -592,7 +665,6 @@ def merge(pull: str, sha: str, subject: str, body: str) -> str:
 
     if not wait_for(accepted, minutes=2):
         raise refusal
-    return run("gh", "pr", "view", pull, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
 
 
 def deployed(repo: str, sha: str) -> str:
@@ -628,7 +700,9 @@ def ask_for_help(repo: str, reason: str, run_id: str) -> None:
     """
     title = "Dependency factory needs help"
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-    body = f"{reason}\n\n{server}/{repo}/actions/runs/{run_id}"
+    # A reason can quote a hostile lockfile, so it is short and cannot leave the code block.
+    reason = reason.replace("`", "'")[:500]
+    body = f"```text\n{reason}\n```\n\n{server}/{repo}/actions/runs/{run_id}"
     listed = ("--state", "open", "--author", "app/github-actions", "--search", f"{title} in:title")
     fields = ("--json", "number,body,comments")
     issues = json.loads(run("gh", "issue", "list", "--repo", repo, *listed, *fields))
@@ -685,9 +759,9 @@ def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) ->
             if len(names) > 1:
                 start_run(repo, names, min_age_days)
                 return f"Tests failed for the group in {pull}. Trying each package alone."
-            raise FactoryError(f"tests failed with the `{names[0]}` update")
+            raise FactoryError(f"tests failed with the {names[0]} update")
         try:
-            landed = merge(pull, sha, subject, body)
+            merge(pull, sha, subject, body)
         except FactoryError:
             if main_commit() != base:
                 return moved
@@ -697,6 +771,7 @@ def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) ->
         # harmless, so a failure here must not hide what happened above.
         with contextlib.suppress(FactoryError):
             run("git", "push", "origin", "--delete", f"refs/heads/{branch}")
+    landed = run("gh", "pr", "view", pull, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
     if (state := deployed(repo, landed)) != "succeeded":
         raise FactoryError(f"merged {pull}, but the production deploy {state}")
     return f"Merged and deployed {pull}\n\n{changes(units, before, after)}"
@@ -776,14 +851,15 @@ def main() -> int:
     try:
         report(land(plan, update, repo, run_id, args.min_age_days))
     except Exception as error:  # Nobody watches these runs, so any failure must be reported.
-        failed = str(error) or type(error).__name__
+        # On one line, so that text from a lockfile cannot start a line of the job's log.
+        failed = " ".join(str(error).split()) or type(error).__name__
         report(f"**Stopped:** {failed}")
         ask_for_help(repo, failed, run_id)
     finally:
         if later := plan.get("later"):
             start_run(repo, later, args.min_age_days)
     if names := stuck(plan, update):
-        ask_for_help(repo, f"could not update `{', '.join(names)}`", run_id)
+        ask_for_help(repo, f"could not update {', '.join(names)}", run_id)
     return 1 if failed else 0
 
 

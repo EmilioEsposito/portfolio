@@ -114,8 +114,8 @@ jobs:
   # This job can merge, so it never runs a package manager or installs anything.
   land:
     needs: [plan, resolve]
-    # Also after a failed resolve job, so the failure is reported.
-    if: always() && needs.plan.result == 'success' && needs.plan.outputs.routine != '0'
+    # Also after a failed resolve job, so the failure is reported, but never after a cancel.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.routine != '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
