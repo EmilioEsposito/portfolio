@@ -130,12 +130,12 @@ def test_guard_checks_the_live_pr_before_mutation(tmp_path, action, changes, ok)
         assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize("case", ["bootstrap", "ready", "failed"])
+@pytest.mark.parametrize("case", ["ready", "failed"])
 def test_pr_ci_waits_for_its_own_trusted_run(tmp_path, case):
     ci = workflow("tests.yml")
     assert "secrets." not in str(ci) and "SEED_BUCKET_" not in str(ci)
     job = ci["jobs"]["preview-ready"]
-    assert job["permissions"] == {"actions": "read", "contents": "read"}
+    assert job["permissions"] == {"actions": "read"}
     assert "environment" not in job
     (step,) = job["steps"]
     title = workflow("neon_workflow.yml")["run-name"]
@@ -153,21 +153,34 @@ def test_pr_ci_waits_for_its_own_trusted_run(tmp_path, case):
     result = shell(
         tmp_path,
         step["run"],
-        """if [[ "$2" == *contents* ]]; then
-             echo "  $TRIGGER:"
-           elif [[ -f "$STATE" ]]; then
+        """if [[ -f "$STATE" ]]; then
              echo "$FINISHED"
            else
              echo "$OLD"
            fi""",
-        BASE_SHA="b" * 40,
         TARGET=target,
-        TRIGGER="pull_request" if case == "bootstrap" else "pull_request_target",
         OLD=json.dumps({"workflow_runs": [old]}),
         FINISHED=json.dumps({"workflow_runs": [old, new]}),
     )
     assert (result.returncode == 0) == (case != "failed"), result.stderr
     state = tmp_path / "state"
-    assert (state.read_text() if state.exists() else "") == (
-        "" if case == "bootstrap" else "retry\n"
-    )
+    assert state.read_text() == "retry\n"
+
+
+def test_integration_has_one_manual_entry_and_always_releases_resources():
+    config = workflow("integration-preview.yml")
+    assert set(config["on"]) == {"workflow_dispatch"}
+    assert config["permissions"] == {"contents": "read", "pull-requests": "read"}
+    job = config["jobs"]["preview"]
+    assert job["environment"] == "preview-provisioning"
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert job["concurrency"] == {"group": "portfolio-integration", "cancel-in-progress": "false"}
+    checkout, verify, deploy, hold, clean = job["steps"]
+    assert checkout["with"] == {"ref": "refs/heads/main", "persist-credentials": "false"}
+    assert "secrets." not in str((checkout, verify, hold, job["env"]))
+    assert "INTEGRATION_APPROVERS" in verify["env"]["APPROVERS"]
+    assert clean["if"] == "always() && steps.deploy.outcome != 'skipped'"
+    for step, action in zip(
+        (verify, deploy, hold, clean), ("verify", "start", "hold", "stop"), strict=True
+    ):
+        assert step["run"] == f"python3 scripts/integration_preview.py {action}"

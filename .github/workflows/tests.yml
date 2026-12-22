@@ -25,22 +25,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 13
     permissions:
-      contents: read
       actions: read
     steps:
       - name: Wait for trusted provisioning
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           TARGET: Preview ${{ github.event.number }} ${{ github.event.action }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.updated_at }}
         run: |
-          # The PR introducing this workflow has no pull_request_target run.
-          base=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/neon_workflow.yml?ref=$BASE_SHA" \
-            -H 'Accept: application/vnd.github.raw+json')
-          if grep -qx '  pull_request:' <<< "$base"; then
-            echo "Legacy preview trigger on the base commit. No target run to wait for."
-            exit 0
-          fi
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/neon_workflow.yml/runs?event=pull_request_target&per_page=100"
           for attempt in {1..72}; do
             if result=$(gh api "$runs" | jq -er --arg target "$TARGET" '
