@@ -50,6 +50,12 @@ content, drops page-only markup (`<head>`, `<style>`, doctype, comments) and
 takes spacing, width, background, border, font and colour off an element that
 wraps the whole message. Formatting inside the message stays.
 
+For a rich send or reply, both MIME parts come from the cleaned HTML.
+`content.plain_text_from_html` retains link destinations, list items, table
+rows and quoted text. When the result has no text, the send fails with 422
+and the author needs to prepare a new body. Editable Gmail drafts use the
+connector's draft builder and keep the caller's plain text.
+
 Zillow's relay (`@convo.zillow.com`) passes on whichever part it is given. Two
 replies sent to a test lead's relay address the same day, read from the lead's
 mailbox:
