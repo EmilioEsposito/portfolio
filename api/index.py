@@ -44,14 +44,12 @@ from sernia_mcp.request_limits import DEFAULT_BODY_BYTES, RequestBodyLimit
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import Scope
 
-from api.src.portfolio.public_ai_guard import PUBLIC_PATHS, PublicAIGuard
 from api.src.utils.automation import background_automation_enabled
 
 logfire.info("STARTUP1")
 
 # Import from api.src
 with logfire.span("Creating AI Agent Routes"):
-    from api.src.portfolio.routes import router as portfolio_router
     from api.src.sernia_ai.routes import router as sernia_ai_router
 from api.src.agent_conversations.routes import router as agent_conversations_router
 from api.src.apscheduler_service.routes import router as apscheduler_router
@@ -281,9 +279,9 @@ def _request_body_limit(scope: Scope) -> int | None:
         # The webhook answers unsupported methods with 405 without reading.
         return open_phone_routes.MAX_WEBHOOK_BYTES if scope["method"] == "POST" else None
     if scope["method"] == "POST":
-        # PublicAIGuard owns demo budgets. Staff chat reads attachments only
-        # after authentication and enforces its own 16 MiB / 15 second limit.
-        if path.rstrip("/") in PUBLIC_PATHS or path == "/api/sernia-ai/chat":
+        # Staff chat reads attachments only after authentication and enforces
+        # its own 16 MiB / 15 second limit.
+        if path == "/api/sernia-ai/chat":
             return None
         if path == agent_messaging_callbacks.prefix + "/events":
             return 8192
@@ -293,7 +291,6 @@ def _request_body_limit(scope: Scope) -> int | None:
 
 
 # --- Middleware Registration ---
-app.add_middleware(PublicAIGuard)
 app.add_middleware(RequestBodyLimit, limit=_request_body_limit)
 
 is_hosted = len(os.getenv("RAILWAY_ENVIRONMENT_NAME", "")) > 0
@@ -321,7 +318,6 @@ app.add_middleware(
 )
 
 # Include all routers
-app.include_router(portfolio_router, prefix="/api")
 app.include_router(sernia_ai_router, prefix="/api")
 app.include_router(agent_messaging_callbacks)
 app.include_router(agent_conversations_router, prefix="/api/agent-conversations")

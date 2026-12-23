@@ -1,7 +1,6 @@
 # Repository guide
 
-This monorepo contains eesposito.com, public AI demos, Sernia Capital's operations
-API, an Expo app, and a private MCP server. The repository is public. The README
+This monorepo contains eesposito.com, Sernia Capital's operations API, an Expo app, and a private MCP server. The repository is public. The README
 nearest the code you are changing holds the module's design and setup.
 
 This file and the nested `AGENTS.md` files serve every coding agent. Keep them to what
@@ -27,10 +26,10 @@ the code cannot show, give the reason with each rule, and put tool-specific setu
 
 ## Change boundaries
 
-- Operations and evals use `PORTFOLIO_OPENROUTER_API_KEY`; public demos use only
-  `PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`. The public key is capped, so a fallback to the
-  operations key would let anonymous visitors spend past the cap. The names are the
-  same in every environment and only the values differ.
+- Operations and evals use `PORTFOLIO_OPENROUTER_API_KEY`. The name is the same in every
+  environment and only the value differs. No public page runs inference today. One that
+  does needs its own capped key and request limits, because on the operations key an
+  anonymous visitor could spend without a cap.
 - Runtime prompts, tool docstrings, and Pydantic field descriptions change what the
   agents do. Treat an edit to one as a behavior change, never as documentation cleanup.
 - Preserve authentication, recipient gates, approval flows, and private workspace
@@ -44,7 +43,7 @@ the code cannot show, give the reason with each rule, and put tool-specific setu
   [playbook](docs/credentials/README.md) and [incident tracker](docs/incidents/README.md)
   before recovery work.
 - Mount each top-level API module in `api/index.py` at `/api/<module>`, with hyphens for
-  underscores. `api/src/portfolio/` is the exception and keeps its `/api/ai-demos` URLs.
+  underscores.
 - `apps/sernia_mcp` has its own environment and [guide](apps/sernia_mcp/AGENTS.md).
   Production runs it [inside FastAPI](api/src/sernia_mcp_host/README.md).
 
@@ -79,7 +78,7 @@ what you could not check.
 
 The worst failures here are a message or call reaching a real person without the intended
 approval, one person's data shown to another, a credential or private record in this
-public repository, and a public demo spending on the operations key. Treat any path to
+public repository, and an anonymous visitor spending on the operations key. Treat any path to
 one of these as blocking.
 
 - Support each claim about behavior with a file and line, and name the input that fails.

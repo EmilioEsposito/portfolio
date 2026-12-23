@@ -1,8 +1,7 @@
 # Agent conversations
 
-Conversation storage and approval helpers used by the general Sernia agent,
-the Zillow Leads Agent, and public demos. The HTTP router serves the verified
-Sernia team; public demos keep their own routes and user-scoped access.
+Conversation storage and approval helpers used by the general Sernia agent
+and the Zillow Leads Agent. The HTTP router serves the verified Sernia team.
 
 | File | Responsibility |
 | --- | --- |

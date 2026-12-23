@@ -307,13 +307,6 @@ export default function CaseStudyPage() {
         >
           Read the implementation
         </a>
-        <Link to="/multi-agent-chat" className="underline underline-offset-4">
-          Explore the public agent demo
-        </Link>
-        <p className="w-full leading-6 text-muted-foreground">
-          This is the private operational system. The public demo has separate,
-          restricted tools and no access to company records.
-        </p>
       </footer>
     </main>
   );

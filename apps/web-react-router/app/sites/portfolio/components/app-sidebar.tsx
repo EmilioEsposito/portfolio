@@ -4,7 +4,6 @@ import { Link, useLocation } from "react-router";
 import {
   Home,
   Settings,
-  MessageSquare,
   FlaskConical,
   Calendar,
   Inbox,
@@ -97,18 +96,6 @@ export function AppSidebar() {
           title: "Schedule Meeting",
           url: "/calendly",
           icon: Calendar,
-          onClick: toggleSidebarIfMobile,
-        },
-      ],
-    },
-    {
-      label: "AI in practice",
-      items: [
-        {
-          type: "navigation",
-          title: "Agent showcase",
-          url: "/multi-agent-chat",
-          icon: MessageSquare,
           onClick: toggleSidebarIfMobile,
         },
       ],
