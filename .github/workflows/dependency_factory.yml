@@ -27,6 +27,9 @@ concurrency:
 
 permissions: {}
 
+# A run on main could otherwise write the cache that Tests reads. `permissions` does not cover it.
+cache-mode: none
+
 env:
   PACKAGES: ${{ inputs.packages }}
   ONE_AT_A_TIME: ${{ inputs.one_at_a_time && '--one-at-a-time' || '' }}

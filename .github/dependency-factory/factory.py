@@ -180,6 +180,23 @@ def _clause_accepts(clause: str, found: tuple[int, ...]) -> bool:
     return low <= found < end
 
 
+def npm_overlap(one: str, other: str) -> bool:
+    """Whether some version is in both npm ranges.
+
+    The lowest one is where one of the ranges starts: zero, a version that the range names, or
+    the next one after it.
+    """
+    starts = {(0, 0, 0)}
+    for named in re.findall(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", f"{one} {other}"):
+        major, minor, patch = (int(number or 0) for number in named)
+        starts |= {(major, minor, patch), (major, minor, patch + 1)}
+        starts |= {(major, minor + 1, 0), (major + 1, 0, 0)}
+    return any(
+        npm_accepts(one, release) and npm_accepts(other, release)
+        for release in (".".join(map(str, start)) for start in starts)
+    )
+
+
 def line(ecosystem: str, text: str) -> str:
     """The release line a version belongs to; moving to another line is a major upgrade.
 
@@ -479,6 +496,17 @@ def pypi_release(name: str, release: str) -> dict[tuple[str, str], str]:
     }
 
 
+def installs_on_servers(wheel: str) -> bool:
+    """Whether Linux on x86-64 can install a wheel, with the Python version that runs this."""
+    python, abi, system = wheel.removesuffix(".whl").rsplit("-", 3)[1:]
+    minors = range(sys.version_info.minor + 1)
+    usable = {"py3", f"cp3{minors[-1]}", *(f"py3{minor}" for minor in minors)}
+    if abi == "abi3":
+        usable |= {f"cp3{minor}" for minor in minors}
+    linux = "linux" in system and "x86_64" in system
+    return not usable.isdisjoint(python.split(".")) and (system == "any" or linux)
+
+
 def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
     """Match every changed package against PyPI. Return when each one was uploaded."""
     old, new = tomllib.loads(before), tomllib.loads(after)
@@ -500,6 +528,11 @@ def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
         locked_files = {(file.get("url"), file.get("hash")) for file in files}
         if not locked_files <= set(published):
             raise FactoryError(f"{name} {release} has a file that PyPI does not list for it")
+        # Without its wheel, uv builds a package from source with tools that no lockfile names.
+        wheels = {file for file in published if file[0].endswith(".whl")}
+        if missing := {file for file in wheels if installs_on_servers(file[0])} - locked_files:
+            wheel = min(missing)[0].rpartition("/")[2]
+            raise FactoryError(f"{name} {release} is locked without {wheel}, which PyPI lists")
         uploaded[name, release] = max(published[file] for file in locked_files)
     return uploaded
 
@@ -548,17 +581,19 @@ def npm_needs(key: str) -> tuple[dict[str, list[str]], set[str], set[str]]:
     about = field("peerDependenciesMeta")
     peers = {*field("peerDependencies"), *about} - ranges.keys()
     bundled = field("bundleDependencies") or field("bundledDependencies")
-    may_lack = {*optional, *(own if bundled is True else bundled)}
+    may_lack = {*(own if bundled is True else bundled)}
     may_lack |= {name for name in about if about[name].get("optional")}
-    return ranges, peers, {*own, *field("peerDependencies")} - may_lack
+    return ranges, peers, {*ranges, *field("peerDependencies")} - may_lack
 
 
-def npm_matches(name: str, spec: str, target: str, overrides: dict[str, list[str]]) -> bool:
-    """Whether a locked dependency is what a manifest asks for, or what an override replaces it with."""
+def npm_matches(name: str, spec: str, target: str, overrides: dict[str, list]) -> bool:
+    """Whether a locked dependency is what a manifest asks for, or what an override asks for."""
     package, release = _split_key(target)
-    alias = re.fullmatch(rf"npm:({_NPM})(?:@(.*))?", spec)
-    wanted, spec = (alias[1], alias[2] or "*") if alias else (name, spec)
-    return package == wanted and any(npm_accepts(r, release) for r in (spec, *overrides[package]))
+    if alias := re.fullmatch(rf"npm:({_NPM})(?:@(.*))?", spec):
+        return package == alias[1] and npm_accepts(alias[2] or "*", release)
+    # Like pnpm, use an override only when the range it is for overlaps the one asked for.
+    replaced = [new for old, new in overrides[name] if npm_overlap(old, spec)]
+    return package == name and any(npm_accepts(r, release) for r in (spec, *replaced))
 
 
 def check_dependencies(before: str, after: str) -> None:
@@ -578,7 +613,10 @@ def check_dependencies(before: str, after: str) -> None:
     overrides = defaultdict(list)
     for raw in filter(None, dict(npm_sections(after)).get("overrides:", "").split("\n")):
         selector, _, spec = raw.strip().rpartition(": ")
-        overrides[_split_key(selector.strip("'"))[0]].append(spec.strip("'"))
+        found = re.fullmatch(rf"({_NPM})(?:@(.*))?", selector.strip("'"))
+        # `a>b` is an override for one parent. It is not used here, so its package is refused.
+        if found and not re.search(r"[^ |@]>", found[0]):
+            overrides[found[1]].append((found[2] or "*", spec.strip("'")))
 
     pairs: list[tuple[str, str | None]] = [(app, app) for app in new_apps]
     seen = set()

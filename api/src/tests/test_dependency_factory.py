@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -48,6 +49,7 @@ NEEDS = {
     "parent": {"dependencies": {"mobile": ">=2"}},
     "kit": {
         "dependencies": {"part": "^1.0.0", "bundled": "*", "text": "npm:part@^1.0.0"},
+        "optionalDependencies": {"native": "^1.0.0"},
         "bundleDependencies": ["bundled"],
         "peerDependencies": {"host": "*"},
         "peerDependenciesMeta": {"helper": {"optional": True}},
@@ -112,8 +114,21 @@ snapshots:
 """ + (f"\n  {extra}@1.0.0: {{}}\n" if extra else "")
 
 
+def pypi_files(name: str, release: str) -> dict[str, str]:
+    """The files that PyPI lists for a release, with their hashes."""
+    endings = (".tar.gz", "-py3-none-any.whl", "-cp311-cp311-win_amd64.whl")
+    return {
+        f"https://files.pythonhosted.org/{file}": hashlib.sha256(file.encode()).hexdigest()
+        for file in (f"{name}-{release}{ending}" for ending in endings)
+    }
+
+
 def uv_lock(release="1.0.0") -> str:
-    digest = hashlib.sha256(f"pylib@{release}".encode()).hexdigest()
+    sdist, *wheels = (
+        f'{{ url = "{url}", hash = "sha256:{digest}", upload-time = "{OLD}" }}'
+        for url, digest in pypi_files("pylib", release).items()
+    )
+    listed = "".join(f"    {wheel},\n" for wheel in wheels)
     return f"""version = 1
 
 [manifest]
@@ -123,7 +138,9 @@ constraints = [{{ name = "pylib", specifier = ">={release}" }}]
 name = "pylib"
 version = "{release}"
 source = {{ registry = "https://pypi.org/simple" }}
-sdist = {{ url = "https://files.pythonhosted.org/pylib-{release}.tar.gz", hash = "sha256:{digest}", upload-time = "{OLD}" }}
+sdist = {sdist}
+wheels = [
+{listed}]
 """
 
 
@@ -168,13 +185,13 @@ def published(monkeypatch, tmp_path):
                 "time": dict.fromkeys(releases, dates.get(name, OLD)),
             }
         name, release = url.removeprefix("https://pypi.org/pypi/").split("/")[:2]
-        digest = hashlib.sha256(f"{name}@{release}".encode()).hexdigest()
-        file = {
-            "url": f"https://files.pythonhosted.org/{name}-{release}.tar.gz",
-            "digests": {"sha256": digest},
-            "upload_time_iso_8601": dates.get(name, OLD),
+        when = dates.get(name, OLD)
+        return {
+            "urls": [
+                {"url": url, "digests": {"sha256": digest}, "upload_time_iso_8601": when}
+                for url, digest in pypi_files(name, release).items()
+            ]
         }
-        return {"urls": [file]}
 
     monkeypatch.setattr(factory, "fetch", fetch)
     holds = tmp_path / "holds.json"
@@ -396,6 +413,39 @@ def test_a_crafted_uv_lockfile_is_refused(old, new, release):
         check(files(**{"uv.lock": lock}), alert("pylib", "1.2.0", path="uv.lock"))
 
 
+@pytest.mark.parametrize(("wheel", "accepted"), [("py3-none-any", False), ("win_amd64", True)])
+def test_a_python_package_keeps_the_wheels_that_servers_install(wheel, accepted):
+    """Without its wheel, uv would build the package with tools that no lockfile names."""
+    lock = re.sub(rf".*{wheel}\.whl.*\n", "", uv_lock("1.2.0"))
+    assert lock != uv_lock("1.2.0")
+    if accepted:
+        assert factory.check_uv(uv_lock(), lock)
+    else:
+        with pytest.raises(factory.FactoryError, match=f"without pylib-1.2.0-{wheel}.whl"):
+            factory.check_uv(uv_lock(), lock)
+
+
+NOW = f"cp3{sys.version_info.minor}"
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ("py3-none-any", True),
+        ("py2.py3-none-any", True),
+        (f"{NOW}-{NOW}-manylinux_2_17_x86_64.manylinux2014_x86_64", True),
+        ("cp38-abi3-manylinux_2_28_x86_64", True),
+        ("cp38-cp38-manylinux_2_28_x86_64", False),
+        ("cp399-abi3-manylinux_2_28_x86_64", False),
+        (f"{NOW}-{NOW}-manylinux_2_28_aarch64", False),
+        (f"{NOW}-{NOW}-macosx_11_0_x86_64", False),
+        ("py2-none-any", False),
+    ],
+)
+def test_wheels_that_the_servers_can_install(tags, expected):
+    assert factory.installs_on_servers(f"sample-1.0-{tags}.whl") == expected
+
+
 @pytest.mark.parametrize(
     "message",
     [
@@ -447,9 +497,30 @@ def test_npm_ranges(spec, release, expected):
     assert factory.npm_accepts(spec, release) is expected
 
 
+@pytest.mark.parametrize(
+    ("one", "other", "expected"),
+    [
+        (">=7 <8", "^7.5.0", True),
+        (">=4 <4.6.6", "^3.25 || ^4.0", True),
+        (">1.2.3", "~1.2", True),
+        (">1.2", "<=1.3", True),
+        (">1", "<3", True),
+        ("*", "<2", True),
+        (">=7 <8", "^4.55.0", False),
+        (">1.2.3", "<1.2.4", False),
+        ("*", "latest", False),
+    ],
+)
+def test_npm_ranges_that_share_a_version(one, other, expected):
+    assert factory.npm_overlap(one, other) == factory.npm_overlap(other, one) == expected
+
+
 APP = {"kit": "1.0.0(host@1.0.0)", "box": "1.0.0", "host": "1.0.0"}
 # npm does not list `added`. pnpm corrects some old packages with needs of its own.
-KIT = {"part": "1.0.0", "text": "part@1.0.0", "host": "1.0.0", "added": "2.0.0"}
+KIT = {
+    **{"part": "1.0.0", "text": "part@1.0.0", "native": "1.0.0"},
+    **{"host": "1.0.0", "added": "2.0.0"},
+}
 
 
 def without(name: str) -> dict:
@@ -462,6 +533,7 @@ PACKAGES = {
     "box@1.0.0": {"part": "2.0.0", "kit": "1.0.0(host@2.0.0)"},
     **{key: {} for key in ("part@1.0.0", "part@1.4.1", "part@2.0.0", "helper@3.0.0")},
     **{key: {} for key in ("host@1.0.0", "host@2.0.0", "added@2.0.0", "added@3.0.0")},
+    "native@1.0.0": {},
 }
 
 
@@ -500,6 +572,7 @@ def upgraded(**needs) -> tuple[dict, dict]:
         ({}, {"kit@1.0.0(host@1.0.0)": {**KIT, "part": "2.0.0"}}, "moves part from part@1.0.0"),
         ({}, {"box@1.0.0": {"part": "2.0.0"}}, "box@1.0.0 is locked without kit"),
         ({}, {"kit@1.0.0(host@1.0.0)": without("host")}, "kit@1.0.0 is locked without host"),
+        ({}, {"kit@1.0.0(host@1.0.0)": without("native")}, "kit@1.0.0 is locked without native"),
         ({}, {"box@1.0.0": {**PACKAGES["box@1.0.0"], "host": "1.0.0"}}, "gets host@1.0.0 as host"),
         ({"kit": "1.0.0(host@2.0.0)"}, {}, "kit@1.0.0 moves host from host@1.0.0 to host@2.0.0"),
         ({"kit": "link:../kit"}, {}, "moves kit from kit@1.0.0 to link:../kit"),
@@ -518,18 +591,38 @@ def test_a_real_package_in_the_wrong_place_is_refused(app, packages, reason):
 
 
 @pytest.mark.parametrize(
-    ("app", "packages", "override"),
+    ("app", "packages"),
     [
-        (*upgraded(), None),
-        (*upgraded(part="1.4.1", text="part@1.4.1"), None),
-        (*upgraded(part="2.0.0"), "part@<2: ^2.0.0"),
-        ({}, {"kit@1.0.0(host@1.0.0)": {**KIT, "helper": "3.0.0"}}, None),
+        upgraded(),
+        upgraded(part="1.4.1", text="part@1.4.1"),
+        ({}, {"kit@1.0.0(host@1.0.0)": {**KIT, "helper": "3.0.0"}}),
     ],
 )
-def test_a_package_can_have_what_npm_lists_for_it(app, packages, override):
-    options = {"override": override} if override else {}
-    after = wired({**APP, **app}, {**PACKAGES, **packages}, **options)
-    factory.check_npm(wired(APP, PACKAGES, **options), after)
+def test_a_package_can_have_what_npm_lists_for_it(app, packages):
+    after = wired({**APP, **app}, {**PACKAGES, **packages})
+    factory.check_npm(wired(APP, PACKAGES), after)
+
+
+@pytest.mark.parametrize(
+    ("override", "name", "accepted"),
+    [
+        ("part@<2: ^2.0.0", "part", True),
+        ("part: ^2.0.0", "part", True),
+        ("part@>=7 <8: ^2.0.0", "part", False),
+        # One for a single parent, and one for a package that is asked for by another name.
+        ("kit@1>part: ^2.0.0", "part", False),
+        ("part@<2: ^2.0.0", "text", False),
+    ],
+)
+def test_an_override_counts_only_where_pnpm_applies_it(override, name, accepted):
+    app, packages = upgraded(**{name: "part@2.0.0"})
+    before = wired(APP, PACKAGES, override)
+    after = wired({**APP, **app}, {**PACKAGES, **packages}, override)
+    if accepted:
+        factory.check_npm(before, after)
+    else:
+        with pytest.raises(factory.FactoryError, match=f"gets part@2.0.0 as {name}"):
+            factory.check_npm(before, after)
 
 
 def test_an_optional_peer_can_go():
@@ -901,16 +994,22 @@ def test_workflow_keeps_write_access_away_from_package_managers():
     config = yaml.load(text, Loader=yaml.BaseLoader)
     assert set(config["on"]) == {"schedule", "workflow_dispatch"}
     assert config["permissions"] == {}
+    # Tests on a pull request can load a cache from main, so outside code must not write one.
+    assert config["cache-mode"] == "none"
     jobs = config["jobs"]
     assert set(jobs) == {"plan", "resolve", "land"}
     assert "github.ref == 'refs/heads/main'" in jobs["plan"]["if"]
     assert jobs["resolve"]["permissions"] == {"contents": "read"}
     for name, job in jobs.items():
         trusted = name == "land"
+        assert "cache-mode" not in job
         assert ("write" in job["permissions"].values()) == trusted
         assert ("secrets." in json.dumps(job)) == trusted
         tools = [step.get("uses", "").split("@")[0] for step in job["steps"]]
         assert ("pnpm/action-setup" in tools) == (name == "resolve")
+        # The wheel check asks about the Python version it runs on, so that must be production's.
+        python = job["steps"][tools.index("actions/setup-python")]["with"]["python-version"]
+        assert f"\nFROM python:{python}-" in (ROOT / "api/Dockerfile").read_text()
         checkout = job["steps"][tools.index("actions/checkout")]["with"]
         # Every job works on the commit that was planned, even if main moves meanwhile.
         planned = "refs/heads/main" if name == "plan" else "${{ needs.plan.outputs.commit }}"
