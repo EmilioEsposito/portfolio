@@ -573,7 +573,7 @@ def test_a_crafted_uv_lockfile_is_refused(old, new, release):
 
 
 def test_a_routine_update_leaves_our_own_projects_alone():
-    """Only the agent may change what we depend on, because a person reviews its changes."""
+    """Only the agent may change what we depend on, because its changes get a review."""
     ours = '\n[[package]]\nname = "app"\nversion = "0"\nsource = { virtual = "." }\n'
     before, after = uv_lock() + ours, uv_lock("1.2.0") + ours
     more = after + 'dependencies = [{ name = "pylib" }]\n'
@@ -854,6 +854,45 @@ def test_a_package_cannot_claim_other_systems_than_npm_lists(lines, accepted):
             factory.check_npm(wired(APP, PACKAGES), after)
 
 
+def test_a_dependency_that_loads_another_locked_version_is_listed():
+    """No package changes then, so the list of changed packages does not show it."""
+    app, both = {"box": "1.0.0", "part": "2.0.0"}, {"part@1.0.0": {}, "part@2.0.0": {}}
+    before, after = (
+        wired(app, {"box@1.0.0": {"part": release}, **both}) for release in ("1.0.0", "2.0.0")
+    )
+    assert factory.npm_repointed(before, after) == ["box@1.0.0 uses part 2.0.0 instead of 1.0.0"]
+    assert factory.npm_repointed(before, before) == []
+    # An upgrade is on that list already.
+    assert factory.npm_repointed(npm_lock(), npm_lock("2.0.0")) == []
+
+
+@pytest.mark.parametrize(
+    ("answers", "result"),
+    [
+        ([None, None, "here"], "here"),
+        ([factory.FactoryError("no answer"), "here"], "here"),
+        ([None] * 9, None),
+        ([factory.FactoryError("no answer"), *[None] * 9], None),
+        ([None, *[factory.FactoryError("no answer")] * 9], factory.FactoryError),
+    ],
+)
+def test_waiting_survives_a_moment_without_an_answer(monkeypatch, answers, result):
+    clock, answers = iter(range(0, 9 * 20, 20)), iter(answers)
+    monkeypatch.setattr(factory.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(factory.time, "sleep", lambda seconds: None)
+
+    def check():
+        if isinstance(answer := next(answers), Exception):
+            raise answer
+        return answer
+
+    if result is factory.FactoryError:
+        with pytest.raises(factory.FactoryError, match="no answer"):
+            factory.wait_for(check, minutes=2)
+    else:
+        assert factory.wait_for(check, minutes=2) == result
+
+
 def test_a_release_must_age_before_it_lands(published):
     now = datetime.now(UTC).isoformat()
     published.update(webby=now, pylib=now)
@@ -954,29 +993,37 @@ def landing(monkeypatch, tmp_path):
     git("remote", "add", "origin", str(origin))
     git("push", "-q", "origin", "main")
 
-    calls = []
+    calls, approved = [], []
     real_run = factory.run
 
     def run(*command, cwd=checkout, env=None):
         if command[0] != "gh":
             return real_run(*command, cwd=cwd, env=env)
         calls.append(command)
-        # Only the App may open and merge, because CI ignores what the workflow token does.
-        acts = command[1:3] in (("pr", "create"), ("pr", "merge"))
-        assert (env == {"GH_TOKEN": "app"}) == acts
+        # CI ignores what the workflow's own token opens or merges, and nobody can approve their
+        # own pull request.
+        reviews = command[2].endswith("/pulls/9/reviews")
+        writes = {("pr", "create"): "worker", ("pr", "merge"): "worker"}
+        who = "reviewer" if reviews else writes.get(command[1:3])
+        assert env == ({"GH_TOKEN": who} if who else None)
+        if reviews:
+            approved.append(command[command.index("-f", 5) + 1].removeprefix("commit_id="))
+            assert "event=APPROVE" in command
         if command[1:3] == ("pr", "merge"):  # Like GitHub, refuse when main has moved.
+            assert approved == [command[6]], "main needs an approval of this commit"
             real_run("git", "push", "origin", f"{command[6]}:refs/heads/main", cwd=checkout)
         if command[1:3] == ("pr", "view"):
             return git("rev-parse", "main", cwd=origin)
         return "https://github.com/owner/repo/pull/9"
 
-    monkeypatch.setenv("APP_TOKEN", "app")
+    monkeypatch.setenv("WORKER_TOKEN", "worker")
+    monkeypatch.setenv("REVIEWER_TOKEN", "reviewer")
     monkeypatch.setattr(factory, "wait_for", lambda check, **kwargs: check())
 
     monkeypatch.setattr(factory, "ROOT", checkout)
     monkeypatch.setattr(factory, "run", run)
     monkeypatch.setattr(factory, "read_files", lambda root=checkout: _read(root))
-    monkeypatch.setattr(factory, "tests_pass", lambda *a: True)
+    monkeypatch.setattr(factory, "finished_tests", lambda *a: {"conclusion": "success"})
     monkeypatch.setattr(factory, "deployed", lambda *a: "succeeded")
 
     class Landing:
@@ -1003,12 +1050,12 @@ def test_the_tested_commit_is_merged(landing, monkeypatch):
     tested, deployed = [], []
     start = landing.main()
 
-    def tests_pass(repo, sha):
+    def finished_tests(repo, sha):
         assert landing.main() == start, "main must not move before the tests pass"
         tested.append(sha)
-        return True
+        return {"conclusion": "success"}
 
-    monkeypatch.setattr(factory, "tests_pass", tests_pass)
+    monkeypatch.setattr(factory, "finished_tests", finished_tests)
     monkeypatch.setattr(factory, "deployed", lambda repo, sha: deployed.append(sha) or "succeeded")
     assert landing.land().startswith("Merged and deployed https://github.com/owner/repo/pull/9")
     assert [landing.main()] == tested == deployed
@@ -1018,9 +1065,25 @@ def test_the_tested_commit_is_merged(landing, monkeypatch):
     assert "- `webby`: 1.4.1 to 1.4.4 (Dependabot alerts 1)" in message
 
 
-def test_a_failed_group_is_retried_one_package_at_a_time(landing, monkeypatch):
+def test_nothing_merges_when_the_reviewer_cannot_approve(landing, monkeypatch):
+    start, landing_run = landing.main(), factory.run
+
+    def run(*command, **kwargs):
+        if "event=APPROVE" in command:
+            raise factory.FactoryError("GitHub refused the approval")
+        return landing_run(*command, **kwargs)
+
+    monkeypatch.setattr(factory, "run", run)
+    with pytest.raises(factory.FactoryError, match="refused the approval"):
+        landing.land()
+    assert landing.main() == start
+    assert landing.branches() == ["main"], "without its branch, the pull request is closed"
+
+
+@pytest.mark.parametrize("tests", [{"conclusion": "failure"}, {"conclusion": "cancelled"}, None])
+def test_a_failed_group_is_retried_one_package_at_a_time(landing, monkeypatch, tests):
     start = landing.main()
-    monkeypatch.setattr(factory, "tests_pass", lambda *a: False)
+    monkeypatch.setattr(factory, "finished_tests", lambda *a: tests)
     assert "each package alone" in landing.land()
     assert landing.main() == start
     assert landing.branches() == ["main"]
@@ -1032,7 +1095,7 @@ def test_a_failed_group_is_retried_one_package_at_a_time(landing, monkeypatch):
 @pytest.fixture
 def failing_alone(landing, monkeypatch):
     """An update of one package that fails the tests."""
-    monkeypatch.setattr(factory, "tests_pass", lambda *a: False)
+    monkeypatch.setattr(factory, "finished_tests", lambda *a: {"conclusion": "failure"})
     (landing.update / "result.json").write_text(
         json.dumps({"accepted": ["npm:webby"], "refused": []})
     )
@@ -1066,7 +1129,8 @@ def move_main(landing):
 
 
 def test_a_newer_main_is_never_overwritten(landing, monkeypatch):
-    monkeypatch.setattr(factory, "tests_pass", lambda *a: move_main(landing) or True)
+    success = {"conclusion": "success"}
+    monkeypatch.setattr(factory, "finished_tests", lambda *a: move_main(landing) or success)
     assert "main moved" in landing.land()
     assert landing.git("log", "-1", "--format=%s", "origin/main") == "someone else"
     assert landing.branches() == ["main"]
@@ -1232,7 +1296,13 @@ def test_workflow_keeps_write_access_away_from_package_managers():
         assert trusted or checkout["persist-credentials"] == "false"
         assert all("${{" not in step.get("run", "") for step in job["steps"])
     assert "!cancelled()" in jobs["land"]["if"]
+    given = jobs["land"]["steps"][-1]["env"]
     # The resolve job could replace the plan, so the hash must come from the plan job.
-    assert (
-        jobs["land"]["steps"][-1]["env"]["PLAN_SHA256"] == "${{ needs.plan.outputs.plan_sha256 }}"
-    )
+    assert given["PLAN_SHA256"] == "${{ needs.plan.outputs.plan_sha256 }}"
+    # One bot opens the pull request and another one approves it. Nothing starts without both.
+    steps = {step["id"]: step for step in jobs["land"]["steps"] if "id" in step}
+    for bot, app in (("worker", "FACTORY_APP"), ("reviewer", "REVIEWER_APP")):
+        assert f"vars.{app}_CLIENT_ID != ''" in jobs["plan"]["if"]
+        assert steps[bot]["with"]["client-id"] == f"${{{{ vars.{app}_CLIENT_ID }}}}"
+        assert steps[bot]["with"]["private-key"] == f"${{{{ secrets.{app}_PRIVATE_KEY }}}}"
+        assert given[f"{bot.upper()}_TOKEN"] == f"${{{{ steps.{bot}.outputs.token }}}}"

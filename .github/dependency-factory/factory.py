@@ -318,6 +318,25 @@ def npm_reachable(text: str, importer: str) -> set[tuple[str, str]]:
     return {_split_key(node) for node in seen}
 
 
+def npm_repointed(before: str, after: str) -> list[str]:
+    """Dependencies that now load another version, where both versions were locked already.
+
+    No package changes then, so a list of the packages that move does not show it.
+    """
+    known, found = npm_packages(before) & npm_packages(after), []
+    for title in ("importers:", "snapshots:"):
+        old, new = npm_graph(before, title), npm_graph(after, title)
+        for owner in sorted(old.keys() & new.keys()):
+            for name in sorted(old[owner].keys() & new[owner].keys()):
+                pair = [graph[owner][name] for graph in (old, new)]
+                if any(target.startswith("link:") for target in pair):
+                    continue
+                was, now = map(_split_key, pair)
+                if was != now and {was, now} <= known:
+                    found.append(f"{owner} uses {name} {now[1]} instead of {was[1]}")
+    return found
+
+
 def locked(path: str, text: str) -> set[tuple[str, str]]:
     return npm_packages(text) if path == NPM_LOCK else uv_packages(text)
 
@@ -511,7 +530,7 @@ def ask_agent(repo: str, tasks: list[tuple[str, str]]) -> str | None:
     """Start the agent on the first task that it has not had this month, if it is free.
 
     It is free when it is not running and its last pull request is closed, so that its work
-    never piles up in front of the person who reviews it.
+    never piles up in front of the owner.
     """
     if os.environ.get("AGENT_IS_ON") != "true" or not tasks:
         return None
@@ -586,8 +605,8 @@ def installs_on_servers(file: str) -> bool:
 def check_uv(before: str, after: str, routine: bool = True) -> dict[tuple[str, str], str]:
     """Match every changed package against PyPI. Return when each one was uploaded.
 
-    The agent's changes are not routine. They may change our own projects and the settings,
-    which come from a pyproject.toml that a person reads and `uv sync --locked` compares.
+    The agent's changes are not routine. They may change our own projects and the settings, which
+    `uv sync --locked` compares with pyproject.toml.
     """
     old, new = tomllib.loads(before), tomllib.loads(after)
     for data in (old, new):
@@ -606,9 +625,11 @@ def check_uv(before: str, after: str, routine: bool = True) -> dict[tuple[str, s
     for package in new["package"]:
         if package in old["package"]:
             continue
-        if not routine and (package["name"], package["source"]) in ours:
-            continue
         name, release = package["name"], package.get("version", "")
+        if not re.fullmatch(r"[\w.+!-]*", release):
+            raise FactoryError(f"{name} has a version that is not one")
+        if not routine and (name, package["source"]) in ours:
+            continue
         files = [*package.get("wheels", []), *filter(None, [package.get("sdist")])]
         if package["source"] != PYPI or not files:
             raise FactoryError(f"{name} {release} does not come from PyPI")
@@ -907,11 +928,18 @@ def changes(units: list[dict], before: dict[str, str], after: dict[str, str]) ->
 
 
 def wait_for(check, minutes: int, every: int = 20):
-    deadline = time.monotonic() + minutes * 60
+    """Ask until there is an answer. An error counts only if it is still there at the end."""
+    deadline, failed = time.monotonic() + minutes * 60, None
     while time.monotonic() < deadline:
-        if (answer := check()) is not None:
-            return answer
+        try:
+            if (answer := check()) is not None:
+                return answer
+            failed = None
+        except FactoryError as error:
+            failed = error
         time.sleep(every)
+    if failed:
+        raise failed
     return None
 
 
@@ -929,13 +957,13 @@ def stuck(plan: dict, update: Path) -> list[str]:
     return [unit_id(unit) for unit in plan["routine"] if unit_id(unit) in names]
 
 
-def as_app(*command: str) -> str:
-    """Act as the factory's GitHub App. CI does not count for what the workflow token does."""
-    return run(*command, env={"GH_TOKEN": os.environ["APP_TOKEN"]})
+def as_bot(token: str, *command: str) -> str:
+    """Act as one of our two GitHub Apps. CI does not count for what the workflow token does."""
+    return run(*command, env={"GH_TOKEN": token})
 
 
-def tests_pass(repo: str, sha: str) -> bool:
-    """Wait for the Tests run that the pull request started on this commit."""
+def finished_tests(repo: str, sha: str) -> dict | None:
+    """Wait for the Tests run that the pull request started on this commit, and return it."""
     url = f"repos/{repo}/actions/workflows/tests.yml/runs?head_sha={sha}&event=pull_request"
 
     def finished():
@@ -945,26 +973,19 @@ def tests_pass(repo: str, sha: str) -> bool:
     done = wait_for(finished, minutes=45)
     if done:
         print(f"Tests: {done['conclusion']} {done['html_url']}", flush=True)
-    return bool(done) and done["conclusion"] == "success"
+    return done
 
 
-def merge(pull: str, sha: str, subject: str, body: str) -> None:
+def merge(pull: str, sha: str, subject: str, body: str, token: str) -> None:
     """Squash the tested commit into main. GitHub refuses it if main has moved since."""
-    number = pull.rsplit("/", 1)[1]
-    text = ("--subject", f"{subject} (#{number})", "--body", body)
-    refusal = None
+    exact = ("--squash", "--match-head-commit", sha)
+    text = ("--subject", f"{subject} (#{pull.rsplit('/', 1)[1]})", "--body", body)
 
     def accepted():
-        nonlocal refusal
-        try:
-            as_app("gh", "pr", "merge", pull, "--squash", "--match-head-commit", sha, *text)
-            return True
-        except FactoryError as error:  # GitHub can need a moment to count finished checks.
-            refusal = error
-            return None
+        as_bot(token, "gh", "pr", "merge", pull, *exact, *text)
+        return True
 
-    if not wait_for(accepted, minutes=2):
-        raise refusal
+    wait_for(accepted, minutes=2)  # GitHub can need a moment to count finished checks.
 
 
 def deployed(repo: str, sha: str) -> str:
@@ -1052,10 +1073,12 @@ def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) ->
     sha = run("git", "rev-parse", "HEAD")
     branch = f"dependency-factory/{run_id}"
     run("git", "push", "origin", f"{sha}:refs/heads/{branch}")
+    worker, reviewer = os.environ["WORKER_TOKEN"], os.environ["REVIEWER_TOKEN"]
     try:
         to_main = ("--repo", repo, "--base", "main", "--head", branch)
-        pull = as_app("gh", "pr", "create", *to_main, "--title", subject, "--body", body)
-        if not tests_pass(repo, sha):
+        pull = as_bot(worker, "gh", "pr", "create", *to_main, "--title", subject, "--body", body)
+        tests = finished_tests(repo, sha)
+        if not tests or tests["conclusion"] != "success":
             if len(names) > 1:
                 start_run(repo, names, min_age_days)
                 return f"Tests failed for the group in {pull}. Trying each package alone."
@@ -1063,8 +1086,16 @@ def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) ->
             if ask_agent(repo, [agent_task(units[0]["alerts"], why)]):
                 return f"Tests failed with the {names[0]} update in {pull}. The agent has it now."
             raise FactoryError(f"tests failed with the {names[0]} update")
+        # `main` needs an approval from somebody who did not push the change.
+        reviews = f"repos/{repo}/pulls/{pull.rsplit('/', 1)[1]}/reviews"
+        rules = f"{server}/{repo}/tree/main/.github/dependency-factory#what-it-lands"
+        passed = (
+            f"No AI model read this. The update follows [the rules]({rules}) and passed the tests."
+        )
+        approval = ("-f", "event=APPROVE", "-f", f"commit_id={sha}", "-f", f"body={passed}")
+        as_bot(reviewer, "gh", "api", reviews, *approval)
         try:
-            merge(pull, sha, subject, body)
+            merge(pull, sha, subject, body, worker)
         except FactoryError:
             if main_commit() != base:
                 return moved

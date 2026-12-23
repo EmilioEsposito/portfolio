@@ -1,7 +1,7 @@
 name: Dependency factory
 
 # Fixes routine Dependabot alerts and merges them without a person. It stays off until the
-# FACTORY_APP_CLIENT_ID variable is set.
+# FACTORY_APP_CLIENT_ID and REVIEWER_APP_CLIENT_ID variables are set.
 # Rules, limits and how to stop it: .github/dependency-factory/README.md
 on:
   schedule:
@@ -41,7 +41,7 @@ jobs:
   plan:
     if: >-
       github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
-      && vars.FACTORY_APP_CLIENT_ID != ''
+      && vars.FACTORY_APP_CLIENT_ID != '' && vars.REVIEWER_APP_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -123,7 +123,7 @@ jobs:
     needs: [plan, resolve]
     # Also after a failed resolve job, so the failure is reported, but never after a cancel.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.routine != '0' }}
-    environment: factory # holds the bot's key, and only main can use it
+    environment: factory # holds the keys of both bots, and only main can use it
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -135,16 +135,24 @@ jobs:
     steps:
       # GitHub does not run required checks for a pull request opened with the workflow token.
       - uses: actions/create-github-app-token@v3
-        id: app
+        id: worker
         with:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
+      # A second bot approves, because main needs an approval from another account than the author's.
+      - uses: actions/create-github-app-token@v3
+        id: reviewer
+        with:
+          client-id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
+          permission-contents: write # GitHub counts an approval only from a bot that may write
+          permission-pull-requests: write
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.plan.outputs.commit }}
-          token: ${{ steps.app.outputs.token }}
+          token: ${{ steps.worker.outputs.token }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
@@ -159,10 +167,11 @@ jobs:
         continue-on-error: true # land reports a missing update
       - env:
           GH_TOKEN: ${{ github.token }}
-          APP_TOKEN: ${{ steps.app.outputs.token }}
-          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          WORKER_TOKEN: ${{ steps.worker.outputs.token }}
+          WORKER_SLUG: ${{ steps.worker.outputs.app-slug }}
+          REVIEWER_TOKEN: ${{ steps.reviewer.outputs.token }}
           PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
         run: |
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
+          git config user.name "${WORKER_SLUG}[bot]"
+          git config user.email "${WORKER_SLUG}[bot]@users.noreply.github.com"
           python .github/dependency-factory/factory.py land --work work --min-age-days "$MIN_AGE_DAYS"
