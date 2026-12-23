@@ -504,8 +504,8 @@ body {
   }
 }
 
-/* The line across the top of Sernia's public pages while the next one opens. */
-@keyframes sernia-opening {
+/* The line across the top while the next page opens. */
+@keyframes opening-line {
   from {
     transform: scaleX(0.08);
   }
@@ -514,12 +514,12 @@ body {
   }
 }
 
-.sernia-opening {
-  animation: sernia-opening 4s cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+.opening-line {
+  animation: opening-line 4s cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sernia-opening {
+  .opening-line {
     animation: none;
   }
 }

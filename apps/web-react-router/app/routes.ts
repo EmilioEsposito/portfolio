@@ -19,6 +19,7 @@ export default [
   route("systems/leasing-evals", "sites/portfolio/routes/systems/leasing-evals.tsx"),
   route("systems/sernia-ai", "sites/portfolio/routes/systems/sernia-ai.tsx"),
   route("systems/leasing-leads", "sites/portfolio/routes/systems/leasing-leads.tsx"),
+  route("systems/software-factory", "sites/portfolio/routes/systems/software-factory.tsx"),
   // Retired agent demo: these redirect to /sernia-capital.
   route("multi-agent-chat", "sites/portfolio/routes/multi-agent-chat.tsx"),
   route("chat-emilio", "sites/portfolio/routes/chat-emilio.tsx"),
