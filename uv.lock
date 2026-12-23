@@ -1405,12 +1405,15 @@ wheels = [
 
 [[package]]
 name = "http-ece"
-version = "1.2.1"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7c/af/249d1576653b69c20b9ac30e284b63bd94af6a175d72d87813235caf2482/http_ece-1.2.1.tar.gz", hash = "sha256:8c6ab23116bbf6affda894acfd5f2ca0fb8facbcbb72121c11c75c33e7ce8cff", size = 8830, upload-time = "2024-08-08T00:10:47.301Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/16/ab7b1c0a1fe8bd96deefdb864de0837506f6618d786af5029c20dc4d1ce7/http_ece-1.2.3.tar.gz", hash = "sha256:c8189e4452769d3fd25f4bbaeeeb13338f64ee6fc1188bb8cd8a992a3c69acdd", size = 10233, upload-time = "2026-12-17T10:40:03.189Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f8/49/799c9e3fc4d5fe3c4bd117127ae59573db97a09ad3dd77878cd581448e67/http_ece-1.2.3-py2.py3-none-any.whl", hash = "sha256:1c4ea1a0cdaf443a7eee581d6cf433731fefb7eb1124b4d06e865fa090522198", size = 9715, upload-time = "2026-12-17T10:40:01.846Z" },
+]
 
 [[package]]
 name = "httpcore"
@@ -4606,17 +4609,12 @@ wheels = [
 
 [[package]]
 name = "standardwebhooks"
-version = "1.0.1"
+version = "1.4.2"
 source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "attrs" },
-    { name = "deprecated" },
-    { name = "httpx" },
-    { name = "python-dateutil" },
-    { name = "types-deprecated" },
-    { name = "types-python-dateutil" },
+sdist = { url = "https://files.pythonhosted.org/packages/9e/d8/719cfd22d83b3b1a40bbbd923671fcd45a810162ef88bad2ad2365c34544/standardwebhooks-1.4.2.tar.gz", hash = "sha256:2170492f09d5922189a33a45202b00f478051fa9f0d3dcba1bfae0fc8dc66a75", size = 7805, upload-time = "2026-12-04T16:22:55.204Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/55/e6/5a2043be0f04b16d2cb7f5a1cb04946a76d9beea6e8191138199f93e824c/standardwebhooks-1.4.2-py3-none-any.whl", hash = "sha256:830130338b9af9274e43a6c584ae0b05cf22e36af857e49d6355352c45087f91", size = 8672, upload-time = "2026-12-04T16:22:54.303Z" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c4/7d/04fc3aa177403472d3ddae90953d8f878dc5fd21ba29c02fc9e97e10703f/standardwebhooks-1.0.1.tar.gz", hash = "sha256:b557bb2e4b16ada179a517ec0fe6cbec5acf976c5619922bf29c457f89a451bd", size = 5103, upload-time = "2026-02-18T19:13:06.793Z" }
 
 [[package]]
 name = "starlette"

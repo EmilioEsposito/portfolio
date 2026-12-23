@@ -17,7 +17,7 @@ opens an issue.
 | Every new version is at least 3 days old, by the registry's date | Malicious releases are usually found and removed within days |
 | Every new or changed package has the hash that npm or PyPI lists for that version, and every line of the npm lockfile is in a form that pnpm writes | A lockfile can keep a version number and point at other code |
 | In the npm lockfile, each package keeps its dependencies in their major versions, or gets what npm or one of our overrides asks for. It supports the systems that npm says it does | The lockfile also decides which copy of a package loads where. A real package in the wrong place, or one that pnpm skips, can move an app to another major version |
-| If our servers can install a Python package from a wheel today, the new version has wheels for them too, and the lockfile lists all of those | Without one, uv builds the package from source, with build tools that no lockfile names. `http-ece` and `standardwebhooks` have no wheel, so they are always built that way |
+| If our servers can install a Python package from a wheel today, the new version has wheels for them too, and the lockfile lists all of those | Without one, uv builds the package from source, with build tools that no lockfile names |
 | No new dependency, and nothing moves to another major version or back to an older one | These are how a bad release, or an old vulnerability, gets in |
 | No vulnerable version is left in the lockfile | A resolver can keep an old copy for one Python version, which looks fixed and is not |
 | The required checks pass on the pull request | GitHub refuses the merge without them |
@@ -59,11 +59,13 @@ token towards the required checks. The App is not an administrator, so it cannot
 
 1. Create a private GitHub App on the repository owner's account, with no webhook and two
    repository permissions: Contents and Pull requests, both read and write.
-2. Install it on this repository only.
-3. Save its client ID as the repository variable `FACTORY_APP_CLIENT_ID`, and a private key
-   as the repository secret `FACTORY_APP_PRIVATE_KEY`.
-
-The factory stays off until the variable exists.
+2. Create a GitHub environment named `factory` that only the branch `main` can use.
+3. Generate a private key on the App's page, save it in that environment, and delete the file.
+   As a repository secret, a workflow on any branch could read it.
+   `gh secret set FACTORY_APP_PRIVATE_KEY --env factory < the-downloaded-file.pem`
+4. Install the App on this repository only. GitHub offers this once the App has a key.
+5. Save the App's client ID as the repository variable `FACTORY_APP_CLIENT_ID`. The factory
+   stays off until this variable exists.
 
 ## Operating it
 

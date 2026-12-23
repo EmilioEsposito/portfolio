@@ -119,6 +119,7 @@ jobs:
     needs: [plan, resolve]
     # Also after a failed resolve job, so the failure is reported, but never after a cancel.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.routine != '0' }}
+    environment: factory # holds the bot's key, and only main can use it
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

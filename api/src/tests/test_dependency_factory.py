@@ -324,6 +324,23 @@ def test_no_update_moves_a_package_on_hold():
     assert found == ["uv.lock moves pylib, which is on hold until 2999-01-01: breaks the build"]
 
 
+@pytest.mark.parametrize(
+    ("written", "locked"),
+    [("decimal.js", "decimal.js"), ("Py_Lib.Extra", "py-lib-extra"), ("vite", "vite")],
+)
+def test_a_hold_matches_every_spelling_of_a_name(written, locked):
+    factory.HOLDS.write_text(json.dumps({written: {"until": "2999-01-01", "reason": "breaks"}}))
+    assert factory.held(locked) == "on hold until 2999-01-01: breaks"
+    assert factory.held(f"{locked}-other") is None
+
+
+def test_an_old_hold_does_not_cancel_a_newer_one():
+    old, new = ({"until": until, "reason": "breaks"} for until in ("2020-01-01", "2999-01-01"))
+    for holds in ({"PyLib": old, "pylib": new}, {"pylib": new, "PyLib": old}):
+        factory.HOLDS.write_text(json.dumps(holds))
+        assert factory.held("pylib") == "on hold until 2999-01-01: breaks"
+
+
 def test_a_python_name_is_written_as_in_the_lockfile():
     """GitHub's alerts say `PyJWT`, and uv.lock has `pyjwt`."""
     [unit] = factory.make_plan([alert("PyLib", "1.2.0", path="uv.lock")], files())["routine"]
@@ -340,17 +357,31 @@ def test_an_npm_name_is_left_as_it_is():
 
 
 @pytest.mark.parametrize(
-    ("asked", "found"), [("PyLib", 1), ("pip:PyLib", 1), ("pylib", 1), ("npm:pylib", 0)]
+    ("asked", "found"),
+    [
+        ("Py-Lib", ["py-lib"]),
+        ("pip:Py_Lib", ["py-lib"]),
+        ("py.lib", ["py-lib"]),
+        ("npm:py-lib", []),
+        ("web.tool", ["web.tool"]),
+        ("npm:web-tool", ["web-tool"]),
+        ("Web-Tool", []),
+    ],
 )
-def test_a_run_for_one_package_takes_either_spelling(monkeypatch, tmp_path, asked, found):
-    alerts = [alert(), alert("PyLib", "1.2.0", path="uv.lock", number=2)]
-    monkeypatch.setattr(factory, "open_alerts", lambda repo: alerts)
+def test_a_run_for_one_package_plans_only_that_one(monkeypatch, tmp_path, asked, found):
+    """PyPI reads every spelling of a name as one package. npm does not."""
+    routine = [
+        {"ecosystem": ecosystem, "package": name, "alerts": [], "targets": []}
+        for ecosystem, name in (("npm", "web.tool"), ("npm", "web-tool"), ("pip", "py-lib"))
+    ]
+    monkeypatch.setattr(factory, "open_alerts", lambda repo: [])
     monkeypatch.setattr(factory, "read_files", files)
+    monkeypatch.setattr(factory, "make_plan", lambda *_: {"routine": routine, "person": []})
     argv = ["factory.py", "plan", "--work", str(tmp_path), "--packages", asked]
     monkeypatch.setattr(factory.sys, "argv", argv)
     factory.main()
     plan = json.loads((tmp_path / "plan.json").read_text())
-    assert [unit["package"] for unit in plan["routine"]] == ["pylib"] * found
+    assert [unit["package"] for unit in plan["routine"]] == found
 
 
 def check(after, *alerts):
@@ -1057,6 +1088,7 @@ def test_workflow_keeps_write_access_away_from_package_managers():
         assert "cache-mode" not in job
         assert ("write" in job["permissions"].values()) == trusted
         assert ("secrets." in json.dumps(job)) == trusted
+        assert job.get("environment") == ("factory" if trusted else None)
         tools = [step.get("uses", "").split("@")[0] for step in job["steps"]]
         assert ("pnpm/action-setup" in tools) == (name == "resolve")
         # The wheel check asks about the Python version it runs on, so that must be production's.
