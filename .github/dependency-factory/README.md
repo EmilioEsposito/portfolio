@@ -1,0 +1,87 @@
+# Dependency factory
+
+Every morning [this workflow](../workflows/dependency_factory.yml) fixes the routine
+Dependabot alerts: it opens a pull request as its own bot, merges it when CI passes, and that
+deploys it. Nobody reviews the change. That is safe only for updates that the tests can
+judge, so everything else is left alone and listed in the run's summary.
+
+It is a script, with no AI model. An update that needs a code change fails its tests and
+opens an issue.
+
+## What it lands
+
+| Rule | Reason |
+| --- | --- |
+| The fix is in the same major version. For npm, `0.x` versions must keep the second number too | An override replaces the range a consumer asked for, so a larger step can break it |
+| For npm, the web app uses the package | CI builds and tests the web app. Nothing in CI builds the mobile app |
+| Every new version is at least 3 days old, by the registry's date | Malicious releases are usually found and removed within days |
+| Every new or changed package has the hash that npm or PyPI lists for that version, and every line of the npm lockfile is in a form that pnpm writes | A lockfile can keep a version number and point at other code |
+| In the npm lockfile, each package keeps its dependencies in their major versions, or gets what npm or one of our overrides asks for. It supports the systems that npm says it does | The lockfile also decides which copy of a package loads where. A real package in the wrong place, or one that pnpm skips, can move an app to another major version |
+| If our servers can install a Python package from a wheel today, the new version has wheels for them too, and the lockfile lists all of those | Without one, uv builds the package from source, with build tools that no lockfile names. `http-ece` and `standardwebhooks` have no wheel, so they are always built that way |
+| No new dependency, and nothing moves to another major version or back to an older one | These are how a bad release, or an old vulnerability, gets in |
+| No vulnerable version is left in the lockfile | A resolver can keep an old copy for one Python version, which looks fixed and is not |
+| The required checks pass on the pull request | GitHub refuses the merge without them |
+
+## How a run works
+
+1. **Plan** reads the alerts and applies the rules above. The later jobs work on the same
+   commit and check that the plan has not changed.
+2. **Resolve** raises the version floors in `pnpm-workspace.yaml` or `pyproject.toml` and
+   regenerates the lockfiles, one package at a time. A package that breaks a rule is rolled
+   back, and the others continue.
+3. **Land** writes the floors again itself, repeats the checks against the registries, opens
+   the pull request, and merges it when Tests pass. If a group fails, it closes the pull
+   request and starts a new run that tries each package alone. If `main` moved, it stops and
+   leaves the work to the next run. Then it waits for Railway to report both services.
+
+The resolve job reads whatever the registries send, so it cannot write to the repository or to
+the cache that Tests reads, and the land job treats its lockfiles as hostile. The land job
+never runs a package manager.
+
+The checks leave three gaps:
+
+- **npm peers.** pnpm adds and drops optional peers itself, so the checks do not say whether one
+  should be there. For a peer that a package did not have before, they do not check the version.
+- **npm packages marked optional.** pnpm skips one that does not support our Node version, and
+  the checks do not compare the marks. No package we use now would be skipped.
+- **Python dependencies.** The checks do not read each package's list of dependencies, which
+  decides what is installed and in which locked version.
+
+Someone who controlled the resolve job could use these to pick another version that is already
+locked, or to leave a package out, but not to bring in other code. The tests run on the result.
+
+These pull requests get no preview, because nobody opens one.
+
+## The bot
+
+The land job acts as a GitHub App, because GitHub does not count CI started by the workflow
+token towards the required checks. The App is not an administrator, so it cannot skip one.
+
+1. Create a private GitHub App on the repository owner's account, with no webhook and two
+   repository permissions: Contents and Pull requests, both read and write.
+2. Install it on this repository only.
+3. Save its client ID as the repository variable `FACTORY_APP_CLIENT_ID`, and a private key
+   as the repository secret `FACTORY_APP_PRIVATE_KEY`.
+
+The factory stays off until the variable exists.
+
+## Operating it
+
+- **Stop it:** `gh workflow disable dependency_factory.yml`. To stop an update that is already
+  running, cancel the run before its pull request merges.
+- **Undo an update:** revert the commit, then add a hold so it does not return.
+- **Hold a package:** add it to `holds.json` with a date, after which it is tried again:
+  `{"vite": {"until": "2027-02-01", "reason": "breaks the build"}}`. Until then, no update may
+  change its version, including the update of another package.
+- **Run it now:** `gh workflow run dependency_factory.yml`. Add `-f packages="npm:vite"` for one
+  package, or `-f min_age_days=0` for a fix that cannot wait 3 days.
+- **When an update cannot land**, it opens an issue named "Dependency factory needs help",
+  assigned to the repository owner, or comments on the open one. The issue has the reason
+  and a link to the run.
+
+To include mobile packages in a change you will check yourself:
+
+```bash
+python3 .github/dependency-factory/factory.py plan --work /tmp/factory --include-mobile
+python3 .github/dependency-factory/factory.py resolve --work /tmp/factory
+```
