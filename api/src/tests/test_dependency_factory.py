@@ -115,8 +115,10 @@ snapshots:
 
 
 def pypi_files(name: str, release: str) -> dict[str, str]:
-    """The files that PyPI lists for a release, with their hashes."""
-    endings = (".tar.gz", "-py3-none-any.whl", "-cp311-cp311-win_amd64.whl")
+    """The files that PyPI lists for a release, with their hashes. 1.3.0 has only its source."""
+    systems = ("manylinux_2_28_x86_64", "musllinux_1_2_x86_64", "win_amd64")
+    wheels = [f"-cp38-abi3-{system}.whl" for system in systems]
+    endings = (".tar.gz", *(wheels if release != "1.3.0" else ()))
     return {
         f"https://files.pythonhosted.org/{file}": hashlib.sha256(file.encode()).hexdigest()
         for file in (f"{name}-{release}{ending}" for ending in endings)
@@ -315,6 +317,42 @@ def test_a_hold_ends_by_itself(days, routine):
     assert len(factory.make_plan([alert()], files())["routine"]) == routine
 
 
+def test_no_update_moves_a_package_on_hold():
+    hold = {"until": "2999-01-01", "reason": "breaks the build"}
+    factory.HOLDS.write_text(json.dumps({"PyLib": hold}))
+    found = factory.problems([], files(), files(**{"uv.lock": uv_lock("1.2.0")}), 3)
+    assert found == ["uv.lock moves pylib, which is on hold until 2999-01-01: breaks the build"]
+
+
+def test_a_python_name_is_written_as_in_the_lockfile():
+    """GitHub's alerts say `PyJWT`, and uv.lock has `pyjwt`."""
+    [unit] = factory.make_plan([alert("PyLib", "1.2.0", path="uv.lock")], files())["routine"]
+    after = {**files(**{"uv.lock": uv_lock("1.2.0")}), **factory.raise_floors(unit, files())}
+    assert "`pylib`: 1.0.0 to 1.2.0" in factory.changes([unit], files(), after)
+    assert after["pyproject.toml"] == PYPROJECT.replace("pylib>=1.0.0", "pylib>=1.2.0")
+
+
+def test_an_npm_name_is_left_as_it_is():
+    """On npm, `web.tool` and `web-tool` are two packages."""
+    lock = npm_lock(extra="web.tool")
+    plan = factory.make_plan([alert("web.tool")], files(**{"pnpm-lock.yaml": lock}))
+    assert [a["package"] for a in plan["person"]] == ["web.tool"]
+
+
+@pytest.mark.parametrize(
+    ("asked", "found"), [("PyLib", 1), ("pip:PyLib", 1), ("pylib", 1), ("npm:pylib", 0)]
+)
+def test_a_run_for_one_package_takes_either_spelling(monkeypatch, tmp_path, asked, found):
+    alerts = [alert(), alert("PyLib", "1.2.0", path="uv.lock", number=2)]
+    monkeypatch.setattr(factory, "open_alerts", lambda repo: alerts)
+    monkeypatch.setattr(factory, "read_files", files)
+    argv = ["factory.py", "plan", "--work", str(tmp_path), "--packages", asked]
+    monkeypatch.setattr(factory.sys, "argv", argv)
+    factory.main()
+    plan = json.loads((tmp_path / "plan.json").read_text())
+    assert [unit["package"] for unit in plan["routine"]] == ["pylib"] * found
+
+
 def check(after, *alerts):
     plan = factory.make_plan(list(alerts) or [alert()], files())
     return factory.problems(plan["routine"], files(), after, min_age_days=3)
@@ -413,16 +451,28 @@ def test_a_crafted_uv_lockfile_is_refused(old, new, release):
         check(files(**{"uv.lock": lock}), alert("pylib", "1.2.0", path="uv.lock"))
 
 
-@pytest.mark.parametrize(("wheel", "accepted"), [("py3-none-any", False), ("win_amd64", True)])
-def test_a_python_package_keeps_the_wheels_that_servers_install(wheel, accepted):
+def without(system: str, lock: str) -> str:
+    return re.sub(rf".*{system}_.*\.whl.*\n", "", lock)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "accepted"),
+    [
+        (uv_lock(), without("win", uv_lock("1.2.0")), True),
+        (uv_lock(), without("manylinux", uv_lock("1.2.0")), False),
+        (uv_lock(), without("linux", uv_lock("1.2.0")), False),
+        (uv_lock(), uv_lock("1.3.0"), False),
+        (without("linux", uv_lock()), without("linux", uv_lock("1.2.0")), True),
+    ],
+    ids=["no Windows wheel", "only a musl wheel", "no wheel", "none on PyPI", "never had one"],
+)
+def test_a_python_package_keeps_the_wheels_that_servers_install(before, after, accepted):
     """Without its wheel, uv would build the package with tools that no lockfile names."""
-    lock = re.sub(rf".*{wheel}\.whl.*\n", "", uv_lock("1.2.0"))
-    assert lock != uv_lock("1.2.0")
     if accepted:
-        assert factory.check_uv(uv_lock(), lock)
+        assert factory.check_uv(before, after)
     else:
-        with pytest.raises(factory.FactoryError, match=f"without pylib-1.2.0-{wheel}.whl"):
-            factory.check_uv(uv_lock(), lock)
+        with pytest.raises(factory.FactoryError, match="without a wheel for our servers"):
+            factory.check_uv(before, after)
 
 
 NOW = f"cp3{sys.version_info.minor}"
@@ -433,6 +483,7 @@ NOW = f"cp3{sys.version_info.minor}"
     [
         ("py3-none-any", True),
         ("py2.py3-none-any", True),
+        ("py38-none-any", True),
         (f"{NOW}-{NOW}-manylinux_2_17_x86_64.manylinux2014_x86_64", True),
         ("cp38-abi3-manylinux_2_28_x86_64", True),
         ("cp38-cp38-manylinux_2_28_x86_64", False),
@@ -503,7 +554,8 @@ def test_npm_ranges(spec, release, expected):
         (">=7 <8", "^7.5.0", True),
         (">=4 <4.6.6", "^3.25 || ^4.0", True),
         (">1.2.3", "~1.2", True),
-        (">1.2", "<=1.3", True),
+        (">1.2", "<2", True),
+        ("<1.2.4", "1.2.3", True),
         (">1", "<3", True),
         ("*", "<2", True),
         (">=7 <8", "^4.55.0", False),

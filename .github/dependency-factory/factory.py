@@ -317,12 +317,14 @@ def locked(path: str, text: str) -> set[tuple[str, str]]:
     return npm_packages(text) if path == NPM_LOCK else uv_packages(text)
 
 
+def lock_name(name: str) -> str:
+    """A Python package's name as uv.lock has it. GitHub and people also write `PyJWT`."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def vulnerable(alert: dict, files: dict[str, str]) -> list[str]:
-    name = alert["package"]
-    if alert["ecosystem"] == "pip":
-        name = re.sub(r"[-_.]+", "-", name).lower()
-    versions = {v for n, v in locked(alert["path"], files[alert["path"]]) if n == name}
-    return sorted(v for v in versions if in_range(v, alert["range"]))
+    packages = locked(alert["path"], files[alert["path"]])
+    return sorted(v for n, v in packages if n == alert["package"] and in_range(v, alert["range"]))
 
 
 # --- Version floors ----------------------------------------------------------
@@ -405,9 +407,10 @@ def open_alerts(repo: str) -> list[dict]:
     return [json.loads(row) for row in rows]
 
 
-def held(name: str, today: date) -> str | None:
-    hold = json.loads(HOLDS.read_text()).get(name)
-    if hold and date.fromisoformat(hold["until"]) > today:
+def held(name: str) -> str | None:
+    holds = {lock_name(package): hold for package, hold in json.loads(HOLDS.read_text()).items()}
+    hold = holds.get(lock_name(name))
+    if hold and date.fromisoformat(hold["until"]) > datetime.now(UTC).date():
         return f"on hold until {hold['until']}: {hold['reason']}"
     return None
 
@@ -425,7 +428,7 @@ def route(alert: dict, files: dict[str, str], tested: set, include_mobile: bool)
     version(alert["fix"])
     if any(line(ecosystem, v) != line(ecosystem, alert["fix"]) for v in versions):
         raise FactoryError(f"needs a major upgrade, {', '.join(versions)} to {alert['fix']}")
-    if reason := held(alert["package"], datetime.now(UTC).date()):
+    if reason := held(alert["package"]):
         raise FactoryError(reason)
     if ecosystem == "npm" and not include_mobile:
         if any((alert["package"], v) not in tested for v in versions):
@@ -438,6 +441,8 @@ def make_plan(alerts: list[dict], files: dict[str, str], include_mobile: bool = 
     units: dict[tuple[str, str], dict] = {}
     person: list[dict] = []
     for alert in sorted(alerts, key=lambda a: (a["ecosystem"], a["package"], a["number"])):
+        if alert["ecosystem"] == "pip":
+            alert = {**alert, "package": lock_name(alert["package"])}
         try:
             lines = route(alert, files, tested, include_mobile)
         except FactoryError as error:
@@ -496,9 +501,11 @@ def pypi_release(name: str, release: str) -> dict[tuple[str, str], str]:
     }
 
 
-def installs_on_servers(wheel: str) -> bool:
-    """Whether Linux on x86-64 can install a wheel, with the Python version that runs this."""
-    python, abi, system = wheel.removesuffix(".whl").rsplit("-", 3)[1:]
+def installs_on_servers(file: str) -> bool:
+    """Whether a file is a wheel for Linux on x86-64 and the Python version that runs this."""
+    if not file.endswith(".whl"):
+        return False
+    python, abi, system = file.removesuffix(".whl").rsplit("-", 3)[1:]
     minors = range(sys.version_info.minor + 1)
     usable = {"py3", f"cp3{minors[-1]}", *(f"py3{minor}" for minor in minors)}
     if abi == "abi3":
@@ -514,6 +521,13 @@ def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
         data["manifest"].pop("constraints", None)  # `uv sync --locked` checks this part.
     if {**old, "package": 0} != {**new, "package": 0}:
         raise FactoryError("changes settings in uv.lock")
+    # Without a wheel, uv builds a package from source with tools that no lockfile names. A few
+    # packages have none for our servers, because only Windows uses them or no wheel exists.
+    with_wheel = {
+        package["name"]
+        for package in old["package"]
+        if any(installs_on_servers(file.get("url", "")) for file in package.get("wheels", []))
+    }
     uploaded = {}
     for package in new["package"]:
         if package in old["package"]:
@@ -528,11 +542,9 @@ def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
         locked_files = {(file.get("url"), file.get("hash")) for file in files}
         if not locked_files <= set(published):
             raise FactoryError(f"{name} {release} has a file that PyPI does not list for it")
-        # Without its wheel, uv builds a package from source with tools that no lockfile names.
-        wheels = {file for file in published if file[0].endswith(".whl")}
-        if missing := {file for file in wheels if installs_on_servers(file[0])} - locked_files:
-            wheel = min(missing)[0].rpartition("/")[2]
-            raise FactoryError(f"{name} {release} is locked without {wheel}, which PyPI lists")
+        usable = {file for file in published if installs_on_servers(file[0])}
+        if name in with_wheel and (not usable or usable - locked_files):
+            raise FactoryError(f"{name} {release} is locked without a wheel for our servers")
         uploaded[name, release] = max(published[file] for file in locked_files)
     return uploaded
 
@@ -703,6 +715,8 @@ def problems(
                 lines[name][line(ecosystem, release)][index].add(release)
         known = {name for name, _ in old}
         for name in sorted({name for name, _ in new ^ old}):
+            if reason := held(name):
+                found.append(f"{path} moves {name}, which is {reason}")
             for release_line, (was, now) in lines[name].items():
                 if now and name not in known:
                     found.append(f"{path} adds a new dependency, {name} {', '.join(now)}")
@@ -1007,9 +1021,11 @@ def main() -> int:
 
     if args.command == "plan":
         plan = make_plan(open_alerts(repo), read_files(), args.include_mobile)
-        if wanted := args.packages.split():
+        if wanted := {lock_name(name) for name in args.packages.split()}:
             plan["routine"] = [
-                u for u in plan["routine"] if unit_id(u) in wanted or u["package"] in wanted
+                unit
+                for unit in plan["routine"]
+                if wanted & {lock_name(unit_id(unit)), lock_name(unit["package"])}
             ]
         if args.one_at_a_time:
             plan["later"] = [unit_id(unit) for unit in plan["routine"][1:]]

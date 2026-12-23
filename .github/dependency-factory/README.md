@@ -17,7 +17,7 @@ opens an issue.
 | Every new version is at least 3 days old, by the registry's date | Malicious releases are usually found and removed within days |
 | Every new or changed package has the hash that npm or PyPI lists for that version, and every line of the npm lockfile is in a form that pnpm writes | A lockfile can keep a version number and point at other code |
 | In the npm lockfile, each package keeps its dependencies in their major versions, or gets what npm or one of our overrides asks for. It supports the systems that npm says it does | The lockfile also decides which copy of a package loads where. A real package in the wrong place, or one that pnpm skips, can move an app to another major version |
-| A changed Python package keeps every wheel on PyPI that our servers can install | Without its wheel, uv builds a package from source, with build tools that no lockfile names |
+| If our servers can install a Python package from a wheel today, the new version has wheels for them too, and the lockfile lists all of those | Without one, uv builds the package from source, with build tools that no lockfile names. `http-ece` and `standardwebhooks` have no wheel, so they are always built that way |
 | No new dependency, and nothing moves to another major version or back to an older one | These are how a bad release, or an old vulnerability, gets in |
 | No vulnerable version is left in the lockfile | A resolver can keep an old copy for one Python version, which looks fixed and is not |
 | The required checks pass on the pull request | GitHub refuses the merge without them |
@@ -71,7 +71,8 @@ The factory stays off until the variable exists.
   running, cancel the run before its pull request merges.
 - **Undo an update:** revert the commit, then add a hold so it does not return.
 - **Hold a package:** add it to `holds.json` with a date, after which it is tried again:
-  `{"vite": {"until": "2027-02-01", "reason": "breaks the build"}}`
+  `{"vite": {"until": "2027-02-01", "reason": "breaks the build"}}`. Until then, no update may
+  change its version, including the update of another package.
 - **Run it now:** `gh workflow run dependency_factory.yml`. Add `-f packages="npm:vite"` for one
   package, or `-f min_age_days=0` for a fix that cannot wait 3 days.
 - **When an update cannot land**, it opens an issue named "Dependency factory needs help",
