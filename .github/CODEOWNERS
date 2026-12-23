@@ -14,9 +14,5 @@
 /apps/sernia_mcp/uv.lock
 /apps/sernia_mcp/pyproject.toml
 
-# Guides, but not the folders below docs, and not the ones about recovery
-/docs/*
-/docs/*RECOVERY.md                            @EmilioEsposito
-
-# The pages of the portfolio site
-/apps/web-react-router/app/sites/portfolio/
+# Think twice before adding more. Coding agents follow the guides in docs, and the code of every
+# site runs in the same web server as the staff pages.

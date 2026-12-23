@@ -38,7 +38,9 @@ def definition(name: str, prompt: str, *on_github: str) -> dict:
                 "type": "agent_toolset_20260401",
                 "default_config": {"enabled": False},  # so no web search and no web fetch
                 "configs": [
-                    *allow("always_allow", "read", "glob", "grep"),
+                    # Not "read", which also takes the AGENTS.md beside a file as instructions, even
+                    # in a package that a stranger wrote.
+                    *allow("always_allow", "glob", "grep"),
                     # Anthropic checks each of these calls and can refuse it.
                     *allow("auto", "write", "edit", "bash"),
                 ],
@@ -251,7 +253,8 @@ class Agent:
         """The start of the agent's last message, for when it did not do its part."""
         events = self.client.beta.sessions.events
         said = events.list(self.id, types=["agent.message"], order="desc", limit=1)
-        text = " ".join(part.text for message in said for part in message.content)
+        last = next(iter(said), None)
+        text = " ".join(part.text for part in last.content) if last else ""
         return " ".join(text.split())[:500] or "it said nothing"
 
     def close(self) -> None:

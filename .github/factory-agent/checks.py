@@ -11,6 +11,7 @@ import contextlib
 import json
 import re
 import subprocess
+import textwrap
 import tomllib
 
 import factory  # the lockfile checks and GitHub helpers that both lanes use
@@ -127,19 +128,25 @@ def check_lockfile(path: str, old: str, new: str) -> tuple[list[str], list[str],
     npm, moves, owner = path == factory.NPM_LOCK, [], []
     check = factory.check_npm if npm else factory.check_uv
     refused = factory.too_new(check(old, new, routine=False), factory.MIN_AGE_DAYS)
-    tested = factory.npm_reachable(new, factory.TESTED_IMPORTER) if npm else None
-    before, after = (sorted(factory.locked(path, text)) for text in (old, new))
-    for package in sorted({name for name, _ in {*before} ^ {*after}}):
-        was, now = ([v for name, v in known if name == package] for known in (before, after))
-        moves.append(f"{package} {', '.join(was) or 'new'} → {', '.join(now) or 'removed'}")
+    before, after = (factory.locked(path, text) for text in (old, new))
+    changed, tested, repointed = before ^ after, before | after, {}
+    if npm:
+        tested = {p for t in (old, new) for p in factory.npm_reachable(t, factory.TESTED_IMPORTER)}
+        repointed = factory.npm_repointed(old, new)
+        refused += factory.npm_misplaced(old, new)
+    for package in sorted({name for name, _ in changed} | repointed.keys()):
+        was, now = (sorted(v for name, v in known if name == package) for known in (before, after))
+        if was != now:
+            moves.append(f"{package} {', '.join(was) or 'new'} → {', '.join(now) or 'removed'}")
+        moves += repointed.get(package, [])
+        if reason := factory.held(package):
+            refused.append(f"{package} is {reason}")
         if not was:
             owner.append(f"`{package}` is a new package")
         elif OWNERS_PACKAGE.search(package):
             owner.append(f"`{package}` has to do with sign-in, approvals or messages")
-        elif npm and now and all((package, version) not in tested for version in now):
-            owner.append(f"`{package}` is not part of the web app, so no test covers it")
-    if npm:
-        moves += factory.npm_repointed(old, new)
+        elif any(name == package for name, _ in changed - tested):
+            owner.append(f"`{package}` changes outside the web app, where no test covers it")
     return refused, moves, owner
 
 
@@ -155,6 +162,5 @@ def check_tests(repo: str, commit: str) -> None:
         log = factory.run("gh", "run", "view", str(done["id"]), "--repo", repo, "--log-failed")
     # Each line starts with the names of its job and its step.
     end = "\n".join(line.split("\t")[-1] for line in log.splitlines()[-150:])
-    raise Problem(
-        "The tests on the pull request fail.", f"The end of their log:\n\n{end[-12_000:]}"
-    )
+    end = textwrap.indent(end[-12_000:], "> ")
+    raise Problem("The tests on the pull request fail.", f"The end of their log:\n\n{end}")

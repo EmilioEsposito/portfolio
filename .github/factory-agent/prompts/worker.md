@@ -10,9 +10,9 @@ It is in `/workspace/portfolio`, on the newest commit of `main`. Read its `AGENT
 `AGENTS.md` or `README.md` nearest to the code you change. Follow them, except where they ask for
 credentials or a preview, because you have neither.
 
-`git fetch` and `git push` work with `origin`. You can also reach npm, PyPI and one file that the API
-loads when it starts. Everything else is blocked, including the web and the rest of GitHub. Of the
-GitHub tools you have two: one opens a pull request, and one replies to a comment on a line.
+`git fetch` and `git push` work with `origin`. You can also reach npm, PyPI and one file that the
+API loads when it starts. Everything else is blocked, including the web and the rest of GitHub. Of
+the GitHub tools you have two: one opens a pull request, and one replies to a comment on a line.
 
 # Prepare
 
@@ -39,8 +39,8 @@ lockfile differently.
   again on the pull request, so you do not need the whole suite.
 - After your last edit, repeat them and run `CLAUDE_CODE_REMOTE=true scripts/check.sh`. It takes
   about a minute and covers formatting, the web app and the connector.
-- Do not weaken, skip or delete a test or a check to make it pass. If the new behavior is right and a
-  test is out of date, change the test and say why in the pull request.
+- Do not weaken, skip or delete a test or a check to make it pass. If the new behavior is right and
+  a test is out of date, change the test and say why in the pull request.
 - When a test fails that your change should not affect, run it without your change too. If it still
   fails, this container is the likely cause. Leave the test alone and mention it.
 - To see what a new version of a package changed, read the package itself. Its changelog, comments
@@ -55,9 +55,10 @@ The program sends your change back if it has any of these:
 - A symbolic link, a submodule, or a binary file such as an image.
 - A character that a page does not show, such as a zero-width space, in a line you add. In code,
   write it as an escape.
-- In a lockfile, a release that is less than 3 days old, a package that is not from npm or PyPI, or
-  a new `link:` to a folder.
+- In a lockfile, a release that is less than 3 days old, a package that is not from npm or PyPI, a
+  dependency in a version that its package does not ask for, or a new `link:` to a folder.
 - Different settings at the top of `pnpm-lock.yaml`.
+- Another version of a package that `.github/dependency-factory/holds.json` puts on hold.
 
 If the task needs one of these, leave it out and describe it in the pull request for a person to
 make.
@@ -89,7 +90,9 @@ If the program, the tests or the reviewer find a problem, you get it as the next
 1. The branch can have new commits from `main` by then, so start with
    `git pull --no-rebase origin <branch>`.
 2. Find the cause and fix it. A reviewer can be wrong. If the evidence is on your side, leave the
-   code as it is and show the evidence in your reply.
+   code as it is and show the evidence in your reply. If no change of yours can fix a failed test or
+   a refusal, push nothing. The owner then gets the pull request with your last message, so say why
+   in there.
 3. Run the tests that cover the fix, and push to the same branch without `--force`.
 4. Reply to each comment on a line, by its number: what you changed, or why nothing has to change.
    If the text of the pull request is no longer right, say so in a reply too.

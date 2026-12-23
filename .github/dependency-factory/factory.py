@@ -276,8 +276,11 @@ def npm_packages(text: str) -> set[tuple[str, str]]:
     return {_split_key(key) for key in npm_entries(text)}
 
 
-def npm_graph(text: str, title: str) -> dict[str, dict[str, str]]:
-    """Map each owner under `importers:` or `snapshots:` to its dependencies' snapshot keys."""
+def npm_graph(text: str, title: str, field: str = "version") -> dict[str, dict[str, str]]:
+    """Map each owner under `importers:` or `snapshots:` to its dependencies' snapshot keys.
+
+    For an app, the field `specifier` gives the ranges that it asks for instead.
+    """
     graph: dict[str, dict[str, str]] = {}
     owner = group = name = ""
     for raw in filter(None, dict(npm_sections(text))[title].split("\n")):
@@ -292,13 +295,14 @@ def npm_graph(text: str, title: str) -> dict[str, dict[str, str]]:
             group = key
         elif indent == 6 and group != "transitivePeerDependencies":
             name, graph[owner][key] = key, value
-        elif key == "version":
+        elif key == field:
             graph[owner][name] = value
     for owner, targets in graph.items():
         for name, value in list(targets.items()):
             if not value:
-                raise FactoryError(f"{NPM_LOCK} has no version of {name} for {owner}")
-            if not value.startswith("link:") and "@" not in value.split("(")[0].lstrip("@"):
+                raise FactoryError(f"{NPM_LOCK} has no {field} of {name} for {owner}")
+            plain = "@" not in value.split("(")[0].lstrip("@") and not value.startswith("link:")
+            if plain and field == "version":
                 targets[name] = f"{name}@{value}"
     return graph
 
@@ -318,22 +322,25 @@ def npm_reachable(text: str, importer: str) -> set[tuple[str, str]]:
     return {_split_key(node) for node in seen}
 
 
-def npm_repointed(before: str, after: str) -> list[str]:
-    """Dependencies that now load another version, where both versions were locked already.
+def npm_repointed(before: str, after: str) -> dict[str, list[str]]:
+    """Packages that now load in another version somewhere, where both were locked already.
 
     No package changes then, so a list of the packages that move does not show it.
     """
-    known, found = npm_packages(before) & npm_packages(after), []
-    for title in ("importers:", "snapshots:"):
-        old, new = npm_graph(before, title), npm_graph(after, title)
-        for owner in sorted(old.keys() & new.keys()):
-            for name in sorted(old[owner].keys() & new[owner].keys()):
-                pair = [graph[owner][name] for graph in (old, new)]
-                if any(target.startswith("link:") for target in pair):
-                    continue
-                was, now = map(_split_key, pair)
-                if was != now and {was, now} <= known:
-                    found.append(f"{owner} uses {name} {now[1]} instead of {was[1]}")
+    loaded: dict = defaultdict(lambda: (set(), set()))
+    for index, text in enumerate((before, after)):
+        for title in ("importers:", "snapshots:"):
+            for owner, needs in npm_graph(text, title).items():
+                for name, target in needs.items():
+                    if not target.startswith("link:"):
+                        # pnpm locks a package once for each set of peers. Take those together.
+                        loaded[owner.split("(")[0], name][index].add(_split_key(target))
+    known, found = npm_packages(before) & npm_packages(after), defaultdict(list)
+    for owner, name in sorted(loaded):
+        was, now = loaded[owner, name]
+        if was and now and was != now and was ^ now <= known:
+            new, old = (", ".join(sorted(v for _, v in versions)) for versions in (now, was))
+            found[min(now)[0]].append(f"{owner} uses {name} {new} instead of {old}")
     return found
 
 
@@ -695,6 +702,18 @@ def npm_needs(key: str) -> tuple[dict[str, list[str]], set[str], set[str]]:
     return ranges, peers, {*ranges, *field("peerDependencies")} - may_lack
 
 
+def npm_overrides(text: str) -> dict[str, list[tuple[str, str]]]:
+    """For each package with overrides: the range that each one is for, and what replaces it."""
+    overrides = defaultdict(list)
+    for raw in filter(None, dict(npm_sections(text)).get("overrides:", "").split("\n")):
+        selector, _, spec = raw.strip().rpartition(": ")
+        found = re.fullmatch(rf"({_NPM})(?:@(.*))?", selector.strip("'"))
+        # `a>b` is an override for one parent. It is not used here, so its package is refused.
+        if found and not re.search(r"[^ |@]>", found[0]):
+            overrides[found[1]].append((found[2] or "*", spec.strip("'")))
+    return overrides
+
+
 def npm_matches(name: str, spec: str, target: str, overrides: dict[str, list]) -> bool:
     """Whether a locked dependency is what a manifest asks for, or what an override asks for."""
     package, release = _split_key(target)
@@ -719,14 +738,7 @@ def check_dependencies(before: str, after: str) -> None:
         raise FactoryError(f"{NPM_LOCK} changes which packages the apps ask for")
     old = {**npm_graph(before, "snapshots:"), **old_apps}
     new = {**npm_graph(after, "snapshots:"), **new_apps}
-    overrides = defaultdict(list)
-    for raw in filter(None, dict(npm_sections(after)).get("overrides:", "").split("\n")):
-        selector, _, spec = raw.strip().rpartition(": ")
-        found = re.fullmatch(rf"({_NPM})(?:@(.*))?", selector.strip("'"))
-        # `a>b` is an override for one parent. It is not used here, so its package is refused.
-        if found and not re.search(r"[^ |@]>", found[0]):
-            overrides[found[1]].append((found[2] or "*", spec.strip("'")))
-
+    overrides = npm_overrides(after)
     pairs: list[tuple[str, str | None]] = [(app, app) for app in new_apps]
     seen = set()
     while pairs:
@@ -755,6 +767,39 @@ def check_dependencies(before: str, after: str) -> None:
                         f"{owner} gets {locked_as} as {name}, which npm does not list"
                     )
             pairs.append((target, then if follows else target if target in old else None))
+
+
+def npm_misplaced(before: str, after: str) -> list[str]:
+    """Dependencies that are not what the app or the package they belong to asks for.
+
+    An agent may move anything to another major version, so the walk above does not fit its changes.
+    But a lockfile can also give a package a copy that it never asked for, or take one away, and
+    then no version in the list of packages changes.
+    """
+    overrides, found = npm_overrides(after), []
+    asked = npm_graph(after, "importers:", "specifier")
+    for app, needs in npm_graph(after, "importers:").items():
+        for name, target in needs.items():
+            spec = asked[app][name]
+            if not target.startswith("link:") and not npm_matches(name, spec, target, overrides):
+                found.append(f"{app} asks for {name} {spec} and gets {target.split('(')[0]}")
+    old = npm_graph(before, "snapshots:")
+    for key, needs in npm_graph(after, "snapshots:").items():
+        if old.get(key) == needs:
+            continue
+        owner = key.split("(")[0]
+        ranges, _, required = npm_needs(owner)
+        for name in sorted(required - needs.keys()):
+            found.append(f"{owner} is locked without {name}, which it needs")
+        for name, target in needs.items():
+            # Peers, and needs that pnpm adds to a package itself, have no version on npm.
+            fits = _split_key(target)[0] == name
+            if name in ranges:
+                fits = any(npm_matches(name, spec, target, overrides) for spec in ranges[name])
+            if not fits:
+                locked_as = target.split("(")[0]
+                found.append(f"{owner} gets {locked_as} as {name}, which npm does not list")
+    return list(dict.fromkeys(found))  # A package can be there twice, with other peers.
 
 
 def check_npm(before: str, after: str, routine: bool = True) -> dict[tuple[str, str], str]:
@@ -976,16 +1021,24 @@ def finished_tests(repo: str, sha: str) -> dict | None:
     return done
 
 
-def merge(pull: str, sha: str, subject: str, body: str, token: str) -> None:
-    """Squash the tested commit into main. GitHub refuses it if main has moved since."""
-    exact = ("--squash", "--match-head-commit", sha)
-    text = ("--subject", f"{subject} (#{pull.rsplit('/', 1)[1]})", "--body", body)
+def merge(repo: str, pull: str, sha: str, subject: str, body: str, token: str) -> str:
+    """Squash the tested commit into main, and return the new commit there.
 
-    def accepted():
-        as_bot(token, "gh", "pr", "merge", pull, *exact, *text)
-        return True
+    GitHub refuses it if main has moved, or if the branch has another commit by now.
+    """
+    number = pull.rsplit("/", 1)[1]
+    path = f"repos/{repo}/pulls/{number}"
+    exact = ("-f", "merge_method=squash", "-f", f"sha={sha}")
+    text = ("-f", f"commit_title={subject} (#{number})", "-f", f"commit_message={body}")
 
-    wait_for(accepted, minutes=2)  # GitHub can need a moment to count finished checks.
+    def merged():
+        found = json.loads(run("gh", "api", path))
+        if found["merged"]:  # The last try worked, and only its answer got lost.
+            return found["merge_commit_sha"]
+        put = ("gh", "api", "-X", "PUT", f"{path}/merge", *exact, *text)
+        return json.loads(as_bot(token, *put))["sha"]
+
+    return wait_for(merged, minutes=2)  # GitHub can need a moment to count finished checks.
 
 
 def deployed(repo: str, sha: str) -> str:
@@ -1095,7 +1148,7 @@ def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) ->
         approval = ("-f", "event=APPROVE", "-f", f"commit_id={sha}", "-f", f"body={passed}")
         as_bot(reviewer, "gh", "api", reviews, *approval)
         try:
-            merge(pull, sha, subject, body, worker)
+            landed = merge(repo, pull, sha, subject, body, reviewer)
         except FactoryError:
             if main_commit() != base:
                 return moved
@@ -1105,7 +1158,6 @@ def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) ->
         # harmless, so a failure here must not hide what happened above.
         with contextlib.suppress(FactoryError):
             run("git", "push", "origin", "--delete", f"refs/heads/{branch}")
-    landed = run("gh", "pr", "view", pull, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
     if (state := deployed(repo, landed)) != "succeeded":
         raise FactoryError(f"merged {pull}, but the production deploy {state}")
     return f"Merged and deployed {pull}\n\n{changes(units, before, after)}"

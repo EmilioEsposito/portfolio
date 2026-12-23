@@ -45,7 +45,7 @@ constraint-dependencies = [
 
 # What each made-up package asks for on npm.
 NEEDS = {
-    "@scope/tool": {"dependencies": {"webby": "^1.0.0"}},
+    "@scope/tool": {"dependencies": {"webby": "^1.0.0 || ^2.0.0"}},
     "parent": {"dependencies": {"mobile": ">=2"}},
     "kit": {
         "dependencies": {"part": "^1.0.0", "bundled": "*", "text": "npm:part@^1.0.0"},
@@ -860,10 +860,56 @@ def test_a_dependency_that_loads_another_locked_version_is_listed():
     before, after = (
         wired(app, {"box@1.0.0": {"part": release}, **both}) for release in ("1.0.0", "2.0.0")
     )
-    assert factory.npm_repointed(before, after) == ["box@1.0.0 uses part 2.0.0 instead of 1.0.0"]
-    assert factory.npm_repointed(before, before) == []
+    listed = {"part": ["box@1.0.0 uses part 2.0.0 instead of 1.0.0"]}
+    assert factory.npm_repointed(before, after) == listed
+    assert factory.npm_repointed(before, before) == {}
+    # Another peer gives the package another entry, but it is the same package.
+    moved = after.replace("box@1.0.0:\n    dep", "box@1.0.0(host@1.0.0):\n    dep")
+    assert moved != after and factory.npm_repointed(before, moved) == listed
     # An upgrade is on that list already.
-    assert factory.npm_repointed(npm_lock(), npm_lock("2.0.0")) == []
+    assert factory.npm_repointed(npm_lock(), npm_lock("2.0.0")) == {}
+
+
+@pytest.mark.parametrize(
+    ("app", "packages", "found"),
+    [
+        ({}, {}, []),
+        # An agent may move things to other major versions, as long as each one fits.
+        (*upgraded(part="1.4.1", text="part@1.4.1"), []),
+        (*upgraded(host="2.0.0", added="3.0.0"), []),  # npm has no version for these
+        # Every package here is real and locked already, so only this check can see it.
+        ({}, {"kit@1.0.0(host@1.0.0)": {**KIT, "part": "2.0.0"}}, ["kit@1.0.0 gets part@2.0.0"]),
+        (
+            {},  # The same mistake in both copies of a package, which have other peers
+            {
+                f"kit@1.0.0(host@{peer})": {**KIT, "host": peer, "part": "2.0.0"}
+                for peer in ("1.0.0", "2.0.0")
+            },
+            ["kit@1.0.0 gets part@2.0.0"],
+        ),
+        ({}, {"box@1.0.0": {"part": "2.0.0"}}, ["box@1.0.0 is locked without kit"]),
+        (*upgraded(part="box@1.0.0"), ["kit@1.3.0 gets box@1.0.0 as part"]),
+        (*upgraded(host="part@1.0.0"), ["kit@1.3.0 gets part@1.0.0 as host"]),
+        (*upgraded(text="part@2.0.0"), ["kit@1.3.0 gets part@2.0.0 as text"]),
+        (
+            {"kit": "1.0.0(host@3.0.0)", "host": "2.0.0"},
+            {"kit@1.0.0(host@3.0.0)": {"part": "2.0.0", "native": "1.0.0", "host": "2.0.0"}},
+            ["kit@1.0.0 is locked without text", "kit@1.0.0 gets part@2.0.0 as part"],
+        ),
+        ({"box": "part@1.0.0"}, {}, ["apps/web-react-router asks for box ^1.0.0 and gets part@1"]),
+        ({"host": "2.0.0"}, {}, ["apps/web-react-router asks for host ^1.0.0 and gets host@2"]),
+    ],
+)
+def test_an_agent_cannot_rewire_the_lockfile(app, packages, found):
+    before, after = wired(APP, PACKAGES), wired({**APP, **app}, {**PACKAGES, **packages})
+    if len(app) == 1:  # Nobody asked for it.
+        ((name, _),) = app.items()
+        after = after.replace(
+            f"{name}:\n        specifier: '*'", f"{name}:\n        specifier: ^1.0.0"
+        )
+    result = factory.npm_misplaced(before, after)
+    assert len(result) == len(found)
+    assert all(line.startswith(start) for line, start in zip(result, found, strict=True))
 
 
 @pytest.mark.parametrize(
@@ -993,28 +1039,44 @@ def landing(monkeypatch, tmp_path):
     git("remote", "add", "origin", str(origin))
     git("push", "-q", "origin", "main")
 
-    calls, approved = [], []
+    calls, approved, merged = [], [], []
     real_run = factory.run
 
     def run(*command, cwd=checkout, env=None):
         if command[0] != "gh":
             return real_run(*command, cwd=cwd, env=env)
         calls.append(command)
-        # CI ignores what the workflow's own token opens or merges, and nobody can approve their
-        # own pull request.
-        reviews = command[2].endswith("/pulls/9/reviews")
-        writes = {("pr", "create"): "worker", ("pr", "merge"): "worker"}
-        who = "reviewer" if reviews else writes.get(command[1:3])
+        pairs = zip(command, command[1:], strict=False)
+        fields = dict(word.split("=", 1) for flag, word in pairs if flag == "-f")
+        who, answer = None, ""
+        match command[1:]:
+            case ("pr", "create", *_):  # CI ignores what the workflow's own token opens.
+                who, answer = "worker", "https://github.com/owner/repo/pull/9"
+            case ("api", "repos/owner/repo/pulls/9/reviews", *_):  # Nobody can approve their own.
+                who = "reviewer"
+                assert fields["event"] == "APPROVE"
+                approved.append(fields["commit_id"])
+            case ("api", "repos/owner/repo/pulls/9"):
+                answer = {"merged": bool(merged), "merge_commit_sha": "".join(merged) or None}
+            case ("api", "-X", "PUT", "repos/owner/repo/pulls/9/merge", *_):
+                who, answer = "reviewer", {"merged": True, "sha": squash(fields)}
+            case _:
+                assert command[1:3] == ("workflow", "run")
         assert env == ({"GH_TOKEN": who} if who else None)
-        if reviews:
-            approved.append(command[command.index("-f", 5) + 1].removeprefix("commit_id="))
-            assert "event=APPROVE" in command
-        if command[1:3] == ("pr", "merge"):  # Like GitHub, refuse when main has moved.
-            assert approved == [command[6]], "main needs an approval of this commit"
-            real_run("git", "push", "origin", f"{command[6]}:refs/heads/main", cwd=checkout)
-        if command[1:3] == ("pr", "view"):
-            return git("rev-parse", "main", cwd=origin)
-        return "https://github.com/owner/repo/pull/9"
+        return answer if isinstance(answer, str) else json.dumps(answer)
+
+    def squash(fields):
+        """Like GitHub: refuse when main has moved, or make a new commit there."""
+        sha, text = fields["sha"], (fields["commit_title"], fields["commit_message"])
+        assert approved == [sha], "main needs an approval of this commit"
+        assert fields["merge_method"] == "squash"
+        parent, start = git("rev-parse", "main", cwd=origin), git("rev-parse", f"{sha}^")
+        if parent != start:
+            raise factory.FactoryError("the head branch is not up to date with the base branch")
+        words = ("-m", text[0], "-m", text[1])
+        merged.append(git("commit-tree", f"{sha}^{{tree}}", "-p", parent, *words))
+        real_run("git", "push", "origin", f"{merged[0]}:refs/heads/main", cwd=checkout)
+        return merged[0]
 
     monkeypatch.setenv("WORKER_TOKEN", "worker")
     monkeypatch.setenv("REVIEWER_TOKEN", "reviewer")
@@ -1058,10 +1120,11 @@ def test_the_tested_commit_is_merged(landing, monkeypatch):
     monkeypatch.setattr(factory, "finished_tests", finished_tests)
     monkeypatch.setattr(factory, "deployed", lambda repo, sha: deployed.append(sha) or "succeeded")
     assert landing.land().startswith("Merged and deployed https://github.com/owner/repo/pull/9")
-    assert [landing.main()] == tested == deployed
+    assert [landing.main()] == deployed != tested, "GitHub makes a new commit"
+    assert landing.git("diff", *tested, *deployed) == ""
     assert landing.branches() == ["main"]
-    message = landing.git("log", "-1", "--format=%B")
-    assert message.startswith("Fix 2 dependency alerts: `webby`, `pylib`")
+    message = landing.git("log", "-1", "--format=%B", *deployed)
+    assert message.startswith("Fix 2 dependency alerts: `webby`, `pylib` (#9)\n")
     assert "- `webby`: 1.4.1 to 1.4.4 (Dependabot alerts 1)" in message
 
 
@@ -1250,17 +1313,28 @@ def test_an_issue_cannot_carry_hostile_text(monkeypatch):
     assert body.count("```") == 2 and len(body) < 700
 
 
-def test_a_merge_is_not_mistaken_for_a_newer_main(landing, monkeypatch):
-    real_run = factory.run
+def test_a_merge_counts_when_its_answer_gets_lost(landing, monkeypatch):
+    """Otherwise the next try fails, and that looks as if somebody else had moved main."""
+    real_run, lost, deployed = factory.run, [], []
 
     def run(*command, **kwargs):
-        if command[1:3] == ("pr", "view"):
+        answer = real_run(*command, **kwargs)
+        if "PUT" in command:
+            lost.append(answer)
             raise factory.FactoryError("GitHub did not answer")
-        return real_run(*command, **kwargs)
+        return answer
+
+    def twice(check, **kwargs):
+        try:
+            return check()
+        except factory.FactoryError:
+            return check()
 
     monkeypatch.setattr(factory, "run", run)
-    with pytest.raises(factory.FactoryError, match="GitHub did not answer"):
-        landing.land()
+    monkeypatch.setattr(factory, "wait_for", twice)
+    monkeypatch.setattr(factory, "deployed", lambda repo, sha: deployed.append(sha) or "succeeded")
+    assert landing.land().startswith("Merged and deployed ")
+    assert len(lost) == 1 and deployed == [landing.main()]
 
 
 def test_workflow_keeps_write_access_away_from_package_managers():

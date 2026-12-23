@@ -141,13 +141,13 @@ jobs:
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-      # A second bot approves, because main needs an approval from another account than the author's.
+      # A second bot approves and merges, because main needs an approval by somebody else.
       - uses: actions/create-github-app-token@v3
         id: reviewer
         with:
           client-id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
           private-key: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
-          permission-contents: write # GitHub counts an approval only from a bot that may write
+          permission-contents: write # to merge, and GitHub counts no approval without it
           permission-pull-requests: write
       - uses: actions/checkout@v5
         with:

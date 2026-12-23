@@ -32,9 +32,9 @@ switch of its own. While that is off, those updates are left to a person.
    regenerates the lockfiles, one package at a time. A package that breaks a rule is rolled
    back, and the others continue.
 3. **Land** writes the floors again itself, repeats the checks against the registries and opens
-   the pull request. When Tests pass, it approves and merges it. If a group fails, it closes the pull
-   request and starts a new run that tries each package alone. A package that fails alone goes to
-   the agent. If `main` moved, it stops and leaves the work to the next run. Then it waits for
+   the pull request. When Tests pass, it approves and merges it. If a group fails, it closes the
+   pull request and starts a new run that tries each package alone. A package that fails alone goes
+   to the agent. If `main` moved, it stops and leaves the work to the next run. Then it waits for
    Railway to report both services.
 
 The resolve job reads whatever the registries send, so it cannot write to the repository or to
@@ -57,17 +57,18 @@ These pull requests get no preview, because nobody opens one.
 
 ## The bots
 
-The land job acts as two GitHub Apps. The worker opens the pull request and merges it. The reviewer
-approves it, because `main` needs an approval and GitHub does not let anybody approve their own pull
-request. Here, that approval means that the script's checks and the tests passed. The factory agent
-uses the same two bots, and there an AI agent does the review.
+The land job acts as two GitHub Apps. The worker opens the pull request, and the reviewer approves
+and merges it. It takes two because `main` needs an approval, and GitHub does not let anybody
+approve their own pull request. Here, that approval means that the script's checks and the tests
+passed. The factory agent uses the same two bots, and there an AI agent does the review.
 
 The workflow's own token cannot replace them: GitHub does not count CI that it starts towards the
-required checks. The Apps are not administrators, so they cannot skip a rule.
+required checks. The Apps are not administrators, so the rules below hold for them.
 
 1. Create two private GitHub Apps on the repository owner's account, one for each role, with no
    webhook and two repository permissions: Contents and Pull requests, both read and write. The
-   reviewer never pushes, but GitHub counts an approval only from an App that could.
+   reviewer never pushes, but it merges, and GitHub counts an approval only from an App that could
+   push.
 2. Create a GitHub environment named `factory` that only the branch `main` can use.
 3. Generate a private key on each App's page, save it in that environment, and delete the file.
    As a repository secret, a workflow on any branch could read it.
@@ -79,13 +80,13 @@ required checks. The Apps are not administrators, so they cannot skip a rule.
 
 ### The rules for branches
 
-GitHub enforces these (Settings, Rules, Rulesets). The repository's administrators are exempt, so the
-owner can still merge and push without anybody's approval.
+GitHub enforces these (Settings, Rules, Rulesets). The repository's administrators are exempt, so
+the owner can still merge and push without anybody's approval.
 
 | Branches | Rule | Reason |
 | --- | --- | --- |
 | `main` | Changes need a pull request with an approval, by an account that did not push the last commit. Files that [CODEOWNERS](../CODEOWNERS) gives to the owner need the owner's approval. A new commit cancels earlier approvals | No bot can change `main` alone |
-| All others, except those that start with `factory-agent/` or `dependency-factory/` | Nobody can create, change or delete them | A bot cannot add a commit to a person's pull request |
+| All, except `dev` and those that start with `factory-agent/` or `dependency-factory/` | Nobody can create, change or delete them. The reviewer bot may change `main`, but only by merging a pull request | The worker cannot merge a change that waits for the owner, or add a commit to a person's pull request |
 | `dev` | It cannot be deleted or rewritten, and takes only commits with the status `sync-dev`, set by GitHub Actions | It deploys to development, which has working credentials. [The job that copies `main` there](../workflows/sync-dev.yml) sets the status |
 
 ## Operating it

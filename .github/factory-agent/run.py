@@ -19,6 +19,7 @@ import contextlib
 import json
 import os
 import sys
+import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.with_name("dependency-factory")))
@@ -29,6 +30,7 @@ from checks import Problem, check_change, check_tests
 # Limits for one task. The Console workspace also has a monthly one.
 MAX_DOLLARS = 5
 MAX_FIXES = 2  # how often a problem goes back to the worker before the owner gets it
+MAX_MOVES = 60  # how many changes in the lockfiles the comment for the owner lists
 
 
 def read(path: str):
@@ -46,7 +48,9 @@ class Task:
         self.branch = f"factory-agent/{run}-{attempt}"
         self.link = f"{os.environ['GITHUB_SERVER_URL']}/{self.repo}/actions/runs/{run}"
         self.bots = {"worker": worker, "reviewer": reviewer}
-        self.client, self.agents, self.moves = sign_in(), [], []
+        self.client, self.agents = sign_in(), []
+        # The commit that was checked last, what changes in its lockfiles, and if the tests passed
+        self.commit, self.moves, self.passed = None, None, False
 
     def run(self) -> str:
         """Do the task, and return the line to report."""
@@ -66,32 +70,40 @@ class Task:
         link = pull["html_url"]
         factory.report(f"Its pull request: {link}")
         try:
-            commit, reasons = self.get_approval(worker, stopped)
+            reasons = self.get_approval(worker, stopped)
+            if os.environ.get("FACTORY_AGENT_MERGES") != "true":
+                reasons.append("the agents may not merge anything yet (`FACTORY_AGENT_MERGES`)")
         except factory.FactoryError as error:  # The owner can still use what is there.
-            commit, reasons = None, [str(error)]
-        if not self.find_pull():
+            reasons = [str(error)]
+        if not (pull := self.find_pull()):
             return f"Somebody closed or merged {link}, so this task is over."
+        if self.commit not in (None, pull["head"]["sha"]):
+            reasons.append("it has a newer commit, which nobody checked")
         self.on_github("worker", "pr", "ready", link)
-        if commit:
-            reasons += self.rules_for_main(link)
-        return self.ask_owner(link, reasons) if reasons else self.merge(link, commit)
+        return self.ask_owner(link, reasons) if reasons else self.merge(link)
 
-    def get_approval(self, worker: Agent, stopped: str) -> tuple[str, list[str]]:
+    def get_approval(self, worker: Agent, stopped: str) -> list[str]:
         """Send each problem back to the worker, until the tests pass and the reviewer approves.
 
-        Return the commit, and any reasons why the owner has to decide.
+        Return any reasons why the owner has to decide.
         """
+        what = ""
         for fixes in range(MAX_FIXES + 1):
             if stopped != "end_turn":
                 raise factory.FactoryError(f"the worker did not finish: {stopped}")
             if not (pull := self.find_pull()):
                 raise factory.FactoryError("somebody closed the pull request")
+            # An argument can convince a reviewer, but not a program or a test.
+            if pull["head"]["sha"] == self.commit and not self.passed:
+                said = worker.last_words()
+                raise factory.FactoryError(f"{what} The worker changed nothing and says: {said}")
             try:
                 return self.check(pull)
             except Problem as problem:
-                factory.report(problem.args[0])
+                what = problem.args[0]
+                factory.report(what)
                 if fixes == MAX_FIXES:
-                    raise factory.FactoryError(f"after {fixes} fixes: {problem.args[0]}") from None
+                    raise factory.FactoryError(f"after {fixes} fixes: {what}") from None
                 text = [*problem.args, "Fix this on the same branch and push it. Then stop."]
                 stopped = worker.wake("\n\n".join(text), self.cents_for(worker))
 
@@ -126,21 +138,23 @@ class Task:
         pulls = read(f"repos/{self.repo}/pulls?base=main&head={self.owner}:{self.branch}")
         return next((p for p in pulls if p["user"]["login"] == self.bots["worker"].name), None)
 
-    def check(self, pull: dict) -> tuple[str, list[str]]:
+    def check(self, pull: dict) -> list[str]:
         """Check, test and review the newest commit on top of the newest main.
 
-        Return that commit, and any reasons why the owner has to decide.
+        Return any reasons why the owner has to decide.
         """
-        commit = pull["head"]["sha"]
+        self.commit = pull["head"]["sha"]
         for _ in range(3):
-            if self.compare(commit)[0]:
-                commit = self.add_new_main(pull, commit)
-            _, base = self.compare(commit)
-            self.moves, reasons = check_change(base, commit)
-            check_tests(self.repo, commit)
-            reasons += self.review(pull, base, commit)
-            if reasons or not self.compare(commit)[0]:
-                return commit, reasons
+            self.moves, self.passed = None, False
+            if self.compare(self.commit)[0]:
+                self.commit = self.add_new_main(pull)
+            _, base = self.compare(self.commit)
+            self.moves, reasons = check_change(base, self.commit)
+            check_tests(self.repo, self.commit)
+            self.passed = True
+            reasons += self.review(pull, base)
+            if reasons or not self.compare(self.commit)[0]:
+                return reasons
         raise factory.FactoryError("main moved three times during the tests and the review")
 
     def compare(self, commit: str) -> tuple[int, str]:
@@ -148,67 +162,74 @@ class Task:
         result = read(f"repos/{self.repo}/compare/main...{commit}")
         return result["behind_by"], result["merge_base_commit"]["sha"]
 
-    def add_new_main(self, pull: dict, commit: str) -> str:
+    def add_new_main(self, pull: dict) -> str:
         """Let GitHub merge the newest main into the branch, and return the new commit."""
         update = f"repos/{self.repo}/pulls/{pull['number']}/update-branch"
-        expected = ("-f", f"expected_head_sha={commit}")
+        expected = ("-f", f"expected_head_sha={self.commit}")
         try:
             self.on_github("worker", "api", "-X", "PUT", update, *expected)
         except factory.FactoryError as error:
+            said = textwrap.indent(str(error), "> ")
             raise Problem(
                 "`main` has moved, and GitHub cannot merge it into the branch.",
-                f"{error}\n\nMerge `origin/main` into the branch yourself.",
+                f"{said}\n\nMerge `origin/main` into the branch yourself.",
             ) from None
 
         def updated():
             head = read(f"repos/{self.repo}/commits/heads/{self.branch}")["sha"]
-            return head if head != commit else None
+            return head if head != self.commit else None
 
         if not (head := factory.wait_for(updated, minutes=3)):
             raise factory.FactoryError("GitHub did not merge the newest main into the branch")
         return head
 
-    def review(self, pull: dict, base: str, commit: str) -> list[str]:
+    def review(self, pull: dict, base: str) -> list[str]:
         """Give the change to a new reviewer. Its verdict is the review that it submits on GitHub.
 
-        Return a reason for the owner to decide, unless the reviewer approves.
+        Return a reason for the owner to decide, unless the reviewer's approval is enough.
         """
         number, moves = pull["number"], "\n".join(self.moves) or "Nothing."
-        earlier = len(self.reviews_of(number, commit))
+        said = textwrap.indent(pull["body"] or "Nothing.", "> ")
+        earlier = len(self.reviews_of(number))
         reviewer = self.start(
             "reviewer",
             base,  # so its instructions in the repository are those of main, not of the change
             f"Review: {self.title}",
             f"Review pull request {number} in `{self.repo}`, and submit your review on GitHub. Its "
-            f"branch is `{self.branch}`, and the commit to review is `{commit}`.\n\n"
+            f"branch is `{self.branch}`, and the commit to review is `{self.commit}`.\n\n"
             f"# The task that the worker got\n\n{self.title}\n\n{self.text}\n\n"
             f"# What changes in the lockfiles\n\n{moves}\n\n"
-            f"# What the worker says\n\n{pull['body'] or 'Nothing.'}\n\n{self.discussion(number)}",
+            f"# What the worker says\n\n{said}\n\n{self.discussion(number)}",
         )
         stopped = reviewer.finish()
-        if not (reviews := self.reviews_of(number, commit)[earlier:]):
+        if not (reviews := self.reviews_of(number)[earlier:]):
             return [f"the reviewer submitted no review ({stopped}): {reviewer.last_words()}"]
         if reviews[-1]["state"] == "CHANGES_REQUESTED":
             asked = self.discussion(number, only=reviews[-1]["id"])
             raise Problem("The reviewer asks for changes.", asked)
-        approved = reviews[-1]["state"] == "APPROVED"
-        return [] if approved else ["the reviewer leaves it to you, and its review says why"]
+        if reviews[-1]["state"] != "APPROVED":
+            return ["the reviewer leaves it to you, and its review says why"]
+        fields = ("--json", "reviewDecision", "-q", ".reviewDecision")
+        if factory.run("gh", "pr", "view", pull["html_url"], *fields) != "APPROVED":
+            return ["it changes files that need your approval (`.github/CODEOWNERS`)"]
+        return []
 
-    def reviews_of(self, number: int, commit: str) -> list[dict]:
-        """What the reviewer bot has submitted about this commit, the newest last."""
+    def reviews_of(self, number: int) -> list[dict]:
+        """What the reviewer bot has submitted about the commit, the newest last."""
         reviews = read(f"repos/{self.repo}/pulls/{number}/reviews?per_page=100")
         name = self.bots["reviewer"].name
         return [
             r
             for r in reviews
-            if (r["user"] or {}).get("login") == name and r["commit_id"] == commit
+            if (r["user"] or {}).get("login") == name and r["commit_id"] == self.commit
         ]
 
     def discussion(self, number: int, only: int | None = None) -> str:
         """The reviews and the comments on lines so far, or only those of one review.
 
         An agent takes what this program sends as our own words, and anybody can comment on a public
-        repository. So this leaves out what anybody but the bots and the owner wrote.
+        repository. So this leaves out what anybody but the bots and the owner wrote, and quotes the
+        rest, because a text could otherwise add a heading that names the owner.
         """
         known, parts = {self.owner, *(bot.name for bot in self.bots.values())}, []
         for kind, belongs_to in (("reviews", "id"), ("comments", "pull_request_review_id")):
@@ -220,43 +241,37 @@ class Task:
                 if kind == "comments":
                     line = item["line"] or item["original_line"]
                     where = f"comment {item['id']} on {item['path']}, line {line}"
-                parts.append(f"## {author}, {where}\n\n{item['body']}")
+                parts.append(f"## {author}, {where}\n\n{textwrap.indent(item['body'], '> ')}")
         return "\n\n".join(parts)
 
     # The end
 
-    def rules_for_main(self, link: str) -> list[str]:
-        """Return why the owner has to decide although the reviewer approved."""
-        reasons = []
-        fields = ("--json", "reviewDecision", "-q", ".reviewDecision")
-        if factory.run("gh", "pr", "view", link, *fields) != "APPROVED":
-            reasons.append("it changes files that need your approval (`.github/CODEOWNERS`)")
-        if os.environ.get("FACTORY_AGENT_MERGES") != "true":
-            reasons.append("the agents may not merge anything yet (`FACTORY_AGENT_MERGES`)")
-        return reasons
-
     def ask_owner(self, link: str, reasons: list[str]) -> str:
         """Tell the owner on the pull request that it is their turn, and why."""
         why = "\n".join(f"- {reason}" for reason in reasons[:10])
-        moves = "\n".join(self.moves[:60]) or "nothing"
+        changes = "What changes in the lockfiles was not checked."
+        if self.moves is not None:
+            moves = self.moves[:MAX_MOVES] or ["nothing"]
+            if more := len(self.moves[MAX_MOVES:]):
+                moves.append(f"and {more} more")
+            listed = "\n".join(moves)
+            changes = f"What changes in the lockfiles at {self.commit}:\n\n```text\n{listed}\n```"
         text = (
             f"@{self.owner}, please merge or close this one. It waits for you because:\n\n{why}\n\n"
-            f"What changes in the lockfiles:\n\n```text\n{moves}\n```\n\n"
-            f"[What the agents did]({self.link})"
+            f"{changes}\n\n[What the agents did]({self.link})"
         )
         self.on_github("reviewer", "pr", "comment", link, "--body", text)
         reviewers = f"repos/{self.repo}/pulls/{link.rsplit('/', 1)[1]}/requested_reviewers"
         self.on_github("reviewer", "api", reviewers, "-f", f"reviewers[]={self.owner}")
         return f"{link} waits for the owner because:\n\n{why}"
 
-    def merge(self, link: str, commit: str) -> str:
+    def merge(self, link: str) -> str:
         text = f"An AI agent wrote this change, and a second one reviewed it.\n\n{self.link}"
-        factory.merge(link, commit, self.title, text, self.bots["worker"].token())
+        token = self.bots["reviewer"].token()
+        merged = factory.merge(self.repo, link, self.commit, self.title, text, token)
         with contextlib.suppress(factory.FactoryError):  # a leftover branch is harmless
             branch = f"repos/{self.repo}/git/refs/heads/{self.branch}"
             self.on_github("worker", "api", "-X", "DELETE", branch)
-        fields = ("--json", "mergeCommit", "-q", ".mergeCommit.oid")
-        merged = factory.run("gh", "pr", "view", link, *fields)
         if (state := factory.deployed(self.repo, merged)) != "succeeded":
             raise factory.FactoryError(f"merged {link}, but the production deploy {state}")
         return f"Merged and deployed {link}"
