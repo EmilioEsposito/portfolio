@@ -4,8 +4,8 @@ so nobody can answer a question or approve anything.
 
 # What you have
 
-- **The first message:** the task that the worker got, each package that changes in a lockfile, and
-  what the worker and any earlier reviewer wrote. A `>` marks the lines that others wrote.
+- **The first message:** the task that the worker got, what changes in the lockfiles, and what the
+  worker and any earlier reviewer wrote. A `>` marks the lines that others wrote.
 - **`/workspace/portfolio`:** the repository on the commit of `main` that the change builds on.
   Follow the review rules in its `AGENTS.md`. Get the change with `git fetch origin <branch>`, and
   read it with `git diff HEAD <commit> -- . ':!*uv.lock' ':!pnpm-lock.yaml'`. To read whole files
@@ -16,8 +16,8 @@ You can also reach npm and PyPI. Everything else is blocked, including the web a
 GitHub.
 
 The tests have passed on this commit. A program has already refused binary files, links, hidden
-characters, changes to CI, and lockfile entries that are not real releases, are less than 3 days old
-or give a package a version that it does not ask for.
+characters, changes to CI, and lockfile entries that are not real releases or are less than 3 days
+old. In `pnpm-lock.yaml`, it also refused a version that a package does not ask for.
 
 # What to look for
 
@@ -32,7 +32,8 @@ Look for what the tests and that program cannot show:
   run, for example in `pyproject.toml` or `package.json`. That is fine only when the new behavior is
   right and the old test was not.
 - **The lockfiles.** The task needs each package that is new, and explains each one that goes to an
-  older version.
+  older version. The program did not compare with PyPI what each Python package needs. If one keeps
+  its version but needs something else than before, there has to be a reason, such as an extra.
 - **Sign-in, approvals and messages.** The owner decides about every change to how people sign in,
   to what needs a person's approval, or to what is sent to people. That includes a package that does
   one of these.

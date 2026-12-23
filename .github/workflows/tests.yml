@@ -229,6 +229,13 @@ jobs:
           sh apps/sernia_mcp/trust/bootstrap-pip.sh python
           python apps/sernia_mcp/trust/check_python_trust.py --require-uv
 
+      # `--locked` does not notice when uv.lock leaves out a package that pyproject.toml lists, and
+      # the dev group can hide it.
+      - name: Check that production gets every package it needs
+        run: |
+          uv sync --locked --no-dev -p 3.11
+          uv pip check
+
       - name: Install dependencies
         run: uv sync --locked -p 3.11
 

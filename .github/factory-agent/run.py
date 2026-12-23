@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.with_name("dependency-factory")))
 import factory  # the lockfile checks and GitHub helpers that both lanes use
 from agent import Agent, Bot, sign_in
-from checks import Problem, check_change, check_tests
+from checks import Problem, check_change, check_tests, shortened
 
 # Limits for one task. The Console workspace also has a monthly one.
 MAX_DOLLARS = 5
@@ -188,8 +188,8 @@ class Task:
 
         Return a reason for the owner to decide, unless the reviewer's approval is enough.
         """
-        number, moves = pull["number"], "\n".join(self.moves) or "Nothing."
-        said = textwrap.indent(pull["body"] or "Nothing.", "> ")
+        number, moves = pull["number"], "\n".join(self.moves)
+        moves, said = (textwrap.indent(text or "Nothing.", "> ") for text in (moves, pull["body"]))
         earlier = len(self.reviews_of(number))
         reviewer = self.start(
             "reviewer",
@@ -248,14 +248,11 @@ class Task:
 
     def ask_owner(self, link: str, reasons: list[str]) -> str:
         """Tell the owner on the pull request that it is their turn, and why."""
-        why = "\n".join(f"- {reason}" for reason in reasons[:10])
+        why = "\n".join(f"- {reason}" for reason in reasons)
         changes = "What changes in the lockfiles was not checked."
         if self.moves is not None:
-            moves = self.moves[:MAX_MOVES] or ["nothing"]
-            if more := len(self.moves[MAX_MOVES:]):
-                moves.append(f"and {more} more")
-            listed = "\n".join(moves)
-            changes = f"What changes in the lockfiles at {self.commit}:\n\n```text\n{listed}\n```"
+            moves = "\n".join(shortened(self.moves, MAX_MOVES)) or "nothing"
+            changes = f"What changes in the lockfiles at {self.commit}:\n\n```text\n{moves}\n```"
         text = (
             f"@{self.owner}, please merge or close this one. It waits for you because:\n\n{why}\n\n"
             f"{changes}\n\n[What the agents did]({self.link})"

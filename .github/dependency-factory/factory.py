@@ -339,8 +339,12 @@ def npm_repointed(before: str, after: str) -> dict[str, list[str]]:
     for owner, name in sorted(loaded):
         was, now = loaded[owner, name]
         if was and now and was != now and was ^ now <= known:
-            new, old = (", ".join(sorted(v for _, v in versions)) for versions in (now, was))
-            found[min(now)[0]].append(f"{owner} uses {name} {new} instead of {old}")
+            new, old = (
+                ", ".join(sorted(v if package == name else f"{package}@{v}" for package, v in keys))
+                for keys in (now, was)
+            )
+            for package in {package for package, _ in was ^ now}:  # An alias can load another one.
+                found[package].append(f"{owner} uses {name} {new} instead of {old}")
     return found
 
 
@@ -612,8 +616,8 @@ def installs_on_servers(file: str) -> bool:
 def check_uv(before: str, after: str, routine: bool = True) -> dict[tuple[str, str], str]:
     """Match every changed package against PyPI. Return when each one was uploaded.
 
-    The agent's changes are not routine. They may change our own projects and the settings, which
-    `uv sync --locked` compares with pyproject.toml.
+    The agent's changes are not routine. They may change our own projects and the settings. Tests
+    compares those with pyproject.toml, through `uv sync --locked` and `uv pip check`.
     """
     old, new = tomllib.loads(before), tomllib.loads(after)
     for data in (old, new):

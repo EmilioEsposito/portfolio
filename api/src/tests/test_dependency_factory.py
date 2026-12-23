@@ -868,6 +868,12 @@ def test_a_dependency_that_loads_another_locked_version_is_listed():
     assert moved != after and factory.npm_repointed(before, moved) == listed
     # An upgrade is on that list already.
     assert factory.npm_repointed(npm_lock(), npm_lock("2.0.0")) == {}
+    # An alias loads another package under the same name, and that is a change for both.
+    aliased = before.replace("      part: 1.0.0", "      part: part-two@1.0.0")
+    texts = [text.replace("part@2.0.0", "part-two@1.0.0") for text in (before, aliased)]
+    line = "box@1.0.0 uses part part-two@1.0.0 instead of 1.0.0"
+    assert aliased != before
+    assert factory.npm_repointed(*texts) == {"part": [line], "part-two": [line]}
 
 
 @pytest.mark.parametrize(
@@ -1335,6 +1341,15 @@ def test_a_merge_counts_when_its_answer_gets_lost(landing, monkeypatch):
     monkeypatch.setattr(factory, "deployed", lambda repo, sha: deployed.append(sha) or "succeeded")
     assert landing.land().startswith("Merged and deployed ")
     assert len(lost) == 1 and deployed == [landing.main()]
+
+
+def test_ci_checks_what_production_installs():
+    """uv.lock can leave out a package that the app needs, and the dev group can hide that."""
+    install = "uv sync --locked --no-dev"
+    assert f"\nRUN {install} " in (ROOT / "api/Dockerfile").read_text()
+    steps = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]["pytest"]
+    runs = [step["run"] for step in steps["steps"] if "uv sync" in step.get("run", "")]
+    assert runs == [f"{install} -p 3.11\nuv pip check\n", "uv sync --locked -p 3.11"]
 
 
 def test_workflow_keeps_write_access_away_from_package_managers():

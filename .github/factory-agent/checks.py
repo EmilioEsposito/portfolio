@@ -13,6 +13,7 @@ import re
 import subprocess
 import textwrap
 import tomllib
+from collections import defaultdict
 
 import factory  # the lockfile checks and GitHub helpers that both lanes use
 
@@ -28,11 +29,15 @@ STEERING = set(
     ".github .claude .codex .agents .vscode .mcp.json agents.md claude.md codeowners "
     ".gitattributes .gitmodules".split()
 )
-# Where package.json and pyproject.toml keep versions. The rest of those files are settings.
-VERSIONS = (
-    "dependencies devDependencies optionalDependencies peerDependencies project.requires-python "
-    "project.dependencies dependency-groups tool.uv.constraint-dependencies"
+# Where package.json and pyproject.toml list packages, and where they only limit versions. The rest
+# of those files are settings.
+PACKAGES = (
+    "dependencies devDependencies optionalDependencies peerDependencies project.dependencies "
+    "dependency-groups"
 ).split()
+LIMITS = "project.requires-python tool.uv.constraint-dependencies".split()
+# npm can have something else in this place: "npm:other@1.0.0" is another package, and "-" is none.
+VERSION = r"(?! *-)[\w.*^~<>=| -]*"
 # Characters that a page does not show, so two names can look the same. Many emoji end with
 # U+FE0F, so that one is fine after anything that is not plain ASCII.
 HIDDEN = re.compile(
@@ -41,6 +46,12 @@ HIDDEN = re.compile(
     "\udc80-\udcff\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
     "|(?<![^\x00-\x7f])\ufe0f"
 )
+
+
+def shortened(lines: list[str], most: int) -> list[str]:
+    """The first lines, and how many there are besides them."""
+    more = len(lines) - most
+    return [*lines[:most], f"and {more} more"] if more > 0 else lines
 
 
 class Problem(Exception):
@@ -55,7 +66,7 @@ def check_change(base: str, commit: str) -> tuple[list[str], list[str]]:
     # Only into Git's store, so nothing the agent wrote is on disk where it could run.
     factory.run("git", "fetch", "--depth=1", "origin", base, commit)
     refused, owner = check_files(base, commit)
-    moves = []
+    moves, waiting = [], []
     for path in factory.LOCKS:
         old, new = (factory.run("git", "show", f"{at}:{path}") + "\n" for at in (base, commit))
         if old != new:
@@ -64,12 +75,15 @@ def check_change(base: str, commit: str) -> tuple[list[str], list[str]]:
             except factory.FactoryError as error:
                 refused.append(str(error))
                 continue
-            for collected, more in zip((refused, moves, owner), found, strict=True):
+            for collected, more in zip((refused, moves, waiting), found, strict=True):
                 collected += more
     if refused:
-        raise Problem(f"A program refuses this change: {'; '.join(refused[:10])}.")
-    # The two Python lockfiles have packages in common.
-    return list(dict.fromkeys(moves)), list(dict.fromkeys(owner))
+        raise Problem(f"A program refuses this change: {'; '.join(shortened(refused, 30))}.")
+    packages = defaultdict(list)
+    for why, package in dict.fromkeys(waiting):  # The two Python lockfiles have some in common.
+        packages[why].append(f"`{package}`")
+    owner += [f"{why}: {', '.join(shortened(names, 20))}" for why, names in packages.items()]
+    return list(dict.fromkeys(moves)), owner
 
 
 def check_files(base: str, commit: str) -> tuple[list[str], list[str]]:
@@ -105,27 +119,42 @@ def check_files(base: str, commit: str) -> tuple[list[str], list[str]]:
 
 
 def settings(path: str, at: str) -> object:
-    """What a version file says besides versions, such as scripts, test options or sources."""
+    """What a version file says besides versions, such as scripts or which packages it lists."""
     text = factory.run("git", "show", f"{at}:{path}") + "\n"
     if path == factory.NPM_MANIFEST:
-        return re.sub(r"(?m)^overrides:\n(?:(?:[ #].*)?\n)*", "", text)
+        floor = rf" +[^:\n]+: [\"']?{VERSION}[\"']?"
+        return re.sub(rf"(?m)^overrides:\n(?:(?:{floor}| *#.*| *)\n)*", "", text)
     data = json.loads(text) if path.endswith(".json") else tomllib.loads(text)
-    for place in VERSIONS:
+    for place in (*PACKAGES, *LIMITS):
         *parents, key = place.split(".")
         part = data
         for name in parents:
             part = part.get(name, {})
-        part.pop(key, None)
+        listed = part.pop(key, None)
+        if place in PACKAGES:
+            part[key] = without_versions(listed)
     return data
 
 
-def check_lockfile(path: str, old: str, new: str) -> tuple[list[str], list[str], list[str]]:
-    """Return what is refused, what changes, and why the owner has to decide.
+def without_versions(listed: object) -> object:
+    """Which packages a file lists, and in which list. Production does not install all of them."""
+    if isinstance(listed, dict):  # npm's lists, and the groups in pyproject.toml
+        return {name: without_versions(asked) for name, asked in listed.items()}
+    if isinstance(listed, list):  # "name[extra]>=1,<2; marker"
+        parts = (str(asked).partition(";") for asked in listed)
+        return sorted((re.split("[<>=!~]", name)[0].strip(), marker) for name, _, marker in parts)
+    return None if re.fullmatch(VERSION, str(listed)) else listed
+
+
+def check_lockfile(
+    path: str, old: str, new: str
+) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+    """Return what is refused, what changes, and why the owner has to decide about which package.
 
     This compares each changed package with npm or PyPI, so it shows that a release is real, but not
     that we need it.
     """
-    npm, moves, owner = path == factory.NPM_LOCK, [], []
+    npm, moves, waiting = path == factory.NPM_LOCK, [], []
     check = factory.check_npm if npm else factory.check_uv
     refused = factory.too_new(check(old, new, routine=False), factory.MIN_AGE_DAYS)
     before, after = (factory.locked(path, text) for text in (old, new))
@@ -142,12 +171,39 @@ def check_lockfile(path: str, old: str, new: str) -> tuple[list[str], list[str],
         if reason := factory.held(package):
             refused.append(f"{package} is {reason}")
         if not was:
-            owner.append(f"`{package}` is a new package")
+            waiting.append(("it adds packages", package))
         elif OWNERS_PACKAGE.search(package):
-            owner.append(f"`{package}` has to do with sign-in, approvals or messages")
+            waiting.append(("it changes packages for sign-in, approvals or messages", package))
         elif any(name == package for name, _ in changed - tested):
-            owner.append(f"`{package}` changes outside the web app, where no test covers it")
-    return refused, moves, owner
+            waiting.append(("it changes packages outside the web app, without a test", package))
+    if not npm:
+        had, needs = python_needs(old), python_needs(new)
+        for package in sorted(had.keys() & needs.keys()):
+            gone, added = had[package] - needs[package], needs[package] - had[package]
+            moves += [f"{package} no longer needs {need}" for need in sorted(gone)]
+            moves += [f"{package} now needs {need}" for need in sorted(added)]
+    return refused, moves, waiting
+
+
+def python_needs(text: str) -> dict[str, set[str]]:
+    """What each package in uv.lock needs, and under which condition or for which extra or group.
+
+    This decides what gets installed. uv trusts it, and nothing here compares it with PyPI.
+    """
+    found = defaultdict(set)
+    for package in tomllib.loads(text)["package"]:
+        mine = found[package["name"]]  # stays empty for a package that needs nothing
+        lists = [("", package.get("dependencies", []))]
+        for kind in ("optional-dependencies", "dev-dependencies"):
+            lists += package.get(kind, {}).items()
+        for part, needs in lists:
+            for need in needs:
+                extras = "".join(f"[{extra}]" for extra in need.get("extra", []))
+                line = f"{need['name']}{extras} {need.get('version', '')}".strip()
+                line += f" if {need['marker']}" if "marker" in need else ""
+                line += f" for {part}" if part else ""
+                mine.add(ascii(line)[1:-1])  # A condition can hold any text.
+    return found
 
 
 def check_tests(repo: str, commit: str) -> None:

@@ -44,11 +44,13 @@ never runs a package manager.
 The checks leave three gaps:
 
 - **npm peers.** pnpm adds and drops optional peers itself, so the checks do not say whether one
-  should be there. For a peer that a package did not have before, they do not check the version.
+  should be there. For a peer that a package did not have before, they do not check the version. In
+  an agent's change, the same goes for any extra package that is already locked.
 - **npm packages marked optional.** pnpm skips one that does not support our Node version, and
   the checks do not compare the marks. No package we use now would be skipped.
-- **Python dependencies.** The checks do not read each package's list of dependencies, which
-  decides what is installed and in which locked version.
+- **Python dependencies.** `uv.lock` also says which package needs which, and the checks do not
+  compare that with PyPI. Tests installs what production gets and runs `uv pip check`. That finds a
+  package that is missing or has a wrong version, unless only an extra asks for it.
 
 Someone who controlled the resolve job could use these to pick another version that is already
 locked, or to leave a package out, but not to bring in other code. The tests run on the result.

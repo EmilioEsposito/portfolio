@@ -37,7 +37,7 @@ it has a copy of the repository and can run code. `run.py` and `checks.py` use n
 | | Worker | Reviewer | Program (`run.py`) |
 | --- | --- | --- | --- |
 | Does | Pushes a branch, opens the pull request, answers comments | Comments on lines, then approves or asks for changes | Checks the change, waits for the tests, and merges with the reviewer's bot |
-| Cannot | Approve its own pull request, or change `main` | Push or merge, because it gets no token or tool for that | Merge without an approval |
+| Cannot | Approve its own pull request, or change `main` | Push or merge, because it has only two tools, which write a review | Merge without an approval |
 
 There are two bots, each a GitHub App, because GitHub does not let anybody approve their own pull
 request. Keeping the two roles apart is called separation of duties, or the four-eyes principle.
@@ -58,8 +58,8 @@ it to branches of the factory.
 | What | Where to change it |
 | --- | --- |
 | Every file, except the ones that list versions, such as `package.json` and the lockfiles | [CODEOWNERS](../CODEOWNERS) |
-| Other settings in those files, such as scripts or test options | [checks.py](checks.py), `settings` |
-| Packages that handle sign-in, approvals or messages, that are new here, or that change outside the web app, such as in the mobile app | [checks.py](checks.py), `OWNERS_PACKAGE` and `check_lockfile` |
+| Anything but a version in those files, such as a script, or a package that moves to the development list, which production does not install | [checks.py](checks.py), `settings` |
+| Packages that handle sign-in, approvals or messages, that are new here, or whose new version is only used outside the web app, such as in the mobile app | [checks.py](checks.py), `OWNERS_PACKAGE` and `check_lockfile` |
 | What the reviewer wants a person to decide | [Its prompt](prompts/reviewer.md) |
 | Everything, until the repository variable `FACTORY_AGENT_MERGES` is `true` | `gh variable set FACTORY_AGENT_MERGES --body true` |
 

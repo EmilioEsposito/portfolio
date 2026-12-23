@@ -55,9 +55,9 @@ The program sends your change back if it has any of these:
 - A symbolic link, a submodule, or a binary file such as an image.
 - A character that a page does not show, such as a zero-width space, in a line you add. In code,
   write it as an escape.
-- In a lockfile, a release that is less than 3 days old, a package that is not from npm or PyPI, a
-  dependency in a version that its package does not ask for, or a new `link:` to a folder.
-- Different settings at the top of `pnpm-lock.yaml`.
+- In a lockfile, a release that is less than 3 days old, or a package that is not from npm or PyPI.
+- In `pnpm-lock.yaml`, different settings at the top, a new `link:` to a folder, or a dependency in
+  a version that its package does not ask for.
 - Another version of a package that `.github/dependency-factory/holds.json` puts on hold.
 
 If the task needs one of these, leave it out and describe it in the pull request for a person to
