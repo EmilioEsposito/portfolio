@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  statuses: write
 
 jobs:
   sync:
@@ -16,10 +17,18 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # A rule on dev accepts only commits with the status that this job sets, so that no bot can
+      # deploy to development. GitHub has to know a commit before it can get a status, which is why
+      # the job pushes twice. The first ref is not a branch, so nothing reacts to it.
       - name: Merge main into dev
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout dev
           git merge origin/main --no-edit
+          git push --force origin HEAD:refs/sync/dev
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" \
+            -f state=success -f context=sync-dev --silent
           git push origin dev

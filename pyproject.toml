@@ -94,7 +94,7 @@ dev = [
     "pytest-xdist==3.8.0",
 ]
 # Only for .github/factory-agent, which runs outside the API.
-factory-agent = ["anthropic>=2.8.0"]
+factory-agent = ["anthropic>=2.8.0", "pyjwt[crypto]>=2.15.0"]
 
 [tool.uv.sources]
 sernia-mcp = { path = "apps/sernia_mcp", editable = true }

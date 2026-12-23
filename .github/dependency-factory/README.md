@@ -1,13 +1,13 @@
 # Dependency factory
 
 Every morning [this workflow](../workflows/dependency_factory.yml) fixes the routine
-Dependabot alerts: it opens a pull request as its own bot, merges it when CI passes, and that
+Dependabot alerts: it opens a pull request as a bot, merges it when CI passes, and that
 deploys it. Nobody reviews the change. That is safe only for updates that the tests can
 judge, so everything else is left alone and listed in the run's summary.
 
 It is a script, with no AI model. When an update needs a code change, it asks the
-[factory agent](../factory-agent/README.md), whose pull requests a person reviews. The agent has
-its own switch. While it is off, those updates are left to a person.
+[factory agent](../factory-agent/README.md), whose changes get a review by a second agent. It has a
+switch of its own. While that is off, those updates are left to a person.
 
 ## What it lands
 
@@ -31,10 +31,10 @@ its own switch. While it is off, those updates are left to a person.
 2. **Resolve** raises the version floors in `pnpm-workspace.yaml` or `pyproject.toml` and
    regenerates the lockfiles, one package at a time. A package that breaks a rule is rolled
    back, and the others continue.
-3. **Land** writes the floors again itself, repeats the checks against the registries, opens
-   the pull request, and merges it when Tests pass. If a group fails, it closes the pull
-   request and starts a new run that tries each package alone. A package that fails alone goes to
-   the agent. If `main` moved, it stops and leaves the work to the next run. Then it waits for
+3. **Land** writes the floors again itself, repeats the checks against the registries and opens
+   the pull request. When Tests pass, it approves and merges it. If a group fails, it closes the
+   pull request and starts a new run that tries each package alone. A package that fails alone goes
+   to the agent. If `main` moved, it stops and leaves the work to the next run. Then it waits for
    Railway to report both services.
 
 The resolve job reads whatever the registries send, so it cannot write to the repository or to
@@ -44,31 +44,52 @@ never runs a package manager.
 The checks leave three gaps:
 
 - **npm peers.** pnpm adds and drops optional peers itself, so the checks do not say whether one
-  should be there. For a peer that a package did not have before, they do not check the version.
+  should be there. For a peer that a package did not have before, they do not check the version. In
+  an agent's change, the same goes for any extra package that is already locked.
 - **npm packages marked optional.** pnpm skips one that does not support our Node version, and
   the checks do not compare the marks. No package we use now would be skipped.
-- **Python dependencies.** The checks do not read each package's list of dependencies, which
-  decides what is installed and in which locked version.
+- **Python dependencies.** `uv.lock` also says which package needs which, and the checks do not
+  compare that with PyPI. Tests installs what production gets and runs `uv pip check`. That finds a
+  package that is missing or has a wrong version, unless only an extra asks for it.
 
 Someone who controlled the resolve job could use these to pick another version that is already
 locked, or to leave a package out, but not to bring in other code. The tests run on the result.
 
 These pull requests get no preview, because nobody opens one.
 
-## The bot
+## The bots
 
-The land job acts as a GitHub App, because GitHub does not count CI started by the workflow
-token towards the required checks. The App is not an administrator, so it cannot skip one.
+The land job acts as two GitHub Apps. The worker opens the pull request, and the reviewer approves
+and merges it. It takes two because `main` needs an approval, and GitHub does not let anybody
+approve their own pull request. Here, that approval means that the script's checks and the tests
+passed. The factory agent uses the same two bots, and there an AI agent does the review.
 
-1. Create a private GitHub App on the repository owner's account, with no webhook and two
-   repository permissions: Contents and Pull requests, both read and write.
+The workflow's own token cannot replace them: GitHub does not count CI that it starts towards the
+required checks. The Apps are not administrators, so the rules below hold for them.
+
+1. Create two private GitHub Apps on the repository owner's account, one for each role, with no
+   webhook and two repository permissions: Contents and Pull requests, both read and write. The
+   reviewer never pushes, but it merges, and GitHub counts an approval only from an App that could
+   push.
 2. Create a GitHub environment named `factory` that only the branch `main` can use.
-3. Generate a private key on the App's page, save it in that environment, and delete the file.
+3. Generate a private key on each App's page, save it in that environment, and delete the file.
    As a repository secret, a workflow on any branch could read it.
-   `gh secret set FACTORY_APP_PRIVATE_KEY --env factory < the-downloaded-file.pem`
-4. Install the App on this repository only. GitHub offers this once the App has a key.
-5. Save the App's client ID as the repository variable `FACTORY_APP_CLIENT_ID`. The factory
-   stays off until this variable exists.
+   `gh secret set FACTORY_APP_PRIVATE_KEY --env factory < the-downloaded-file.pem`, and the same for
+   `REVIEWER_APP_PRIVATE_KEY`.
+4. Install both Apps on this repository only. GitHub offers this once an App has a key.
+5. Save their client IDs as the repository variables `FACTORY_APP_CLIENT_ID` and
+   `REVIEWER_APP_CLIENT_ID`. The factory stays off until both exist.
+
+### The rules for branches
+
+GitHub enforces these (Settings, Rules, Rulesets). The repository's administrators are exempt, so
+the owner can still merge and push without anybody's approval.
+
+| Branches | Rule | Reason |
+| --- | --- | --- |
+| `main` | Changes need a pull request with an approval, by an account that did not push the last commit. Files that [CODEOWNERS](../CODEOWNERS) gives to the owner need the owner's approval. A new commit cancels earlier approvals | No bot can change `main` alone |
+| All, except `dev` and those that start with `factory-agent/` or `dependency-factory/` | Nobody can create, change or delete them. The reviewer bot may change `main`, but only by merging a pull request | The worker cannot merge a change that waits for the owner, or add a commit to a person's pull request |
+| `dev` | It cannot be deleted or rewritten, and takes only commits with the status `sync-dev`, set by GitHub Actions | It deploys to development, which has working credentials. [The job that copies `main` there](../workflows/sync-dev.yml) sets the status |
 
 ## Operating it
 
