@@ -963,6 +963,7 @@ def test_the_agents_are_told_what_the_program_expects():
 
 NPM_SETTINGS = WORKSPACE.replace("patchedDependencies", "allowBuilds:\n  evil: true\n\npatched")
 FLOOR = '  # Because: of npm:this\n\n  "@a/new@>=1 <2": ">=1.2 <2 || ^3"\n'
+NEWER_PYTHON = 'requires-python = ">=3.12"\n[tool'
 SENSITIVE = "it changes packages for sign-in, approvals or messages"
 UNTESTED = "it changes packages outside the web app, without a test"
 
@@ -1061,7 +1062,6 @@ OTHER_WEBBY = (
         ({"pnpm-lock.yaml": npm_lock("2.0.0")}, ""),
         ({"pnpm-workspace.yaml": WORKSPACE.replace('"1.4.1"', '"2.0.0"')}, ""),
         ({"pyproject.toml": PYPROJECT.replace(">=1.0.0", ">=1.2.0")}, ""),
-        ({"pyproject.toml": PYPROJECT.replace("[tool", 'requires-python = ">=3.12"\n[tool')}, ""),
         ({"package.json": PACKAGE.replace("^1.4.1", "^2.0.0")}, ""),
         ({"pnpm-workspace.yaml": WORKSPACE.replace("  # A", FLOOR + "  # A")}, ""),
         ({"app.py": "x = 1\n"}, ""),  # GitHub decides about whole files, with CODEOWNERS
@@ -1069,6 +1069,7 @@ OTHER_WEBBY = (
         ({"pnpm-workspace.yaml": NPM_SETTINGS}, "`pnpm-workspace.yaml` changes more"),
         ({"package.json": PACKAGE.replace("vitest run", "true")}, "`package.json` changes more"),
         ({"pyproject.toml": PYPROJECT + "\n[tool.pytest]\n"}, "`pyproject.toml` changes more"),
+        ({"pyproject.toml": PYPROJECT.replace("[tool", NEWER_PYTHON)}, "`pyproject.toml` changes"),
         ({"package.json": None}, "`package.json` changes more"),
         ({"apps/new/package.json": PACKAGE}, "`apps/new/package.json` changes more"),
         # Which packages an app gets
@@ -1120,7 +1121,7 @@ def test_a_package_that_moves_to_another_list_waits_for_the_owner(github, was, n
     )
     _, reasons = checks.check_change(base, commit)
     assert base != commit and LISTS.count(was) == 1
-    assert reasons == ["`pyproject.toml` changes more than versions"] * waits
+    assert reasons == ["`pyproject.toml` changes more than package versions"] * waits
 
 
 def test_a_version_that_only_the_mobile_app_had_waits_when_it_goes():
