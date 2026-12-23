@@ -1,0 +1,163 @@
+name: Dependency factory
+
+# Fixes routine Dependabot alerts and merges them without a person. It stays off until the
+# FACTORY_APP_CLIENT_ID variable is set.
+# Rules, limits and how to stop it: .github/dependency-factory/README.md
+on:
+  schedule:
+    - cron: "37 9 * * *" # about 5 AM ET, when main rarely moves
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Only these, separated by spaces, such as npm:vite (empty means all)
+        type: string
+        default: ""
+      one_at_a_time:
+        description: Test and land each package alone
+        type: boolean
+        default: false
+      min_age_days:
+        description: Minimum age of a release in days (lower it only for an active exploit)
+        type: string
+        default: "3"
+
+concurrency:
+  group: dependency-factory
+  cancel-in-progress: false
+
+permissions: {}
+
+# A run on main could otherwise write the cache that Tests reads. `permissions` does not cover it.
+cache-mode: none
+
+env:
+  PACKAGES: ${{ inputs.packages }}
+  ONE_AT_A_TIME: ${{ inputs.one_at_a_time && '--one-at-a-time' || '' }}
+  MIN_AGE_DAYS: ${{ inputs.min_age_days || '3' }}
+
+jobs:
+  plan:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+      && vars.FACTORY_APP_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      vulnerability-alerts: read
+    outputs:
+      routine: ${{ steps.plan.outputs.routine }}
+      commit: ${{ steps.plan.outputs.commit }}
+      plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python .github/dependency-factory/factory.py plan --work work
+          --packages "$PACKAGES" $ONE_AT_A_TIME
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: work/plan.json
+          retention-days: 14
+
+  # Package managers can run code from the packages they read, so this job holds no
+  # credential that can write.
+  resolve:
+    needs: plan
+    if: needs.plan.outputs.routine != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - uses: pnpm/action-setup@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Bootstrap trusted tooling
+        run: |
+          sudo apt-get update && sudo apt-get install -y ca-certificates
+          sudo sh apps/sernia_mcp/trust/distrust-emsign.sh
+          node scripts/check-node-trust.cjs
+          sh apps/sernia_mcp/trust/bootstrap-pip.sh python
+          python apps/sernia_mcp/trust/check_python_trust.py --require-uv
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: work
+      - run: >-
+          python .github/dependency-factory/factory.py resolve --work work
+          --min-age-days "$MIN_AGE_DAYS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update
+          path: work/update
+          retention-days: 14
+
+  # This job can merge, so it never runs a package manager or installs anything.
+  land:
+    needs: [plan, resolve]
+    # Also after a failed resolve job, so the failure is reported, but never after a cancel.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.routine != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: write # read the Tests run and start a follow-up run
+      contents: read
+      issues: write # ask for help when an update cannot land
+      pull-requests: read
+      statuses: read # read Railway's deploy result
+    steps:
+      # GitHub does not run required checks for a pull request opened with the workflow token.
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          token: ${{ steps.app.outputs.token }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: work
+      - uses: actions/download-artifact@v4
+        with:
+          name: update
+          path: work/update
+        continue-on-error: true # land reports a missing update
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
+        run: |
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
+          python .github/dependency-factory/factory.py land --work work --min-age-days "$MIN_AGE_DAYS"
