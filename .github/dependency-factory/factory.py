@@ -408,10 +408,10 @@ def open_alerts(repo: str) -> list[dict]:
 
 
 def held(name: str) -> str | None:
-    holds = {lock_name(package): hold for package, hold in json.loads(HOLDS.read_text()).items()}
-    hold = holds.get(lock_name(name))
-    if hold and date.fromisoformat(hold["until"]) > datetime.now(UTC).date():
-        return f"on hold until {hold['until']}: {hold['reason']}"
+    for package, hold in json.loads(HOLDS.read_text()).items():
+        active = date.fromisoformat(hold["until"]) > datetime.now(UTC).date()
+        if active and lock_name(package) == lock_name(name):
+            return f"on hold until {hold['until']}: {hold['reason']}"
     return None
 
 
@@ -521,8 +521,8 @@ def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
         data["manifest"].pop("constraints", None)  # `uv sync --locked` checks this part.
     if {**old, "package": 0} != {**new, "package": 0}:
         raise FactoryError("changes settings in uv.lock")
-    # Without a wheel, uv builds a package from source with tools that no lockfile names. A few
-    # packages have none for our servers, because only Windows uses them or no wheel exists.
+    # Without a wheel, uv builds a package from source with tools that no lockfile names. A
+    # package that only Windows uses has no wheel for our servers, and they never install it.
     with_wheel = {
         package["name"]
         for package in old["package"]
@@ -1021,11 +1021,13 @@ def main() -> int:
 
     if args.command == "plan":
         plan = make_plan(open_alerts(repo), read_files(), args.include_mobile)
-        if wanted := {lock_name(name) for name in args.packages.split()}:
+        if typed := args.packages.split():
+            # On npm, `web.tool` and `web-tool` are two packages. On PyPI they are one.
+            wanted = {"npm": {*typed}, "pip": {lock_name(name) for name in typed}}
             plan["routine"] = [
                 unit
                 for unit in plan["routine"]
-                if wanted & {lock_name(unit_id(unit)), lock_name(unit["package"])}
+                if wanted[unit["ecosystem"]] & {unit_id(unit), unit["package"]}
             ]
         if args.one_at_a_time:
             plan["later"] = [unit_id(unit) for unit in plan["routine"][1:]]
