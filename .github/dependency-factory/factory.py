@@ -43,30 +43,33 @@ NPM_CHANGING = ("overrides:", "importers:", "packages:", "snapshots:")
 # Every line that pnpm writes in these sections, by indentation. Nothing else is accepted, so
 # reading the file line by line gives the same answer as pnpm's own YAML parser.
 _NAME = r"(?:'[^'\"\\:\s]+'|[\w.^~][\w./@()+=^~-]*)"
+_NPM = r"(?:@[a-z0-9~-][a-z0-9._~-]*/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*"  # an npm package name
+_PACKAGE = rf"(?:'{_NPM}'|(?!-){_NPM})"
 _TOKEN = r"(?:'[^'\"\\\s]+'|[\w.^~][\w./@()+=^~:-]*)"  # a version, or a `link:` path
 _RANGE = r"(?:'[^'\"\\]+'|[\w.^~][\w./@()+=^~:<>|* -]*)"
 _MAP = r"\{(?:[^{}'\"#]|'[^'\"]*')*\}"
 _LIST = r"\[(?:[^\[\]'\"#]|'[^'\"]*')*\]"
-_TEXT = r"(?:'(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\"|\w.*)"
+# A message in quotes, or without, or `|` with the message on the more indented lines below it.
+_TEXT = r"(?:'(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\"|\|2?[+-]?|[^\s\-?:,\[\]{}#&*!|=>'\"%@`].*)"
 NPM_LINES = {
     "overrides:": {2: rf"{_RANGE}: {_TOKEN}"},
     "importers:": {
         2: rf"{_NAME}:",
         4: r"(?:dependencies|devDependencies|optionalDependencies):",
-        6: rf"{_NAME}:",
+        6: rf"{_PACKAGE}:",
         8: rf"specifier: {_RANGE}|version: {_TOKEN}",
     },
     "packages:": {
         2: rf"{_NAME}:",
         4: rf"(?:resolution|engines): {_MAP}|(?:cpu|os|libc): {_LIST}|hasBin: true"
         rf"|deprecated: {_TEXT}|(?:peerDependencies|peerDependenciesMeta|bundledDependencies):",
-        6: rf"{_NAME}: {_RANGE}|{_NAME}:|- {_NAME}",
+        6: rf"{_PACKAGE}: {_RANGE}|{_PACKAGE}:|- {_PACKAGE}",
         8: r"optional: true",
     },
     "snapshots:": {
         2: rf"{_NAME}:(?: \{{\}})?",
         4: r"(?:dependencies|optionalDependencies|transitivePeerDependencies):|optional: true",
-        6: rf"{_NAME}: {_TOKEN}|- {_NAME}",
+        6: rf"{_PACKAGE}: {_NAME}|- {_PACKAGE}",
     },
 }
 PYPI = {"registry": "https://pypi.org/simple"}
@@ -76,11 +79,13 @@ UV_FIELDS = {
     *("dependencies", "optional-dependencies"),
 }
 NAMES = {
-    "npm": r"(@[a-z0-9~-][a-z0-9._~-]*/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*",
+    "npm": _NPM,
     "pip": r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?",
 }
 LOCKS = [*UV_PROJECTS, NPM_LOCK]
 MANIFESTS = [*UV_PROJECTS.values(), NPM_MANIFEST]
+# Characters that pnpm writes as an escape, because some readers take them for a line break.
+CONTROL = re.compile("[\x00-\x09\x0b-\x1f\x7f-\xa0\u2028\u2029\ufeff]")
 # CI builds and tests this app. Nothing in CI builds the mobile app.
 TESTED_IMPORTER = "apps/web-react-router"
 MIN_AGE_DAYS = 3
@@ -121,6 +126,58 @@ def in_range(text: str, spec: str) -> bool:
         }[match[1]]:
             return False
     return True
+
+
+def npm_accepts(spec: str, release: str) -> bool:
+    """Whether an npm range, such as `^1.2.3 || >=4 <6`, includes a version."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", release):
+        # Only a range that names a prerelease of the same version accepts one.
+        same = rf"([~^=]|>=)?({re.escape(release.split('-')[0])}-[\w.-]+)"
+        named = filter(None, (re.fullmatch(same, choice.strip()) for choice in spec.split("||")))
+        return any(
+            release == match[2]
+            or (match[1] in ("~", "^", ">=") and order(release) > order(match[2]))
+            for match in named
+        )
+    found = tuple(map(int, release.split(".")))
+    for choice in spec.replace("~>", "~").split("||"):
+        choice = re.sub(r"(\S+)\s+-\s+(\S+)", r">=\1 <=\2", choice)
+        clauses = re.sub(r"([<>=~^])\s+", r"\1", choice).split() or ["*"]
+        if all(_clause_accepts(clause, found) for clause in clauses):
+            return True
+    return False
+
+
+def _clause_accepts(clause: str, found: tuple[int, ...]) -> bool:
+    """One part of an npm range, such as `>=4` or `^1.2`. A missing number means any."""
+    forms = (
+        r"\d+\.\d+\.\d+(-[\w.-]+)?(?:\+[\w.-]+)?"  # 1.2.3 and 1.2.3-rc.1
+        r"|\d+\.\d+(?:\.[xX*])?"  # 1.2 and 1.2.x
+        r"|(?:\d+|[xX*])(?:\.[xX*]){0,2}"  # 1, 1.x and *
+    )
+    match = re.fullmatch(rf"([~^]|[<>]?=?)v?({forms})", clause)
+    if not match:
+        return False
+    sign, prerelease = match[1], match[3]
+    given = [int(n) for n in re.match(r"[\d.]*", match[2])[0].split(".") if n]
+    if not given:
+        return sign not in ("<", ">")
+
+    def after(place: int) -> tuple[int, ...]:
+        return (*given[:place], given[place] + 1, 0, 0)[:3]
+
+    last = len(given) - 1
+    low = (*given, 0, 0)[:3]
+    end = low if prerelease else after(last)
+    if sign == "~":
+        end = after(min(1, last))
+    elif sign == "^":
+        end = after(next((place for place, n in enumerate(given) if n), last))
+    if sign.startswith(">"):
+        return found >= (low if sign == ">=" else end)
+    if sign.startswith("<"):
+        return found < (end if sign == "<=" else low)
+    return low <= found < end
 
 
 def line(ecosystem: str, text: str) -> str:
@@ -164,13 +221,16 @@ def _split_key(key: str) -> tuple[str, str]:
 def npm_sections(text: str) -> list[tuple[str, str]]:
     """Each line that starts in the first column, with the text below it."""
     above, *parts = re.split(r"^(\S.*)$", text, flags=re.M)
-    if above or not all(map(str.isprintable, text.split("\n"))):
+    if above or CONTROL.search(text):
         raise FactoryError(f"{NPM_LOCK} has text in an unknown form")
     sections = list(zip(parts[::2], parts[1::2], strict=True))
     for title, body in sections:
-        deepest = 2
+        deepest, message = 2, False
         for raw in filter(None, body.split("\n")) if title in NPM_LINES else ():
             indent = len(raw) - len(raw.lstrip(" "))
+            if message and indent >= 6:
+                continue
+            message = raw.startswith("    deprecated: |")
             form = NPM_LINES[title].get(indent)
             if not form or indent > deepest or not re.fullmatch(form, raw[indent:]):
                 raise FactoryError(f"{NPM_LOCK} has a line in an unknown form: {raw[:80]!r}")
@@ -216,9 +276,7 @@ def npm_graph(text: str, title: str) -> dict[str, dict[str, str]]:
         for name, value in list(targets.items()):
             if not value:
                 raise FactoryError(f"{NPM_LOCK} has no version of {name} for {owner}")
-            if value.startswith("link:"):
-                del targets[name]
-            elif "@" not in value.split("(")[0].lstrip("@"):
+            if not value.startswith("link:") and "@" not in value.split("(")[0].lstrip("@"):
                 targets[name] = f"{name}@{value}"
     return graph
 
@@ -232,7 +290,7 @@ def npm_reachable(text: str, importer: str) -> set[tuple[str, str]]:
     seen: set[str] = set()
     while roots:
         node = roots.pop()
-        if node not in seen:
+        if node not in seen and not node.startswith("link:"):
             seen.add(node)
             roots.extend(graph[node].values())
     return {_split_key(node) for node in seen}
@@ -403,11 +461,11 @@ def fetch(url: str) -> dict:
     raise FactoryError(f"{url} could not be read: {reason}")
 
 
-def npm_release(name: str, release: str) -> tuple[str, str]:
-    """The integrity hash and publish time from the npm registry."""
+def npm_release(name: str, release: str) -> tuple[dict, str]:
+    """The manifest and publish time from the npm registry."""
     data = fetch(f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}")
     try:
-        return data["versions"][release]["dist"]["integrity"], data["time"][release]
+        return data["versions"][release], data["time"][release]
     except KeyError:
         raise FactoryError(f"{name} {release} is not in the npm registry") from None
 
@@ -446,15 +504,110 @@ def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
     return uploaded
 
 
-def npm_edges(text: str) -> dict[tuple[str, str], set[tuple[str, str]]]:
-    """Map each (owner, dependency) to the packages and release lines it resolves to."""
-    edges = defaultdict(set)
-    for title in ("importers:", "snapshots:"):
-        for owner, targets in npm_graph(text, title).items():
-            for name, target in targets.items():
-                package, release = _split_key(target)
-                edges[owner.split("(")[0], name].add((package, line("npm", release)))
-    return edges
+def npm_systems(body: str) -> dict[str, set[str]]:
+    """The Node versions, systems and processors that a package's entry says it supports."""
+    parts = re.compile(r"(?:'[^']*'|[^,'])+")
+    return {
+        field: {part.strip(" ") for part in parts.findall(values)}
+        for field, values in re.findall(r"^    (engines|cpu|os|libc): .(.*).$", body, re.M)
+    }
+
+
+def npm_listed_systems(manifest: dict) -> dict[str, set[str]]:
+    """The same from npm, with quotes where pnpm writes them, because quotes change the meaning."""
+
+    def text(value: str) -> str:
+        plain = r"(?![\d_]*\.?[\d_]*$)[\w^~.<](?:[\w.^~<>=|*+/ -]*[\w.^~<>=|*+/-])?"
+        return value if re.fullmatch(plain, value) else f"'{value}'"
+
+    listed = {field: set(map(text, manifest.get(field) or ())) for field in ("cpu", "os", "libc")}
+    engines = manifest.get("engines") or {}
+    listed["engines"] = {f"{text(n)}: {text(spec)}" for n, spec in engines.items() if spec != "*"}
+    return listed
+
+
+def npm_follows(target: str, then: str) -> bool:
+    """Whether a dependency kept its version, or moved forward within its major version."""
+    if target.startswith("link:") or then.startswith("link:"):
+        return target == then
+    (package, release), (old_package, old_release) = _split_key(target), _split_key(then)
+    if package != old_package or line("npm", release) != line("npm", old_release):
+        return False
+    return release == old_release or order(release) > order(old_release)
+
+
+def npm_needs(key: str) -> tuple[dict[str, list[str]], set[str], set[str]]:
+    """What a release asks for on npm: ranges by name, peers, and the names it must have."""
+    manifest, _ = npm_release(*_split_key(key))
+
+    def field(name: str) -> dict:
+        return manifest.get(name) or {}
+
+    own, optional = field("dependencies"), field("optionalDependencies")
+    ranges = {name: [f[name] for f in (own, optional) if name in f] for name in {**own, **optional}}
+    about = field("peerDependenciesMeta")
+    peers = {*field("peerDependencies"), *about} - ranges.keys()
+    bundled = field("bundleDependencies") or field("bundledDependencies")
+    may_lack = {*optional, *(own if bundled is True else bundled)}
+    may_lack |= {name for name in about if about[name].get("optional")}
+    return ranges, peers, {*own, *field("peerDependencies")} - may_lack
+
+
+def npm_matches(name: str, spec: str, target: str, overrides: dict[str, list[str]]) -> bool:
+    """Whether a locked dependency is what a manifest asks for, or what an override replaces it with."""
+    package, release = _split_key(target)
+    alias = re.fullmatch(rf"npm:({_NPM})(?:@(.*))?", spec)
+    wanted, spec = (alias[1], alias[2] or "*") if alias else (name, spec)
+    return package == wanted and any(npm_accepts(r, release) for r in (spec, *overrides[package]))
+
+
+def check_dependencies(before: str, after: str) -> None:
+    """Walk both lockfiles side by side, from the apps down.
+
+    A lockfile also decides which copy of a package loads where, so a real package in the
+    wrong place could still move an app to another major version. Every dependency must keep
+    its version or move forward within its major version. Where that cannot be compared,
+    because the package that needs it is new or changed, it must be what npm lists.
+    """
+    old_apps, new_apps = (npm_graph(text, "importers:") for text in (before, after))
+    names = [{app: needs.keys() for app, needs in g.items()} for g in (old_apps, new_apps)]
+    if names[0] != names[1]:
+        raise FactoryError(f"{NPM_LOCK} changes which packages the apps ask for")
+    old = {**npm_graph(before, "snapshots:"), **old_apps}
+    new = {**npm_graph(after, "snapshots:"), **new_apps}
+    overrides = defaultdict(list)
+    for raw in filter(None, dict(npm_sections(after)).get("overrides:", "").split("\n")):
+        selector, _, spec = raw.strip().rpartition(": ")
+        overrides[_split_key(selector.strip("'"))[0]].append(spec.strip("'"))
+
+    pairs: list[tuple[str, str | None]] = [(app, app) for app in new_apps]
+    seen = set()
+    while pairs:
+        now, was = pair = pairs.pop()
+        if pair in seen or now.startswith("link:"):
+            continue
+        seen.add(pair)
+        needs, had = new[now], old[was] if was else {}
+        owner = now.split("(")[0]
+        changed = was is None or owner != was.split("(")[0]
+        if changed or needs.keys() != had.keys():
+            ranges, peers, required = npm_needs(owner)
+            if missing := required - needs.keys():
+                raise FactoryError(f"{owner} is locked without {min(missing)}, which it needs")
+        for name, target in needs.items():
+            then, locked_as = had.get(name), target.split("(")[0]
+            follows = then is not None and npm_follows(target, then)
+            # Peers, and needs that pnpm adds to old packages itself, have no version on npm.
+            if then and (not changed or name not in ranges):
+                if not follows:
+                    was_as = then.split("(")[0]
+                    raise FactoryError(f"{owner} moves {name} from {was_as} to {locked_as}")
+            elif not any(npm_matches(name, r, target, overrides) for r in ranges.get(name, ())):
+                if name not in peers or _split_key(target)[0] != name:
+                    raise FactoryError(
+                        f"{owner} gets {locked_as} as {name}, which npm does not list"
+                    )
+            pairs.append((target, then if follows else target if target in old else None))
 
 
 def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
@@ -471,12 +624,10 @@ def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
     if {key.split("(")[0] for key in snapshots} != set(npm_entries(after)):
         raise FactoryError(f"{NPM_LOCK} has packages and snapshots that do not match")
     for owner, targets in [*npm_graph(after, "importers:").items(), *snapshots.items()]:
-        if missing := set(targets.values()) - set(snapshots):
+        needed = {target for target in targets.values() if not target.startswith("link:")}
+        if missing := needed - set(snapshots):
             raise FactoryError(f"{owner} depends on {min(missing)}, which is not locked")
-    edges = npm_edges(before)
-    for (owner, name), lines in npm_edges(after).items():
-        if (owner, name) in edges and not lines <= edges[owner, name]:
-            raise FactoryError(f"{owner} moves {name} to another major version")
+    check_dependencies(before, after)
     entries, published = npm_entries(before), {}
     for key, body in npm_entries(after).items():
         if entries.get(key) == body:
@@ -485,9 +636,13 @@ def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
         found = re.match(r"    resolution: \{integrity: (sha512-[A-Za-z0-9+/]{86}==)\}(\n|$)", body)
         if key != f"{name}@{release}" or not found or body.count("\n    resolution:"):
             raise FactoryError(f"{key} is locked in an unknown form")
-        integrity, when = npm_release(name, release)
-        if found[1] != integrity:
+        manifest, when = npm_release(name, release)
+        if found[1] != manifest["dist"].get("integrity"):
             raise FactoryError(f"{key} does not have the hash that npm lists for it")
+        # pnpm skips an optional package that does not support this system, and then another copy
+        # can load. It does not always write `libc`, and a missing line skips nothing.
+        if not npm_systems(body).items() <= npm_listed_systems(manifest).items():
+            raise FactoryError(f"{key} does not have the engines and systems that npm lists for it")
         published[name, release] = when
     return published
 
@@ -574,7 +729,7 @@ def resolve(plan: dict, min_age_days: int) -> dict:
             write_files(raise_floors(unit, before))
             regenerate(unit, min_age_days)
             reasons = problems([unit], before, read_files(), min_age_days)
-        except (FactoryError, OSError, LookupError, ValueError) as error:
+        except Exception as error:  # Registry data can be in any form.
             reasons = [str(error) or type(error).__name__]
         if reasons:
             write_files(before)

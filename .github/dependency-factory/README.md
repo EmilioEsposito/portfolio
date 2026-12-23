@@ -16,6 +16,7 @@ opens an issue.
 | For npm, the web app uses the package | CI builds and tests the web app. Nothing in CI builds the mobile app |
 | Every new version is at least 3 days old, by the registry's date | Malicious releases are usually found and removed within days |
 | Every new or changed package has the hash that npm or PyPI lists for that version, and every line of the npm lockfile is in a form that pnpm writes | A lockfile can keep a version number and point at other code |
+| In the npm lockfile, each package keeps its dependencies in their major versions, or gets what npm lists for its new version. It supports the systems that npm says it does | The lockfile also decides which copy of a package loads where. A real package in the wrong place, or one that pnpm skips, can move an app to another major version |
 | No new dependency, and nothing moves to another major version or back to an older one | These are how a bad release, or an old vulnerability, gets in |
 | No vulnerable version is left in the lockfile | A resolver can keep an old copy for one Python version, which looks fixed and is not |
 | The required checks pass on the pull request | GitHub refuses the merge without them |
@@ -34,6 +35,13 @@ opens an issue.
 
 The resolve job reads whatever the registries send, so it cannot write, and the land job
 treats its lockfiles as hostile. The land job never runs a package manager.
+
+The checks leave two gaps. For npm, they do not check whether an optional peer should be there,
+because pnpm adds and drops these itself, or the version of a peer that a package did not have
+before. For Python, they do not check each package's list of dependencies, which decides what
+is installed and in which locked version. Someone who controlled the resolve job could use
+these to pick another version that is already locked, or to leave a package out, but not to
+bring in other code. The tests run on the result.
 
 These pull requests get no preview, because nobody opens one.
 

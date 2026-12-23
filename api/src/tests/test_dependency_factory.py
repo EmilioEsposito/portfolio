@@ -4,6 +4,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,23 @@ constraint-dependencies = [
     "pylib-extra>=3.0.0",
 ]
 """
+
+
+# What each made-up package asks for on npm.
+NEEDS = {
+    "@scope/tool": {"dependencies": {"webby": "^1.0.0"}},
+    "parent": {"dependencies": {"mobile": ">=2"}},
+    "kit": {
+        "dependencies": {"part": "^1.0.0", "bundled": "*", "text": "npm:part@^1.0.0"},
+        "bundleDependencies": ["bundled"],
+        "peerDependencies": {"host": "*"},
+        "peerDependenciesMeta": {"helper": {"optional": True}},
+        "engines": {"pnpm": ">=9", "node": ">=18, <99", "npm": "*"},
+        "os": ["linux", "!win32"],
+        "libc": ["glibc"],
+    },
+    "box": {"dependencies": {"part": "^2.0.0", "kit": "^1.0.0"}},
+}
 
 
 def integrity(name: str, release: str) -> str:
@@ -142,8 +160,11 @@ def published(monkeypatch, tmp_path):
         if url.startswith("https://registry.npmjs.org/"):
             name = url.removeprefix("https://registry.npmjs.org/").replace("%2F", "/")
             releases = ("1.0.0", "1.3.0", "1.4.1", "1.4.4", "2.0.0", "3.0.0", "5.0.0")
+            needs = NEEDS.get(name, {})
             return {
-                "versions": {r: {"dist": {"integrity": integrity(name, r)}} for r in releases},
+                "versions": {
+                    r: {"dist": {"integrity": integrity(name, r)}, **needs} for r in releases
+                },
                 "time": dict.fromkeys(releases, dates.get(name, OLD)),
             }
         name, release = url.removeprefix("https://pypi.org/pypi/").split("/")[:2]
@@ -291,9 +312,9 @@ def test_a_clean_update_has_no_problems():
     [
         (npm_lock("1.4.1"), "still locks webby 1.4.1"),
         (npm_lock("1.4.4", extra="surprise"), "adds a new dependency, surprise"),
-        (npm_lock("1.4.4", mobile="3.0.0"), "parent@1.0.0 moves mobile to another major version"),
+        (npm_lock("1.4.4", mobile="3.0.0"), "parent@1.0.0 moves mobile from mobile@2.0.0"),
         (npm_lock("1.4.4", "3.0.0", parent="1.3.0"), "moves mobile to a new major version"),
-        (npm_lock("1.3.0"), "moves webby back to an older version"),
+        (npm_lock("1.3.0"), "moves webby from webby@1.4.1 to webby@1.3.0"),
     ],
 )
 def test_an_unwanted_npm_change_is_refused(lock, reason):
@@ -334,6 +355,18 @@ TOOL = f"{{integrity: {integrity('@scope/tool', '5.0.0')}}}"
         ("      mobile: 2.0.0", "      mobile: &x 2.0.0"),
         ("      mobile: 2.0.0", "      mobile:: 2.0.0"),
         ("        version: 5.0.0\n", ""),
+        # A path here would replace what another package loads.
+        (
+            "      mobile: 2.0.0",
+            "      ../../tool/node_modules/webby: mobile@2.0.0\n      mobile: 2.0.0",
+        ),
+        ("      mobile: 2.0.0", "      mobile: link:../webby"),
+        # Only the lines of the message itself may have any form.
+        (f"{TOOL}\n", f"{TOOL}\n    deprecated: |-\n      old\n  evil@1.0.0:\n    hasBin: true\n"),
+        (f"{TOOL}\n", f"{TOOL}\n    deprecated: |-\n      old\n    resolution: {{tarball: x}}\n"),
+        (f"{TOOL}\n", f"{TOOL}\n    deprecated: |-\n     old\n"),
+        (f"{TOOL}\n", f"{TOOL}\n    deprecated: old\u2028    hasBin: true\n"),
+        (f"{TOOL}\n", f"{TOOL}\n    hasBin: |-\n      true\n"),
     ],
 )
 def test_a_crafted_npm_lockfile_is_refused(old, new):
@@ -363,16 +396,174 @@ def test_a_crafted_uv_lockfile_is_refused(old, new, release):
         check(files(**{"uv.lock": lock}), alert("pylib", "1.2.0", path="uv.lock"))
 
 
-def test_a_dependency_cannot_move_to_another_locked_major_version():
-    def lock(wanted):
-        extra = f"  webby@2.0.0:\n    resolution: {{integrity: {integrity('webby', '2.0.0')}}}\n"
-        text = npm_lock("1.4.4").replace("\nsnapshots:\n", f"\n{extra}\nsnapshots:\n")
-        text += "\n  webby@2.0.0: {}\n"
-        return text.replace("      webby: 1.4.4", f"      webby: {wanted}")
+@pytest.mark.parametrize(
+    "message",
+    [
+        "moved",
+        "'it''s old'",
+        '"tab\\there"',
+        "< 24.15.0 is no longer supported",
+        "(old) use another",
+        "\N{POLICE CARS REVOLVING LIGHT} use\N{ZERO WIDTH SPACE} another",
+        "|-\n      Two lines:\n\n        evil@1.0.0: {}\n      resolution: x",
+        "|2-\n        starts with spaces\n      snapshots:",
+    ],
+)
+def test_any_deprecation_message_is_accepted(message):
+    """npm authors write these, and pnpm copies a new one into the lockfile at any time."""
+    lock = npm_lock("1.4.4").replace(f"{TOOL}\n", f"{TOOL}\n    deprecated: {message}\n")
+    assert yaml.safe_load(lock)["packages"].keys() == factory.npm_entries(lock).keys()
+    assert check(files(**{"pnpm-lock.yaml": lock})) == []
 
-    factory.check_npm(lock("1.4.4"), lock("1.4.4"))
-    with pytest.raises(factory.FactoryError, match="moves webby to another major version"):
-        factory.check_npm(lock("1.4.4"), lock("2.0.0"))
+
+@pytest.mark.parametrize(
+    ("spec", "release", "expected"),
+    [
+        ("^1.2.3", "1.9.0", True),
+        ("^1.2.3", "1.2.2", False),
+        ("^1.2.3", "2.0.0", False),
+        ("^0.2.3", "0.3.0", False),
+        ("^0.0.3", "0.0.4", False),
+        ("~1.2", "1.2.9", True),
+        ("~1.2", "1.3.0", False),
+        ("1.x || >= 3 <4", "3.9.9", True),
+        ("1.x || >= 3 <4", "2.0.0", False),
+        ("1.2 - 2.3", "2.3.9", True),
+        (">1.2", "1.2.9", False),
+        ("<=1.2", "1.2.9", True),
+        ("", "7.0.0", True),
+        ("*", "7.0.0", True),
+        ("1.0.0-rc.1", "1.0.0", False),
+        ("^1.0.0-beta.2", "1.0.0-beta.2", True),
+        ("^1.0.0-beta.2", "1.0.0-beta.10", True),
+        ("^1.0.0-beta.2", "1.0.0-beta.1", False),
+        ("^1.0.0-beta.2", "1.1.0-beta.3", False),
+        ("1.0.0-beta.2", "1.0.0-beta.3", False),
+        ("latest", "1.0.0", False),
+        ("1.x.3", "1.0.3", False),
+    ],
+)
+def test_npm_ranges(spec, release, expected):
+    assert factory.npm_accepts(spec, release) is expected
+
+
+APP = {"kit": "1.0.0(host@1.0.0)", "box": "1.0.0", "host": "1.0.0"}
+# npm does not list `added`. pnpm corrects some old packages with needs of its own.
+KIT = {"part": "1.0.0", "text": "part@1.0.0", "host": "1.0.0", "added": "2.0.0"}
+
+
+def without(name: str) -> dict:
+    return {need: target for need, target in KIT.items() if need != name}
+
+
+PACKAGES = {
+    "kit@1.0.0(host@1.0.0)": KIT,
+    "kit@1.0.0(host@2.0.0)": {**KIT, "host": "2.0.0"},
+    "box@1.0.0": {"part": "2.0.0", "kit": "1.0.0(host@2.0.0)"},
+    **{key: {} for key in ("part@1.0.0", "part@1.4.1", "part@2.0.0", "helper@3.0.0")},
+    **{key: {} for key in ("host@1.0.0", "host@2.0.0", "added@2.0.0", "added@3.0.0")},
+}
+
+
+def wired(app: dict, packages: dict, override="other@<2: ^2.0.0") -> str:
+    """A lockfile for one app, where each package has the given dependencies."""
+    entries = "".join(
+        f"  {key}:\n    resolution: {{integrity: {integrity(*key.split('@'))}}}\n"
+        for key in dict.fromkeys(key.split("(")[0] for key in packages)
+    )
+    snapshots = "".join(
+        f"  {key}:\n    dependencies:\n" + "".join(f"      {n}: {v}\n" for n, v in needs.items())
+        if needs
+        else f"  {key}: {{}}\n"
+        for key, needs in packages.items()
+    )
+    asked = "".join(
+        f"      {n}:\n        specifier: '*'\n        version: {v}\n" for n, v in app.items()
+    )
+    return (
+        f"lockfileVersion: '9.0'\noverrides:\n  {override}\n"
+        f"importers:\n  apps/web-react-router:\n    dependencies:\n{asked}"
+        f"packages:\n{entries}snapshots:\n{snapshots}"
+    )
+
+
+def upgraded(**needs) -> tuple[dict, dict]:
+    """The app gets a newer kit, with these dependencies."""
+    key = "1.3.0(host@1.0.0)"
+    return {"kit": key}, {f"kit@{key}": {**KIT, **needs}}
+
+
+@pytest.mark.parametrize(
+    ("app", "packages", "reason"),
+    [
+        # Every package here is real, and most are already locked. Only the wiring is wrong.
+        ({}, {"kit@1.0.0(host@1.0.0)": {**KIT, "part": "2.0.0"}}, "moves part from part@1.0.0"),
+        ({}, {"box@1.0.0": {"part": "2.0.0"}}, "box@1.0.0 is locked without kit"),
+        ({}, {"kit@1.0.0(host@1.0.0)": without("host")}, "kit@1.0.0 is locked without host"),
+        ({}, {"box@1.0.0": {**PACKAGES["box@1.0.0"], "host": "1.0.0"}}, "gets host@1.0.0 as host"),
+        ({"kit": "1.0.0(host@2.0.0)"}, {}, "kit@1.0.0 moves host from host@1.0.0 to host@2.0.0"),
+        ({"kit": "link:../kit"}, {}, "moves kit from kit@1.0.0 to link:../kit"),
+        ({"part": "1.0.0"}, {}, "changes which packages the apps ask for"),
+        (*upgraded(part="box@1.0.0"), "kit@1.3.0 gets box@1.0.0 as part"),
+        (*upgraded(part="2.0.0"), "kit@1.3.0 gets part@2.0.0 as part"),
+        (*upgraded(text="host@1.0.0"), "kit@1.3.0 gets host@1.0.0 as text"),
+        (*upgraded(host="2.0.0"), "kit@1.3.0 moves host from host@1.0.0 to host@2.0.0"),
+        (*upgraded(added="3.0.0"), "kit@1.3.0 moves added from added@2.0.0 to added@3.0.0"),
+    ],
+)
+def test_a_real_package_in_the_wrong_place_is_refused(app, packages, reason):
+    after = wired({**APP, **app}, {**PACKAGES, **packages})
+    with pytest.raises(factory.FactoryError, match=re.escape(reason)):
+        factory.check_npm(wired(APP, PACKAGES), after)
+
+
+@pytest.mark.parametrize(
+    ("app", "packages", "override"),
+    [
+        (*upgraded(), None),
+        (*upgraded(part="1.4.1", text="part@1.4.1"), None),
+        (*upgraded(part="2.0.0"), "part@<2: ^2.0.0"),
+        ({}, {"kit@1.0.0(host@1.0.0)": {**KIT, "helper": "3.0.0"}}, None),
+    ],
+)
+def test_a_package_can_have_what_npm_lists_for_it(app, packages, override):
+    options = {"override": override} if override else {}
+    after = wired({**APP, **app}, {**PACKAGES, **packages}, **options)
+    factory.check_npm(wired(APP, PACKAGES, **options), after)
+
+
+def test_an_optional_peer_can_go():
+    helped = {**PACKAGES, "kit@1.0.0(host@1.0.0)": {**KIT, "helper": "3.0.0"}}
+    factory.check_npm(wired(APP, helped), wired(APP, PACKAGES))
+
+
+@pytest.mark.parametrize(
+    ("lines", "accepted"),
+    [
+        (["engines: {node: '>=18, <99', pnpm: '>=9'}", "os: [linux, '!win32']"], True),
+        (["engines: {pnpm: '>=9', node: '>=18, <99'}", "libc: [glibc]"], True),
+        (["engines: {node: '>=18, <99'}"], False),
+        (["engines: {node: '>=99'}"], False),
+        (["os: [win32]"], False),
+        # pnpm reads a quote inside a word, or a wide space, as part of the name.
+        (["os: [lin'u'x, '!win32']"], False),
+        (["os: [\N{IDEOGRAPHIC SPACE}linux, '!win32']"], False),
+        (["os: [linux, !win32]"], False),
+        (["cpu: [arm]"], False),
+    ],
+)
+def test_a_package_cannot_claim_other_systems_than_npm_lists(lines, accepted):
+    """pnpm skips an optional package that does not support this system, so another copy loads."""
+    app, packages = upgraded()
+    after = wired({**APP, **app}, {**PACKAGES, **packages})
+    entry = f"  kit@1.3.0:\n    resolution: {{integrity: {integrity('kit', '1.3.0')}}}\n"
+    assert entry in after
+    after = after.replace(entry, entry + "".join(f"    {line}\n" for line in lines))
+    if accepted:
+        factory.check_npm(wired(APP, PACKAGES), after)
+    else:
+        with pytest.raises(factory.FactoryError, match="engines and systems that npm lists"):
+            factory.check_npm(wired(APP, PACKAGES), after)
 
 
 def test_a_release_must_age_before_it_lands(published):
@@ -382,6 +573,11 @@ def test_a_release_must_age_before_it_lands(published):
     # The lockfile itself claims an old date. Only PyPI's date counts.
     fresh = files(**{"uv.lock": uv_lock("1.2.0")})
     assert "less than 3 days old" in check(fresh, alert("pylib", "1.2.0", path="uv.lock"))[0]
+
+
+def test_a_python_package_cannot_go_back_to_an_older_version():
+    found = factory.problems([], files(**{"uv.lock": uv_lock("1.2.0")}), files(), 3)
+    assert found == ["uv.lock moves pylib back to an older version"]
 
 
 def test_versions_sort_with_prereleases_first():
