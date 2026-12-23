@@ -34,6 +34,8 @@ env:
   PACKAGES: ${{ inputs.packages }}
   ONE_AT_A_TIME: ${{ inputs.one_at_a_time && '--one-at-a-time' || '' }}
   MIN_AGE_DAYS: ${{ inputs.min_age_days || '3' }}
+  # With the agent on, an update that needs a code change goes to it: .github/factory-agent
+  AGENT_IS_ON: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID != '' }}
 
 jobs:
   plan:
@@ -43,7 +45,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: write # start the agent on an update that needs a code change
       contents: read
+      pull-requests: read # see whether its last pull request is still open
       vulnerability-alerts: read
     outputs:
       routine: ${{ steps.plan.outputs.routine }}
@@ -123,7 +127,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      actions: write # read the Tests run and start a follow-up run
+      actions: write # read the Tests run and start a follow-up run or the agent
       contents: read
       issues: write # ask for help when an update cannot land
       pull-requests: read

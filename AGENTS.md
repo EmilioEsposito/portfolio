@@ -100,4 +100,5 @@ unrelated staged provider changes.
 
 The [dependency factory](.github/dependency-factory/README.md) opens and merges routine
 security updates as its own bot, without a human review. Leave those updates to it, and keep
-its rules strict: the tests are the only review its changes get.
+its rules strict: the tests are the only review its changes get. Updates that need a code
+change go to the [factory agent](.github/factory-agent/README.md), and a person reviews those.

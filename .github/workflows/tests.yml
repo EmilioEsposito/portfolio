@@ -22,7 +22,8 @@ jobs:
       github.event.pull_request.base.ref == 'main' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.ref != 'dev' &&
-      !startsWith(github.event.pull_request.head.ref, 'dependency-factory/')
+      !startsWith(github.event.pull_request.head.ref, 'dependency-factory/') &&
+      !startsWith(github.event.pull_request.head.ref, 'factory-agent/')
     runs-on: ubuntu-latest
     timeout-minutes: 13
     permissions:

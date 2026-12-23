@@ -5,8 +5,9 @@ Dependabot alerts: it opens a pull request as its own bot, merges it when CI pas
 deploys it. Nobody reviews the change. That is safe only for updates that the tests can
 judge, so everything else is left alone and listed in the run's summary.
 
-It is a script, with no AI model. An update that needs a code change fails its tests and
-opens an issue.
+It is a script, with no AI model. When an update needs a code change, it asks the
+[factory agent](../factory-agent/README.md), whose pull requests a person reviews. The agent has
+its own switch. While it is off, those updates are left to a person.
 
 ## What it lands
 
@@ -25,14 +26,16 @@ opens an issue.
 ## How a run works
 
 1. **Plan** reads the alerts and applies the rules above. The later jobs work on the same
-   commit and check that the plan has not changed.
+   commit and check that the plan has not changed. When nothing is routine, it gives the agent one
+   update that needs a new major version, the most severe first.
 2. **Resolve** raises the version floors in `pnpm-workspace.yaml` or `pyproject.toml` and
    regenerates the lockfiles, one package at a time. A package that breaks a rule is rolled
    back, and the others continue.
 3. **Land** writes the floors again itself, repeats the checks against the registries, opens
    the pull request, and merges it when Tests pass. If a group fails, it closes the pull
-   request and starts a new run that tries each package alone. If `main` moved, it stops and
-   leaves the work to the next run. Then it waits for Railway to report both services.
+   request and starts a new run that tries each package alone. A package that fails alone goes to
+   the agent. If `main` moved, it stops and leaves the work to the next run. Then it waits for
+   Railway to report both services.
 
 The resolve job reads whatever the registries send, so it cannot write to the repository or to
 the cache that Tests reads, and the land job treats its lockfiles as hostile. The land job
@@ -77,7 +80,7 @@ token towards the required checks. The App is not an administrator, so it cannot
   change its version, including the update of another package.
 - **Run it now:** `gh workflow run dependency_factory.yml`. Add `-f packages="npm:vite"` for one
   package, or `-f min_age_days=0` for a fix that cannot wait 3 days.
-- **When an update cannot land**, it opens an issue named "Dependency factory needs help",
+- **When an update cannot land**, it opens an issue named "Software factory needs help",
   assigned to the repository owner, or comments on the open one. The issue has the reason
   and a link to the run.
 
