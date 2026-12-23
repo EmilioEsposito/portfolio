@@ -1,0 +1,18 @@
+# Which changes by the factory's bots need the owner. The owner's own pull requests need nobody.
+#
+# GitHub asks for @EmilioEsposito's approval of every file, except for the lines below that name
+# nobody. The last line that matches a file counts, so a new folder needs the owner by default.
+*                                             @EmilioEsposito
+
+# Versions. The factory checks each package itself, and asks the owner about other settings in here.
+/pnpm-lock.yaml
+/pnpm-workspace.yaml
+/package.json
+/apps/web-react-router/package.json
+/uv.lock
+/pyproject.toml
+/apps/sernia_mcp/uv.lock
+/apps/sernia_mcp/pyproject.toml
+
+# Think twice before adding more. Coding agents follow the guides in docs, and the code of every
+# site runs in the same web server as the staff pages.

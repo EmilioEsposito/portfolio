@@ -1,6 +1,6 @@
 name: Factory agent
 
-# Gives one task to an AI agent and opens its change as a pull request for a person to review.
+# Takes one task to a merged pull request. One AI agent does the work and another one reviews it.
 # It stays off until the ANTHROPIC_FEDERATION_RULE_ID variable is set.
 # How it works, what it costs and how to stop it: .github/factory-agent/README.md
 on:
@@ -15,11 +15,12 @@ on:
         type: string
         required: true
 
-# The dependency factory reads these names to see which tasks the agent has had.
+# The dependency factory reads these names to see which tasks the agents have had.
 run-name: ${{ inputs.title }}
 
 concurrency:
   group: factory-agent
+  queue: max # tasks wait for each other, where GitHub would keep only the newest one
   cancel-in-progress: false
 
 permissions: {}
@@ -28,16 +29,23 @@ permissions: {}
 cache-mode: none
 
 jobs:
-  # Starts the agent, waits for it, and saves its change. The agent itself runs at Anthropic.
-  work:
+  # Holds the keys of both bots, so it never runs what an agent wrote. The agents work in
+  # Anthropic's cloud, and this job tells them what to do and waits.
+  task:
     if: >-
       github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
       && vars.ANTHROPIC_FEDERATION_RULE_ID != '' && vars.FACTORY_APP_CLIENT_ID != ''
+      && vars.REVIEWER_APP_CLIENT_ID != ''
+    environment: factory # holds the keys, and only main can use it
     runs-on: ubuntu-latest
-    timeout-minutes: 140
+    timeout-minutes: 350
     permissions:
+      actions: read # read the Tests run and its log
       contents: read
       id-token: write # prove to Anthropic which workflow this is, instead of an API key
+      issues: write # ask for help when something breaks
+      pull-requests: read
+      statuses: read # read Railway's deploy result
     steps:
       - uses: actions/checkout@v5
         with:
@@ -55,60 +63,27 @@ jobs:
           sudo sh apps/sernia_mcp/trust/distrust-emsign.sh
           sh apps/sernia_mcp/trust/bootstrap-pip.sh python
           python apps/sernia_mcp/trust/check_python_trust.py --require-uv
-      - env:
+      - run: uv sync --locked --only-group factory-agent # before the step that has the keys
+      - id: task
+        timeout-minutes: 330 # below the job's limit, so that the last step can still run
+        env:
           TITLE: ${{ inputs.title }}
           TASK: ${{ inputs.task }}
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_APP_CLIENT_ID: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          REVIEWER_APP_CLIENT_ID: ${{ vars.REVIEWER_APP_CLIENT_ID }}
+          REVIEWER_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
-        run: >-
-          uv run --locked --only-group factory-agent
-          python .github/factory-agent/agent.py work --folder change
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }} # work that is already paid for survives an error after it
-        with:
-          name: change
-          path: change
-          retention-days: 14
-
-  # Holds the bot's key, so it installs nothing and runs nothing that the agent wrote.
-  open:
-    needs: work
-    # Also after a failed work job, so the failure is reported, but never after a cancel.
-    if: ${{ !cancelled() && needs.work.result != 'skipped' }}
-    environment: factory # holds the bot's key, and only main can use it
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: write # ask for help when there is no change to open
-    steps:
-      # GitHub does not run required checks for a pull request opened with the workflow token.
-      - uses: actions/create-github-app-token@v3
-        id: app
-        with:
-          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
-          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-      - uses: actions/checkout@v5
-        with:
-          token: ${{ steps.app.outputs.token }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-      - uses: actions/download-artifact@v4
-        with:
-          name: change
-          path: change
-        continue-on-error: true # the script reports a missing change
-      - env:
+          FACTORY_AGENT_MERGES: ${{ vars.FACTORY_AGENT_MERGES }}
+        run: uv run --no-sync python .github/factory-agent/run.py
+      # Nobody watches these runs, so a failure opens an issue.
+      - if: ${{ failure() }}
+        env:
           TITLE: ${{ inputs.title }}
+          REASON: ${{ steps.task.outputs.reason || 'the run stopped early' }}
           GH_TOKEN: ${{ github.token }}
-          APP_TOKEN: ${{ steps.app.outputs.token }}
-          APP_SLUG: ${{ steps.app.outputs.app-slug }}
-        run: |
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
-          python .github/factory-agent/agent.py open --folder change
+        run: python .github/factory-agent/run.py --failed
