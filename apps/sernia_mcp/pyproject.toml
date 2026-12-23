@@ -10,7 +10,7 @@ name = "sernia-mcp"
 version = "0.1.0"
 description = "MCP server exposing Sernia Capital tools (Quo SMS, Gmail, ClickUp, workspace memory) to remote AI harnesses."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     "fastmcp[apps]>=4.1.3,<5",
     "uvicorn>=0.30",
@@ -46,6 +46,7 @@ constraint-dependencies = [
     "pytest>=9.0.3",
     "authlib>=1.9.1",
     "docutils>=0.23.1",
+    "soupsieve>=4.0",
 ]
 
 [tool.pytest.ini_options]
