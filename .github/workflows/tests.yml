@@ -230,7 +230,8 @@ jobs:
           python apps/sernia_mcp/trust/check_python_trust.py --require-uv
 
       # `--locked` does not notice when uv.lock leaves out a package that pyproject.toml lists, and
-      # the dev group can hide it.
+      # the dev group can hide it. The check does not know `override-dependencies`: an override that
+      # goes past a package's own limit would fail here.
       - name: Check that production gets every package it needs
         run: |
           uv sync --locked --no-dev -p 3.11

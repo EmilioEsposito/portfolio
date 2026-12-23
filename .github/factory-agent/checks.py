@@ -182,6 +182,10 @@ def check_lockfile(
             gone, added = had[package] - needs[package], needs[package] - had[package]
             moves += [f"{package} no longer needs {need}" for need in sorted(gone)]
             moves += [f"{package} now needs {need}" for need in sorted(added)]
+            # Tests cannot notice that a package is missing if only an extra asks for it.
+            left_out = {n.split()[0] for n in gone} - {n.split()[0] for n in needs[package]}
+            if left_out and all(package != name for name, _ in changed):
+                waiting.append(("it leaves out what a package needs", package))
     return refused, moves, waiting
 
 

@@ -33,7 +33,8 @@ Look for what the tests and that program cannot show:
   right and the old test was not.
 - **The lockfiles.** The task needs each package that is new, and explains each one that goes to an
   older version. The program did not compare with PyPI what each Python package needs. If one keeps
-  its version but needs something else than before, there has to be a reason, such as an extra.
+  its version but needs something else than before, there has to be a reason, such as an extra. uv
+  itself rewrites versions and conditions here, for example when it locks a package twice.
 - **Sign-in, approvals and messages.** The owner decides about every change to how people sign in,
   to what needs a person's approval, or to what is sent to people. That includes a package that does
   one of these.

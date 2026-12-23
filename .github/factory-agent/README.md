@@ -59,7 +59,7 @@ it to branches of the factory.
 | --- | --- |
 | Every file, except the ones that list versions, such as `package.json` and the lockfiles | [CODEOWNERS](../CODEOWNERS) |
 | Anything but a version in those files, such as a script, or a package that moves to the development list, which production does not install | [checks.py](checks.py), `settings` |
-| Packages that handle sign-in, approvals or messages, that are new here, or whose new version is only used outside the web app, such as in the mobile app | [checks.py](checks.py), `OWNERS_PACKAGE` and `check_lockfile` |
+| Packages that handle sign-in, approvals or messages, that are new here, that lose something they need, or whose new version is only used outside the web app, such as in the mobile app | [checks.py](checks.py), `OWNERS_PACKAGE` and `check_lockfile` |
 | What the reviewer wants a person to decide | [Its prompt](prompts/reviewer.md) |
 | Everything, until the repository variable `FACTORY_AGENT_MERGES` is `true` | `gh variable set FACTORY_AGENT_MERGES --body true` |
 
