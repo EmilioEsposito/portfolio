@@ -2806,6 +2806,9 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
 ]
+factory-agent = [
+    { name = "anthropic" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -2861,6 +2864,7 @@ dev = [
     { name = "pytest-xdist", specifier = "==3.8.0" },
     { name = "ruff", specifier = ">=0.15.20" },
 ]
+factory-agent = [{ name = "anthropic", specifier = ">=2.8.0" }]
 
 [[package]]
 name = "prefab-ui"
