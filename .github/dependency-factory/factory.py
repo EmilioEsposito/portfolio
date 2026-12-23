@@ -515,15 +515,17 @@ def ask_agent(repo: str, tasks: list[tuple[str, str]]) -> str | None:
     """
     if os.environ.get("AGENT_IS_ON") != "true" or not tasks:
         return None
+    # A stranger can give a branch in a fork any name, and a run that a pull request starts any
+    # title. So only our own branches count, and only runs that somebody started on purpose.
     since = (datetime.now(UTC) - timedelta(days=30)).date()
-    recent = ("--workflow", AGENT, "--created", f">={since}", "--limit", "100")
-    fields = ("--json", "displayTitle,status")
+    recent = ("--workflow", AGENT, "--event", "workflow_dispatch", "--created", f">={since}")
+    fields = ("--json", "displayTitle,status", "--limit", "100")
     runs = json.loads(run("gh", "run", "list", "--repo", repo, *recent, *fields))
     fields = ("--json", "headRefName,isCrossRepository", "--limit", "100")
     pulls = json.loads(run("gh", "pr", "list", "--repo", repo, *fields))
     waiting = any(
         pull["headRefName"].startswith("factory-agent/") and not pull["isCrossRepository"]
-        for pull in pulls  # a stranger can give a branch in a fork any name
+        for pull in pulls
     )
     if waiting or any(entry["status"] != "completed" for entry in runs):
         return None
@@ -751,8 +753,14 @@ def check_npm(before: str, after: str, routine: bool = True) -> dict[tuple[str, 
     snapshots = npm_graph(after, "snapshots:")
     if {key.split("(")[0] for key in snapshots} != set(npm_entries(after)):
         raise FactoryError(f"{NPM_LOCK} has packages and snapshots that do not match")
+    # pnpm installs any folder that a `link:` names, so an app keeps only the links it had.
+    had = npm_graph(before, "importers:")
     for owner, targets in [*npm_graph(after, "importers:").items(), *snapshots.items()]:
-        needed = {target for target in targets.values() if not target.startswith("link:")}
+        needed = {
+            target
+            for name, target in targets.items()
+            if not target.startswith("link:") or had.get(owner, {}).get(name) != target
+        }
         if missing := needed - set(snapshots):
             raise FactoryError(f"{owner} depends on {min(missing)}, which is not locked")
     if routine:

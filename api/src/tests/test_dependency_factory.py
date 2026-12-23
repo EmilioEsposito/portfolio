@@ -356,7 +356,10 @@ def test_the_agent_gets_one_new_task_at_a_time(monkeypatch, runs, pulls, started
 
     def run(*command):
         calls.append(command)
-        return json.dumps({"run": runs, "pr": pulls}.get(command[1]))
+        # Otherwise GitHub also lists the runs that a stranger's pull request started.
+        on_purpose = ("--event", "workflow_dispatch") in zip(command, command[1:], strict=False)
+        others = [] if on_purpose else [agent_run("a"), agent_run("b", "in_progress")]
+        return json.dumps({"run": runs + others, "pr": pulls}.get(command[1]))
 
     monkeypatch.setattr(factory, "run", run)
     assert factory.ask_agent("owner/repo", TASKS) is None
@@ -756,7 +759,7 @@ def upgraded(**needs) -> tuple[dict, dict]:
         ({}, {"kit@1.0.0(host@1.0.0)": without("native")}, "kit@1.0.0 is locked without native"),
         ({}, {"box@1.0.0": {**PACKAGES["box@1.0.0"], "host": "1.0.0"}}, "gets host@1.0.0 as host"),
         ({"kit": "1.0.0(host@2.0.0)"}, {}, "kit@1.0.0 moves host from host@1.0.0 to host@2.0.0"),
-        ({"kit": "link:../kit"}, {}, "moves kit from kit@1.0.0 to link:../kit"),
+        ({"kit": "link:../kit"}, {}, "depends on link:../kit, which is not locked"),
         ({"part": "1.0.0"}, {}, "changes which packages the apps ask for"),
         (*upgraded(part="box@1.0.0"), "kit@1.3.0 gets box@1.0.0 as part"),
         (*upgraded(part="2.0.0"), "kit@1.3.0 gets part@2.0.0 as part"),
@@ -769,6 +772,17 @@ def test_a_real_package_in_the_wrong_place_is_refused(app, packages, reason):
     after = wired({**APP, **app}, {**PACKAGES, **packages})
     with pytest.raises(factory.FactoryError, match=re.escape(reason)):
         factory.check_npm(wired(APP, PACKAGES), after)
+
+
+@pytest.mark.parametrize("routine", [True, False])
+def test_an_app_keeps_only_the_links_it_had(routine):
+    """pnpm installs any folder that a lockfile names, even in place of a package from npm."""
+    app = {**APP, "ui": "link:../ui"}
+    before = wired(app, PACKAGES)
+    assert factory.check_npm(before, before, routine) == {}
+    for changed in ({"ui": "link:../other"}, {"host": "link:../ui"}):
+        with pytest.raises(factory.FactoryError, match="which is not locked"):
+            factory.check_npm(before, wired({**app, **changed}, PACKAGES), routine)
 
 
 @pytest.mark.parametrize(

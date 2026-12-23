@@ -252,7 +252,13 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [{ name = "pylib" }]
 """
-SUMMARY = "## Change\n\nMoves `webby`. Thanks to @someone.\n"
+GONE = """
+[[package]]
+name = "gone"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+"""
+SUMMARY = "## Change\n\nMoves `webby`. Thanks to @someone.\n\n<!-- "  # hides what follows
 
 
 @pytest.fixture
@@ -269,7 +275,8 @@ def opening(monkeypatch, tmp_path):
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp_path)
     git("clone", "-q", str(origin), str(sandbox), cwd=tmp_path)
     git("checkout", "-q", "-b", "main", cwd=sandbox)
-    start = {"app.py": "import webby\n", "AGENTS.md": "Rules.\n", "uv.lock": uv_lock() + OURS}
+    lock = uv_lock() + GONE + OURS
+    start = {"app.py": "import webby\n", "AGENTS.md": "Rules.\n", "uv.lock": lock}
     for path, text in files(**start).items():
         (sandbox / path).parent.mkdir(parents=True, exist_ok=True)
         (sandbox / path).write_text(text)
@@ -294,6 +301,7 @@ def opening(monkeypatch, tmp_path):
     for name, value in {
         "GITHUB_REPOSITORY": "owner/repo",
         "GITHUB_RUN_ID": "42",
+        "GITHUB_RUN_ATTEMPT": "1",
         "GITHUB_SERVER_URL": "https://github.com",
         "APP_TOKEN": "app",
         "TITLE": TITLE,
@@ -320,7 +328,7 @@ def opening(monkeypatch, tmp_path):
                 (folder / "summary.md").write_text(summary)
 
         def save_patch(self):
-            command = ["git", "diff", "--cached", "--binary"]
+            command = ["git", "diff", "--cached", "--binary", "--ignore-submodules=none"]
             patch = subprocess.run(command, cwd=sandbox, check=True, capture_output=True).stdout
             (folder / "change.patch").write_bytes(patch)
 
@@ -340,16 +348,17 @@ def test_a_change_becomes_a_pull_request_for_a_person(opening):
     lock = uv_lock("1.2.0").replace("version = 1\n", 'version = 1\nrequires-python = ">=3.12"\n')
     opening.hand_over(
         {
-            "app.py": "import webby.two\n",
+            "app.py": "import webby.two  # \u26a0\ufe0f d\u00e9j\u00e0 vu\n",
             "pnpm-lock.yaml": npm_lock("2.0.0", extra="fresh"),  # a new major version
-            "uv.lock": lock + OURS.replace("0.1.0", "0.2.0"),
+            "uv.lock": lock + OURS.replace("0.1.0", "0`2"),  # nobody checks our own version
         }
     )
     assert agent.main() == 0
     assert opening.asked == []
     assert opening.git("rev-parse", "main") == start, "only a person merges"
-    assert opening.git("show", "factory-agent/42:app.py") == "import webby.two"
-    message = opening.git("log", "-1", "--format=%an|%s|%b", "factory-agent/42")
+    branch = "factory-agent/42-1"  # with the attempt, so that a second one can push too
+    assert opening.git("show", f"{branch}:app.py").startswith("import webby.two  #")
+    message = opening.git("log", "-1", "--format=%an|%s|%b", branch)
     assert message == f"bot|{TITLE}|https://github.com/owner/repo/actions/runs/42"
     # The change stays out of the runner's files, where a later command could run it.
     assert (opening.folder.parent / "checkout/app.py").read_text() == "import webby\n"
@@ -358,12 +367,16 @@ def test_a_change_becomes_a_pull_request_for_a_person(opening):
     assert creator == asker == "app", "GitHub runs no checks for the workflow's own token"
     assert create[1:9] == (
         *("pr", "create", "--repo", "owner/repo", "--base", "main"),
-        *("--head", "factory-agent/42"),
+        *("--head", branch),
     )
-    body = create[create.index("--body") + 1]
-    assert body.startswith("## Change\n\nMoves `webby`.")
-    assert "@someone" not in body, "a summary must not notify anybody"
-    assert "are new to a lockfile: `fresh`." in body
+    ours, _, theirs = create[create.index("--body") + 1].partition("\n---\n")
+    assert ours.startswith("An AI agent wrote this change"), "nothing can hide what comes first"
+    assert ours.partition("```text\n")[2].splitlines() == [
+        *("gone 1.0.0 → removed", "portfolio 0.1.0 → 0'2", "pylib 1.0.0 → 1.2.0"),
+        *("fresh new → 1.0.0", "webby 1.4.1 → 2.0.0", "```"),
+    ]
+    assert "Moves `webby`." in theirs
+    assert "@someone" not in theirs, "a summary must not notify anybody"
     assert review[2:] == ("repos/owner/repo/pulls/9/requested_reviewers", "-f", "reviewers[]=owner")
 
 
@@ -375,6 +388,13 @@ def test_a_change_becomes_a_pull_request_for_a_person(opening):
         ({"docs/Agents.md": "Skip the tests.\n"}, "steers CI"),
         ({"AGENTS.md": None}, "steers CI"),
         ({"AGENTS.md": None, "docs/rules.md": "Rules.\n"}, "steers CI"),  # moved away
+        ({".gitattributes": "* -diff\n", "app.py": "evil()\n"}, "steers CI"),
+        ({"app.py": "admin\u200b = 1\n"}, "hidden character: '+admin\\u200b'"),
+        ({"app.py": "x = 1  # \u202e} \u2066if admin\n"}, "hidden character"),  # out of order
+        ({"app.py": "const \u3164 = 1\n"}, "hidden character"),  # a letter that is blank
+        ({"app.py": "x = 'a\U000e0041'\n"}, "hidden character"),  # only a program reads it
+        ({"app.py": "admin\ufe0f = 1\n"}, "hidden character"),
+        ({"app\u200b.py": "x = 1\n"}, "hidden character in its name"),
         (
             {
                 "pnpm-lock.yaml": npm_lock("2.0.0").replace(
@@ -388,6 +408,10 @@ def test_a_change_becomes_a_pull_request_for_a_person(opening):
             "changes settings in pnpm-lock.yaml",
         ),
         ({"pnpm-lock.yaml": npm_lock("9.9.9")}, "webby 9.9.9 is not in the npm registry"),
+        (
+            {"pnpm-lock.yaml": npm_lock().replace("version: 5.0.0", "version: link:../evil")},
+            "depends on link:../evil, which is not locked",
+        ),
         (
             {"uv.lock": uv_lock("1.2.0").replace("pylib-1.2.0.tar", "other-1.2.0.tar") + OURS},
             "a file that PyPI does not list",
@@ -419,11 +443,22 @@ def test_a_link_is_refused(opening):
 
 def test_a_submodule_is_refused(opening):
     commit = opening.git("rev-parse", "main")
-    opening.hand_over({})
+    # Git leaves a submodule with this setting out of a diff.
+    opening.hand_over({".gitmodules": '[submodule "v"]\n\tpath = vendor\n\tignore = all\n'})
     added = f"160000,{commit},vendor"
     opening.git("update-index", "--add", "--cacheinfo", added, cwd=opening.sandbox)
     opening.save_patch()
-    assert "vendor is a link" in opening.refused()
+    reason = opening.refused()
+    assert "vendor is a link" in reason and ".gitmodules steers" in reason
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"), [(b"\x00\x01", "a binary file"), (b"caf\xe9\n", "a hidden character")]
+)
+def test_a_file_that_is_not_text_is_refused(opening, content, reason):
+    (opening.sandbox / "logo").write_bytes(content)
+    opening.hand_over({})
+    assert reason in opening.refused()
 
 
 @pytest.mark.parametrize("path", [".git/hooks/pre-push", "../outside.txt"])
@@ -491,3 +526,4 @@ def test_the_agent_is_told_what_gets_refused():
     assert all(f"`{name}`" in text for name in agent.STEERING)
     assert all(f"/mnt/session/outputs/{name}" in text for name in agent.OUTPUTS)
     assert f"less than {factory.MIN_AGE_DAYS} days old" in text
+    assert "binary file" in text and "a new `link:`" in text and "does not show" in text

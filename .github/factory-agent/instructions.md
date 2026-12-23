@@ -47,11 +47,16 @@ lockfile differently.
 
 The program refuses the whole change if it has any of these:
 
-- A change to `.github`, `.claude`, `.codex`, `.agents`, `.vscode`, `.mcp.json`, or any `AGENTS.md`
-  or `CLAUDE.md`. If the task needs one, describe it in the summary for a person to make.
-- A symbolic link or a submodule.
-- In a lockfile, a release that is less than 3 days old, or a package that is not from npm or PyPI.
+- A change to `.github`, `.claude`, `.codex`, `.agents`, `.vscode`, `.mcp.json`, `.gitattributes`,
+  `.gitmodules`, or any `AGENTS.md` or `CLAUDE.md`.
+- A symbolic link, a submodule, or a binary file such as an image.
+- A character that a page does not show, such as a zero-width space, in a line you add. In code,
+  write it as an escape.
+- In a lockfile, a release that is less than 3 days old, a package that is not from npm or PyPI, or
+  a new `link:` to a folder.
 - Different settings at the top of `pnpm-lock.yaml`.
+
+If the task needs one of these, leave it out and describe it in the summary for a person to make.
 
 # Hand over
 

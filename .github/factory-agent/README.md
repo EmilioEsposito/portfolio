@@ -34,10 +34,12 @@ to give it orders (prompt injection). So nothing here depends on the agent behav
 - It has nothing to steal. The repository is public, and its container holds no credentials.
 - Anthropic checks each command and edit, and can refuse it. A call that needs a person's approval
   is refused too, because nobody is there.
-- The `open` job refuses what a reviewer could miss: changes to files that steer CI or coding
-  agents, links, and lockfile entries that are less than 3 days old or do not match npm or PyPI.
-- A lockfile entry can be a real release that we do not need, so the pull request names every
-  package that is new.
+- The `open` job refuses what a reviewer could miss: changes to files that steer CI, coding agents
+  or Git, links, binary files, characters that a page does not show, and lockfile entries that are
+  less than 3 days old or do not match npm or PyPI.
+- A release can be real and still not be one we need, so the pull request lists what each package
+  in a lockfile had before and has now. Nothing checks that each package gets the versions it asks
+  for. The tests have to catch that.
 - Its pull requests get no preview, which would run code that nobody has read. For this, Railway's
   setting "Enable Bot PR Environments" has to stay off.
 

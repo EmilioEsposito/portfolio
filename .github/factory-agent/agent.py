@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -65,8 +66,20 @@ ENVIRONMENT = {
     },
 }
 
-# These steer CI and other coding agents, so a small edit to one can matter more than it looks.
-STEERING = set(".github .claude .codex .agents .vscode .mcp.json agents.md claude.md".split())
+# These steer CI, other coding agents or Git, so a small edit can matter more than it looks. A
+# .gitattributes file, for example, can keep other files out of the diff.
+STEERING = set(
+    ".github .claude .codex .agents .vscode .mcp.json agents.md claude.md "
+    ".gitattributes .gitmodules".split()
+)
+# Characters that a page does not show, so two names can look the same. Many emoji end with
+# U+FE0F, so that one is fine after anything that is not plain ASCII.
+HIDDEN = re.compile(
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+    "\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb"
+    "\udc80-\udcff\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+    "|(?<![^\x00-\x7f])\ufe0f"
+)
 
 
 # --- Work: run the agent -----------------------------------------------------
@@ -177,33 +190,44 @@ def work(repo: str, title: str, task: str, folder: Path) -> None:
 # --- Open: check the change and open the pull request ------------------------
 
 
-def check_change() -> list[str]:
-    """Refuse what a person could miss in the staged change, and check what they cannot read.
+def check_change(patch: Path) -> list[str]:
+    """Refuse what a person cannot see in the staged change, and check the lockfiles for them.
 
-    Return the packages that are new to a lockfile. The checks show that each one is a real
-    release, but not that we need it.
+    Return a line for each package that changes in a lockfile. The checks show that its releases
+    are real, but not that we need them.
     """
-    found, added = [], set()
+    found, moves = [], {}
+    for line in patch.read_bytes().decode(errors="surrogateescape").split("\n"):
+        if line == "GIT binary patch":
+            found.append("it has a binary file")
+        elif line.startswith("+") and (hidden := HIDDEN.search(line)):
+            found.append(f"it adds a hidden character: {ascii(line[: hidden.end()][-60:])}")
     # Git prints each file as ":<old mode> <new mode> ...", then its path.
-    staged = factory.run("git", "diff", "--cached", "--raw", "--no-renames", "-z").split("\0")
+    every = ("--no-renames", "--ignore-submodules=none")
+    staged = factory.run("git", "diff", "--cached", "--raw", "-z", *every).split("\0")
     for entry, path in zip(staged[::2], staged[1::2], strict=False):
+        if HIDDEN.search(path):
+            found.append(f"{ascii(path)} has a hidden character in its name")
         if entry.split()[1] not in ("100644", "100755", "000000"):  # 000000 is a deleted file
             found.append(f"{path} is a link, not a file")
         if not STEERING.isdisjoint(path.lower().split("/")):
-            found.append(f"{path} steers CI or coding agents, so a person has to change it")
+            found.append(f"{path} steers CI, agents or Git, so a person has to change it")
     for path in factory.LOCKS:
         old, new = (factory.run("git", "show", f"{at}:{path}") + "\n" for at in ("HEAD", ""))
-        if old != new:
-            check = factory.check_npm if path == factory.NPM_LOCK else factory.check_uv
-            found += factory.too_new(check(old, new, routine=False), factory.MIN_AGE_DAYS)
-            before, after = ({name for name, _ in factory.locked(path, t)} for t in (old, new))
-            added |= after - before
+        if old == new:
+            continue
+        check = factory.check_npm if path == factory.NPM_LOCK else factory.check_uv
+        found += factory.too_new(check(old, new, routine=False), factory.MIN_AGE_DAYS)
+        locked = [sorted(factory.locked(path, text)) for text in (old, new)]
+        for package in sorted({name for name, _ in {*locked[0]} ^ {*locked[1]}}):
+            was, now = (", ".join(v for name, v in known if name == package) for known in locked)
+            moves[f"{package} {was or 'new'} → {now or 'removed'}"] = None
     if found:
-        raise factory.FactoryError("; ".join(found))
-    return sorted(added)
+        raise factory.FactoryError("; ".join(found[:10]))
+    return list(moves)
 
 
-def open_pull(repo: str, title: str, folder: Path, run_id: str) -> str:
+def open_pull(repo: str, title: str, folder: Path, run_id: str, attempt: str) -> str:
     summary, patch = folder / "summary.md", folder / "change.patch"
     if not summary.exists():
         raise factory.FactoryError("the agent did not finish")
@@ -214,16 +238,17 @@ def open_pull(repo: str, title: str, folder: Path, run_id: str) -> str:
 
     # Only into Git's index, so nothing the agent wrote is on disk where it could run.
     factory.run("git", "apply", "--cached", str(patch.resolve()))
-    added = ", ".join(f"`{name}`" for name in check_change()) or "none"
+    moves = "\n".join(check_change(patch)).replace("`", "'") or "nothing"
     github = f"{os.environ['GITHUB_SERVER_URL']}/{repo}"
     run, guide = f"{github}/actions/runs/{run_id}", f"{github}/tree/main/.github/factory-agent"
     factory.run("git", "commit", "-m", title, "-m", run)
-    branch = f"factory-agent/{run_id}"
+    branch = f"factory-agent/{run_id}-{attempt}"
     factory.run("git", "push", "origin", f"HEAD:refs/heads/{branch}")
+    # Our part comes first, so that nothing in the agent's text can hide it.
     body = (
-        f"{text}\n\n---\nAn AI agent wrote this change and the text above, so read both before you "
-        "merge. Every changed lockfile entry is a real release from npm or PyPI. Packages that "
-        f"are new to a lockfile: {added}. [Run]({run}), [how this works]({guide})."
+        "An AI agent wrote this change and the text below the line, so read both before you merge. "
+        f"[Run]({run}), [how this works]({guide}).\n\nWhat changes in the lockfiles:\n\n"
+        f"```text\n{moves}\n```\n\n---\n\n{text}"
     )
     to_main = ("--repo", repo, "--base", "main", "--head", branch)
     pull = factory.as_app("gh", "pr", "create", *to_main, "--title", title, "--body", body)
@@ -243,9 +268,9 @@ def main() -> int:
         work(repo, title, os.environ["TASK"], args.folder)
         return 0
 
-    run_id = os.environ["GITHUB_RUN_ID"]
+    run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     try:
-        factory.report(f"Opened {open_pull(repo, title, args.folder, run_id)}")
+        factory.report(f"Opened {open_pull(repo, title, args.folder, run_id, attempt)}")
     except Exception as error:  # Nobody watches these runs, so any failure must be reported.
         reason = " ".join(str(error).split()) or type(error).__name__
         factory.report(f"**Stopped:** {reason}")
