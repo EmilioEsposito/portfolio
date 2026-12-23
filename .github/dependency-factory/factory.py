@@ -3,7 +3,7 @@
 
 The workflow runs three commands, each in a job with only the access it needs:
 
-  plan     reads the open alerts and sorts them into a routine lane and a list for a person
+  plan     reads the open alerts and sorts them: routine, for the agent, or for a person
   resolve  raises version floors and regenerates the lockfiles, one package at a time
   land     checks the result again, opens a pull request, and merges it when Tests pass
 
@@ -90,10 +90,15 @@ CONTROL = re.compile("[\x00-\x09\x0b-\x1f\x7f-\xa0\u2028\u2029\ufeff]")
 TESTED_IMPORTER = "apps/web-react-router"
 MIN_AGE_DAYS = 3
 DEPLOYS = ("portfolio - fastapi", "portfolio - react-router")
+AGENT = "factory_agent.yml"  # the workflow that gives a task to the agent
 
 
 class FactoryError(Exception):
     """A package or run that must not land, with the reason to show."""
+
+
+class MajorUpgrade(FactoryError):
+    """The fix is in another major version, so code may have to change with it."""
 
 
 # --- Versions ----------------------------------------------------------------
@@ -426,19 +431,20 @@ def route(alert: dict, files: dict[str, str], tested: set, include_mobile: bool)
         raise FactoryError("no fixed release yet")
     ecosystem = alert["ecosystem"]
     version(alert["fix"])
-    if any(line(ecosystem, v) != line(ecosystem, alert["fix"]) for v in versions):
-        raise FactoryError(f"needs a major upgrade, {', '.join(versions)} to {alert['fix']}")
     if reason := held(alert["package"]):
         raise FactoryError(reason)
     if ecosystem == "npm" and not include_mobile:
         if any((alert["package"], v) not in tested for v in versions):
             raise FactoryError("only the mobile app uses it, and CI does not build that app")
+    if any(line(ecosystem, v) != line(ecosystem, alert["fix"]) for v in versions):
+        raise MajorUpgrade(f"needs a major upgrade, {', '.join(versions)} to {alert['fix']}")
     return sorted({line(ecosystem, v) for v in versions})
 
 
 def make_plan(alerts: list[dict], files: dict[str, str], include_mobile: bool = False) -> dict:
     tested = npm_reachable(files[NPM_LOCK], TESTED_IMPORTER)
     units: dict[tuple[str, str], dict] = {}
+    agent: list[dict] = []
     person: list[dict] = []
     for alert in sorted(alerts, key=lambda a: (a["ecosystem"], a["package"], a["number"])):
         if alert["ecosystem"] == "pip":
@@ -446,7 +452,8 @@ def make_plan(alerts: list[dict], files: dict[str, str], include_mobile: bool = 
         try:
             lines = route(alert, files, tested, include_mobile)
         except FactoryError as error:
-            person.append({**alert, "reason": str(error)})
+            lane = agent if isinstance(error, MajorUpgrade) else person
+            lane.append({**alert, "reason": str(error)})
             continue
         if not lines:
             continue
@@ -465,7 +472,69 @@ def make_plan(alerts: list[dict], files: dict[str, str], include_mobile: bool = 
                 unit["targets"].append(
                     {"path": alert["path"], "line": release_line, "fix": alert["fix"]}
                 )
-    return {"routine": list(units.values()), "person": person}
+    return {"routine": list(units.values()), "agent": agent, "person": person}
+
+
+# --- The agent ---------------------------------------------------------------
+
+
+def agent_task(alerts: list[dict], why: str) -> tuple[str, str]:
+    """A title and a task for the agent, from the alerts for one package.
+
+    Only names, paths and versions go in, because strangers write the text of an advisory.
+    """
+    package, fix = alerts[0]["package"], max((alert["fix"] for alert in alerts), key=version)
+    paths = " and ".join(sorted({alert["path"] for alert in alerts}))
+    numbers = ", ".join(str(alert["number"]) for alert in alerts)
+    return f"Upgrade `{package}` to {fix}", (
+        f"Dependabot reports a vulnerable `{package}` in {paths} (alerts {numbers}). "
+        f"The first release with every fix is {fix}. {why}\n\n"
+        f"Move it to {fix} or later everywhere in those lockfiles, together with any package "
+        "that holds it back, and change the code that the new version breaks. The version "
+        "floors are `overrides` in pnpm-workspace.yaml for npm, and `constraint-dependencies` "
+        "in the pyproject.toml beside each uv.lock for Python."
+    )
+
+
+def agent_tasks(alerts: list[dict]) -> list[tuple[str, str]]:
+    """One task for each package that needs a major upgrade, the most severe first."""
+    packages = defaultdict(list)
+    for alert in sorted(
+        alerts, key=lambda a: ("critical", "high", "medium", "low").index(a["severity"])
+    ):
+        packages[alert["ecosystem"], alert["package"]].append(alert)
+    why = "That is a new major version, so read what it changed."
+    return [agent_task(found, why) for found in packages.values()]
+
+
+def ask_agent(repo: str, tasks: list[tuple[str, str]]) -> str | None:
+    """Start the agent on the first task that it has not had this month, if it is free.
+
+    It is free when it is not running and its last pull request is closed, so that its work
+    never piles up in front of the person who reviews it.
+    """
+    if os.environ.get("AGENT_IS_ON") != "true" or not tasks:
+        return None
+    # A stranger can give a branch in a fork any name, and a run that a pull request starts any
+    # title. So only our own branches count, and only runs that somebody started on purpose.
+    since = (datetime.now(UTC) - timedelta(days=30)).date()
+    recent = ("--workflow", AGENT, "--event", "workflow_dispatch", "--created", f">={since}")
+    fields = ("--json", "displayTitle,status", "--limit", "100")
+    runs = json.loads(run("gh", "run", "list", "--repo", repo, *recent, *fields))
+    fields = ("--json", "headRefName,isCrossRepository", "--limit", "100")
+    pulls = json.loads(run("gh", "pr", "list", "--repo", repo, *fields))
+    waiting = any(
+        pull["headRefName"].startswith("factory-agent/") and not pull["isCrossRepository"]
+        for pull in pulls
+    )
+    if waiting or any(entry["status"] != "completed" for entry in runs):
+        return None
+    for title, task in tasks:
+        if all(entry["displayTitle"] != title for entry in runs):
+            texts = ("-f", f"title={title}", "-f", f"task={task}")
+            run("gh", "workflow", "run", AGENT, "--repo", repo, "--ref", "main", *texts)
+            return title
+    return None
 
 
 # --- Checks ------------------------------------------------------------------
@@ -514,12 +583,16 @@ def installs_on_servers(file: str) -> bool:
     return not usable.isdisjoint(python.split(".")) and (system == "any" or linux)
 
 
-def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
-    """Match every changed package against PyPI. Return when each one was uploaded."""
+def check_uv(before: str, after: str, routine: bool = True) -> dict[tuple[str, str], str]:
+    """Match every changed package against PyPI. Return when each one was uploaded.
+
+    The agent's changes are not routine. They may change our own projects and the settings,
+    which come from a pyproject.toml that a person reads and `uv sync --locked` compares.
+    """
     old, new = tomllib.loads(before), tomllib.loads(after)
     for data in (old, new):
         data["manifest"].pop("constraints", None)  # `uv sync --locked` checks this part.
-    if {**old, "package": 0} != {**new, "package": 0}:
+    if routine and {**old, "package": 0} != {**new, "package": 0}:
         raise FactoryError("changes settings in uv.lock")
     # Without a wheel, uv builds a package from source with tools that no lockfile names. A
     # package that only Windows uses has no wheel for our servers, and they never install it.
@@ -528,9 +601,12 @@ def check_uv(before: str, after: str) -> dict[tuple[str, str], str]:
         for package in old["package"]
         if any(installs_on_servers(file.get("url", "")) for file in package.get("wheels", []))
     }
+    ours = [(p["name"], p["source"]) for p in old["package"] if p["source"] != PYPI]
     uploaded = {}
     for package in new["package"]:
         if package in old["package"]:
+            continue
+        if not routine and (package["name"], package["source"]) in ours:
             continue
         name, release = package["name"], package.get("version", "")
         files = [*package.get("wheels", []), *filter(None, [package.get("sdist")])]
@@ -660,8 +736,12 @@ def check_dependencies(before: str, after: str) -> None:
             pairs.append((target, then if follows else target if target in old else None))
 
 
-def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
-    """Match every changed package against npm. Return when each one was published."""
+def check_npm(before: str, after: str, routine: bool = True) -> dict[tuple[str, str], str]:
+    """Match every changed package against npm. Return when each one was published.
+
+    The agent's changes are not routine: they may change what the apps ask for, and move a
+    package to another major version.
+    """
     old, new = npm_sections(before), npm_sections(after)
     if [title for title, _ in old] != [title for title, _ in new] or any(
         was != now
@@ -673,11 +753,18 @@ def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
     snapshots = npm_graph(after, "snapshots:")
     if {key.split("(")[0] for key in snapshots} != set(npm_entries(after)):
         raise FactoryError(f"{NPM_LOCK} has packages and snapshots that do not match")
+    # pnpm installs any folder that a `link:` names, so an app keeps only the links it had.
+    had = npm_graph(before, "importers:")
     for owner, targets in [*npm_graph(after, "importers:").items(), *snapshots.items()]:
-        needed = {target for target in targets.values() if not target.startswith("link:")}
+        needed = {
+            target
+            for name, target in targets.items()
+            if not target.startswith("link:") or had.get(owner, {}).get(name) != target
+        }
         if missing := needed - set(snapshots):
             raise FactoryError(f"{owner} depends on {min(missing)}, which is not locked")
-    check_dependencies(before, after)
+    if routine:
+        check_dependencies(before, after)
     entries, published = npm_entries(before), {}
     for key, body in npm_entries(after).items():
         if entries.get(key) == body:
@@ -697,12 +784,20 @@ def check_npm(before: str, after: str) -> dict[tuple[str, str], str]:
     return published
 
 
+def too_new(published: dict[tuple[str, str], str], min_age_days: int) -> list[str]:
+    cutoff = datetime.now(UTC) - timedelta(days=min_age_days)
+    return [
+        f"{name} {release} is less than {min_age_days} days old"
+        for (name, release), when in sorted(published.items())
+        if datetime.fromisoformat(when) > cutoff
+    ]
+
+
 def problems(
     units: list[dict], before: dict[str, str], after: dict[str, str], min_age_days: int
 ) -> list[str]:
     """Reasons that a set of regenerated lockfiles must not land."""
     found = []
-    cutoff = datetime.now(UTC) - timedelta(days=min_age_days)
     for path in LOCKS:
         if before[path] == after[path]:
             continue
@@ -726,9 +821,7 @@ def problems(
                     pick(map(order, now)) < pick(map(order, was)) for pick in (min, max)
                 ):
                     found.append(f"{path} moves {name} back to an older version")
-        for (name, release), when in sorted(published.items()):
-            if datetime.fromisoformat(when) > cutoff:
-                found.append(f"{name} {release} is less than {min_age_days} days old")
+        found += too_new(published, min_age_days)
     for unit in units:
         for alert in unit["alerts"]:
             if left := vulnerable(alert, after):
@@ -905,7 +998,7 @@ def ask_for_help(repo: str, reason: str, run_id: str) -> None:
 
     GitHub sends no email about a run that another run started.
     """
-    title = "Dependency factory needs help"
+    title = "Software factory needs help"
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     # A reason can quote a hostile lockfile, so it is short and cannot leave the code block.
     reason = reason.replace("`", "'")[:500]
@@ -966,6 +1059,9 @@ def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) ->
             if len(names) > 1:
                 start_run(repo, names, min_age_days)
                 return f"Tests failed for the group in {pull}. Trying each package alone."
+            why = "The update alone fails the tests, so code has to change with it."
+            if ask_agent(repo, [agent_task(units[0]["alerts"], why)]):
+                return f"Tests failed with the {names[0]} update in {pull}. The agent has it now."
             raise FactoryError(f"tests failed with the {names[0]} update")
         try:
             merge(pull, sha, subject, body)
@@ -1001,9 +1097,10 @@ def report_plan(plan: dict) -> None:
         + ", ".join(dict.fromkeys(target["fix"] for target in unit["targets"]))
         for unit in plan["routine"]
     ]
-    reasons = dict.fromkeys(f"- {a['package']}: {a['reason']}" for a in plan["person"])
     report("### Routine\n" + ("\n".join(routine) or "None."))
-    report("### Needs a person\n" + ("\n".join(reasons) or "None."))
+    for title, lane in (("Needs a major upgrade", "agent"), ("Needs a person", "person")):
+        reasons = dict.fromkeys(f"- {a['package']}: {a['reason']}" for a in plan[lane])
+        report(f"### {title}\n" + ("\n".join(reasons) or "None."))
 
 
 def main() -> int:
@@ -1034,6 +1131,10 @@ def main() -> int:
             plan["routine"] = plan["routine"][:1]
         plan_file.write_text(json.dumps(plan, indent=1))
         report_plan(plan)
+        # On a day with nothing routine, one of the major upgrades goes to the agent.
+        if not plan["routine"] and not args.packages:
+            if title := ask_agent(repo, agent_tasks(plan["agent"])):
+                report(f"Asked the agent for: {title}")
         if path := os.environ.get("GITHUB_OUTPUT"):
             with open(path, "a") as output:
                 output.write(f"routine={len(plan['routine'])}\n")
