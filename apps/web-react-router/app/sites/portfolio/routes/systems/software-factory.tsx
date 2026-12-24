@@ -120,31 +120,26 @@ const sources = [
     href: "https://addyosmani.com/blog/software-factories/",
     title: "Software Factories, Light and Dark",
     author: "Addy Osmani, who has since joined Anthropic",
-    used: "Dark and light factories, and where a person’s judgment belongs in them.",
   },
   {
     href: "https://www.danshapiro.com/blog/2026/01/the-five-levels-from-spicy-autocomplete-to-the-software-factory/",
     title: "The Five Levels: from Spicy Autocomplete to the Dark Factory",
     author: "Dan Shapiro, CEO of Glowforge",
-    used: "The dark factory as the last of five levels of automation, and where the name comes from.",
   },
   {
     href: "https://newsletter.pragmaticengineer.com/p/what-is-a-software-factory",
     title: "What’s a “software factory” anyway?",
     author: "Gergely Orosz, The Pragmatic Engineer (partly behind a paywall)",
-    used: "The history of the term since 1968, and doubts about whether a team needs one.",
   },
   {
     href: "https://www.anthropic.com/engineering/building-effective-agents",
     title: "Building effective agents",
     author: "Anthropic",
-    used: "When fixed steps are enough and when to use agents, and the loop of a worker and a reviewer (evaluator-optimizer).",
   },
   {
     href: "https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews",
     title: "Approving a pull request with required reviews",
     author: "GitHub",
-    used: "Authors cannot approve their own pull requests.",
   },
 ];
 
@@ -302,39 +297,19 @@ export default function SoftwareFactoryPage() {
         <ReviewPicture />
       </Section>
 
-      <Section id="change-title" title="What the first runs changed">
-        <div className={`mt-2 max-w-3xl space-y-3 ${prose}`}>
-          <p>
-            The same upgrade had run earlier that day, with one agent (<Pull number={550} />). It had no
-            GitHub account. A script opened the pull request for it, I was the only reviewer, and the
-            agent could not see or answer a comment.
-          </p>
-          <p>
-            In the second version (<Pull number={551} />), the worker opens the pull request itself, the
-            reviewer can comment on single lines, and the worker answers there. A change that gets to me
-            has passed the tests and a review, or says why it has not.
-          </p>
-          <p>
-            Both runs made the same change, for $0.68 and $1.76. The reviewer asked for nothing, so the
-            path back to the worker has not been used on a real task yet.
-          </p>
-          <p>
-            The run with two agents also showed a gap in the script’s rules. They treated a higher Python
-            minimum like a new package version, so once agents may merge, such a change could have
-            shipped without me. It now waits for me (<Pull number={554} />).
-          </p>
-        </div>
-      </Section>
-
       <Section id="sources-title" title="Sources">
-        <ul className="mt-4 max-w-3xl space-y-4">
+        <ul className="mt-4 max-w-3xl space-y-2">
           {sources.map((source) => (
-            <li key={source.href} className="text-sm leading-6">
-              <a href={source.href} target="_blank" rel="noopener noreferrer" className={`font-medium ${link}`}>
+            <li key={source.href} className={prose}>
+              <a
+                href={source.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`font-medium text-foreground ${link}`}
+              >
                 {source.title}
               </a>
-              <span className="text-muted-foreground">, {source.author}</span>
-              <p className="text-muted-foreground">{source.used}</p>
+              , {source.author}
             </li>
           ))}
         </ul>
