@@ -206,7 +206,7 @@ def make_tasks(rows: list[dict]) -> list[tuple[str, str]]:
         if not trace or not (around or "place" in error):
             continue  # There is nowhere to look.
         same = error.get("exception"), error.get("place")
-        if not around and same in seen:
+        if "exception" in error and not around and same in seen:
             continue  # The scheduler and the web server log an exception again, on their own.
         seen.add(same)
         traces.setdefault(trace, []).append(error)

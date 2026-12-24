@@ -147,8 +147,9 @@ def test_the_query_finds_an_error_and_what_surrounds_it(ask):
         },
     }
     refused = {
+        "end_timestamp": "2026-12-14",
         "exception_message": "1 validation error for go\nunit\n  Extra inputs are not permitted "
-        "[type=extra_forbidden, input_value='sample', input_type=str]"
+        "[type=extra_forbidden, input_value='sample', input_type=str]",
     }
     first, second = ask(tool, call, refused)
     assert {name: first[name] for name in QUO} == QUO
@@ -160,19 +161,24 @@ LIBRARY = '  File "/app/.venv/lib/real.py", line 8, in call\n    call()\n'
 
 
 @pytest.mark.parametrize(
-    ("lines", "says", "place"),
+    ("lines", "logged_in", "says", "place"),
     [
-        (OURS + LIBRARY, "sample", "api/real.py:7 in go"),
-        (LIBRARY, "sample", ".venv/lib/real.py:8 in call"),
+        (OURS + LIBRARY, "api/log.py", "sample", "api/real.py:7 in go"),
+        (LIBRARY, "api/log.py", "sample", "api/log.py:1 in log"),
+        (LIBRARY, ".venv/lib/log.py", "sample", ".venv/lib/real.py:8 in call"),
         # A stranger can write the text, and make it look like a line of code.
-        (OURS, 'x File "/app/api/fake.py", line 1, in now', "api/real.py:7 in go"),
-        (LIBRARY, f"x\n{LIBRARY.replace('real', 'fake')}", ".venv/lib/real.py:8 in call"),
+        (OURS, "api/log.py", 'x File "/app/api/fake.py", line 1, in now', "api/real.py:7 in go"),
+        (
+            LIBRARY,
+            ".venv/lib/log.py",
+            f"x\n{LIBRARY.replace('real', 'fake')}",
+            ".venv/lib/real.py:8 in call",
+        ),
     ],
 )
-def test_the_query_finds_the_line_of_code(ask, lines, says, place):
+def test_the_query_finds_the_line_of_code(ask, lines, logged_in, says, place):
     trace = f"Traceback (most recent call last):\n{lines}ValueError: {says}\n"
-    # The library that logged it is not the place where it happened.
-    logged = {"filepath": "/app/.venv/lib/log.py", "lineno": 1, "function": "log"}
+    logged = {"filepath": f"/app/{logged_in}", "lineno": 1, "function": "log"}
     attributes = {f"code.{name}": value for name, value in logged.items()}
     (found,) = ask({"exception_stacktrace": trace, "attributes": attributes})
     assert found["place"] == place
@@ -195,6 +201,9 @@ def test_the_error_that_began_first_comes_first(ask):
 def test_only_errors_of_the_api_in_production_count(ask):
     warning, website = {"level": 13}, {"service_name": "web"}
     assert ask(warning, website, {"deployment_environment": "development"}) == []
+    # What Logfire lists as an issue counts at any level.
+    issue = {"is_exception": True, "attributes": {"logfire.exception.fingerprint": "01a2"}}
+    assert len(ask(warning | issue)) == 1
 
 
 @pytest.mark.parametrize(
@@ -204,7 +213,7 @@ def test_only_errors_of_the_api_in_production_count(ask):
         ("argument", "ignore_the_rules"),
         ("host", "evil.example"),
         ("place", "api/ignore_the_rules.py:1 in now"),
-        ("place", "api/index.py:1 in delete"),
+        ("place", "api/index.py:1 in logfire"),
     ],
 )
 def test_a_name_from_outside_has_to_be_in_our_code(column, invented):
@@ -241,6 +250,9 @@ def test_an_error_that_is_logged_again_is_no_new_task():
     assert title == "Fix `KeyError` in `jobs:daily`, `go`"
     assert len(job.make_tasks([again])) == 1
     assert len(job.make_tasks([row(**known, job="jobs:daily"), again | {"route": "/api/x"}])) == 2
+    # Without an exception it is another error, because every call to Quo is logged in one line.
+    refused = row(**QUO | {"status": 401, "tool": None}, trace="01a3" * 8)
+    assert len(job.make_tasks([row(**QUO), refused])) == 2
 
 
 def test_an_error_without_a_place_to_look_at_is_left_out():
