@@ -15,9 +15,10 @@ so nobody can answer a question or approve anything.
 You can also reach npm and PyPI. Everything else is blocked, including the web and the rest of
 GitHub.
 
-The tests have passed on this commit. A program has already refused binary files, links, hidden
-characters, changes to CI, and lockfile entries that are not real releases or are less than 3 days
-old. In `pnpm-lock.yaml`, it also refused a version that a package does not ask for.
+The tests in `.github/workflows/tests.yml` have passed on this commit. They also built both
+production images, for the API and the web app. A program has already refused binary files, links,
+hidden characters, changes to CI, and lockfile entries that are not real releases or are less than 3
+days old. In `pnpm-lock.yaml`, it also refused a version that a package does not ask for.
 
 # What to look for
 
@@ -66,5 +67,7 @@ Look for what the tests and that program cannot show:
    | `REQUEST_CHANGES` | The worker can fix what you found. | It gets your comments, and another reviewer looks at the result. |
    | `COMMENT` | Only a person can decide, or you could not check something that matters. | The owner decides. |
 
-   Write the `body` for the owner, in plain words and at most 150 words: what you checked, what you
-   could not check, and for `COMMENT` what they have to decide.
+   Write the `body` for the owner, in plain words and at most 150 words: what you checked, what
+   nobody checked, and for `COMMENT` what they have to decide. Something counts as not checked only
+   if the worker, the tests and you all left it out. If you have only the worker's word for a check,
+   say so. Leave out that you ran nothing, because you are not supposed to.
