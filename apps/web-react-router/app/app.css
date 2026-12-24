@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+/* `dark:` follows the class `dark` that next-themes sets on <html>, as the
+ * color tokens below do. Tailwind's default follows the system setting, which
+ * ignores the portfolio's Light/Dark switch. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @layer base {
   :root {
     --background: 0 0% 100%;
@@ -464,13 +469,10 @@
   }
 }
 
+/* No color-scheme here: next-themes sets it on <html> and the rest inherits it. */
 html,
 body {
   @apply bg-background;
-
-  @media (prefers-color-scheme: dark) {
-    color-scheme: dark;
-  }
 }
 
 /* Viewport height for full-screen Sernia layouts, accounting for the env
