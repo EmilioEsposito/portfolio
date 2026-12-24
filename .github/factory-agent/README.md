@@ -11,7 +11,7 @@ also start it with any task you like.
 ```mermaid
 flowchart TB
   start([An upgrade, an error<br>from production, or<br>a person's task]) --> worker
-  worker[<b>Worker</b><br>pushes a change and<br>opens a pull request] --> checks[<b>Checks and tests</b>]
+  worker[<b>Worker</b><br>opens a pull request,<br>or adds to an open one] --> checks[<b>Checks and tests</b>]
   checks -- fail --> worker
   checks -- pass --> reviewer[<b>Reviewer</b><br>comments on lines]
   reviewer -- asks for changes --> worker
@@ -39,7 +39,7 @@ it has a copy of the repository and can run code. `run.py` and `checks.py` use n
 
 | | Worker | Reviewer | Program (`run.py`) |
 | --- | --- | --- | --- |
-| Does | Pushes a branch, opens the pull request, answers comments | Comments on lines, then approves or asks for changes | Checks the change, waits for the tests, and merges with the reviewer's bot |
+| Does | Pushes a branch, opens a pull request or adds to one of its own, answers comments | Comments on lines, then approves or asks for changes | Checks the change, waits for the tests, and merges with the reviewer's bot |
 | Cannot | Approve its own pull request, or change `main` | Push or merge, because it has only two tools, which write a review | Merge without an approval |
 
 There are two bots, each a GitHub App, because GitHub does not let anybody approve their own pull
@@ -74,6 +74,29 @@ else waits.
 Code decides about the files, the settings and the packages, without AI. The reviewer can only add
 reasons to wait. The lists start strict. When its reviews of one kind of change keep matching the
 owner's opinion, take that kind off the list.
+
+## Several pull requests at once
+
+Pull requests can wait for the owner while the work goes on. For each new error from production, or
+task that a person starts, the worker reads its open pull requests and decides:
+
+| The new task | What the worker does |
+| --- | --- |
+| Is already fixed by an open pull request | Nothing, and the run ends |
+| Has the same cause as one, or needs a change in the same function | Adds its change to that pull request |
+| Has nothing to do with them, even if it is about the same feature | Opens a new one |
+
+A pull request can only be merged or undone as a whole, so the worker combines only what belongs
+together. After an addition, the title and the text name both tasks. GitHub cancels the earlier
+approval, and the tests, the checks and a new reviewer go over all of it again. Until then it is a
+draft, which nobody can merge. Then the owner decides, because it already waited for them.
+
+An upgrade always gets a pull request of its own, and the workflows start no other while it is open:
+both would change the same lockfiles.
+
+When five are open (`MAX_PULLS` in [factory.py](../dependency-factory/factory.py)), the workflows
+start nothing new. The issue "Software factory needs help" then lists each error that has to wait.
+An upgrade needs no line there, because its alert stays open on GitHub.
 
 ## When an agent is wrong, or gets tricked
 
@@ -151,10 +174,9 @@ OIDC sign-in.
   owner.
 - **Turn it off:** `gh variable delete ANTHROPIC_FEDERATION_RULE_ID`. The dependency factory keeps
   running and leaves the other updates to a person.
-- **Try a task again:** start it by hand. The workflows send each title once in 30 days, and only
-  when the agent's last pull request is closed.
-- **When something breaks** and there is no pull request to say so, the issue "Software factory
-  needs help" has the reason.
+- **Try a task again:** start it by hand. The workflows send each title once in 30 days.
+- **When something breaks** and there is no pull request to say so, or when an error has to wait, the
+  issue "Software factory needs help" has the reason.
 - **Change what the agents are told:** edit [their prompts](prompts), then run a task to see what
   they do with it. The next run updates Anthropic's copy.
 

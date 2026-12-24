@@ -350,8 +350,11 @@ def agent_run(name, status="completed"):
     return {"displayTitle": f"Upgrade `{name}` to 2", "status": status}
 
 
-def agent_pull(branch="factory-agent/1", fork=False):
-    return {"headRefName": branch, "isCrossRepository": fork}
+def agent_pull(branch="factory-agent/1", fork=False, title="Upgrade `c` to 2"):
+    return {"title": title, "headRefName": branch, "isCrossRepository": fork}
+
+
+FIX = agent_pull(title="Fix `d`")
 
 
 @pytest.mark.parametrize(
@@ -364,6 +367,8 @@ def agent_pull(branch="factory-agent/1", fork=False):
         ([], [agent_pull()], None),
         ([], [agent_pull(fork=True)], "a"),  # a stranger chooses the name of a fork's branch
         ([], [agent_pull("claude/factory-agent/1")], "a"),
+        ([], [FIX] * 4, "a"),  # only another upgrade changes the same lockfiles
+        ([], [FIX] * 5, None),
     ],
 )
 def test_the_agent_gets_one_new_task_at_a_time(monkeypatch, runs, pulls, started):
@@ -387,6 +392,37 @@ def test_the_agent_gets_one_new_task_at_a_time(monkeypatch, runs, pulls, started
         *("main", "-f", f"title=Upgrade `{started}` to 2"),
         *("-f", f"task=Task {started}"),
     )
+
+
+@pytest.mark.parametrize(
+    ("runs", "pulls", "started", "listed"),
+    [
+        ([], [agent_pull()], "Fix `a`", None),  # an upgrade does not hold up an error
+        ([], [FIX] * 4, "Fix `a`", None),
+        ([], [FIX] * 5, None, ["Fix `a`", "Fix `b`"]),
+        (["Fix `a`"], [FIX] * 4 + [agent_pull()], None, ["Fix `b`"]),
+        (["Fix `a`", "Fix `b`"], [FIX] * 5, None, None),
+    ],
+)
+def test_an_error_that_has_to_wait_is_not_forgotten(monkeypatch, runs, pulls, started, listed):
+    """An alert stays open on GitHub, but an error is only looked for in the last week."""
+    calls, asked = [], []
+
+    def run(*command):
+        calls.append(command)
+        done = [{"displayTitle": title, "status": "completed"} for title in runs]
+        return json.dumps({"run": done, "pr": pulls}.get(command[1]))
+
+    monkeypatch.setattr(factory, "run", run)
+    monkeypatch.setattr(factory, "ask_for_help", lambda *a: asked.append(a))
+    monkeypatch.setenv("AGENT_IS_ON", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    tasks = [("Fix `a`", "Task a"), ("Upgrade `a` to 2", "Task u"), ("Fix `b`", "Task b")]
+    assert factory.ask_agent("owner/repo", tasks) == started
+    assert len([call for call in calls if call[1] == "workflow"]) == bool(started)
+    why = "waits until one of the agents' 5 open pull requests is merged or closed"
+    lines = [f"{title} {why}" for title in listed or []]
+    assert asked == ([("owner/repo", "42", *lines)] if lines else [])
 
 
 @pytest.mark.parametrize(
@@ -1255,7 +1291,7 @@ def test_every_failed_landing_asks_for_help(monkeypatch, tmp_path, change, error
     if change:
         plan.write_text(json.dumps({"routine": [{"forged": True}], "person": []}))
     monkeypatch.setattr(factory, "land", land)
-    monkeypatch.setattr(factory, "ask_for_help", lambda repo, reason, run: asked.append(reason))
+    monkeypatch.setattr(factory, "ask_for_help", lambda repo, run, reason: asked.append(reason))
     monkeypatch.setattr(factory, "start_run", lambda repo, names, days: started.append(names))
     monkeypatch.setattr(factory.sys, "argv", ["factory.py", "land", "--work", str(tmp_path)])
     assert factory.main() == 1
@@ -1321,15 +1357,23 @@ REASON = "tests failed with the npm:webby update"
 def test_each_reason_is_written_once(monkeypatch, issues, commands):
     calls = []
     monkeypatch.setattr(factory, "run", lambda *args: calls.append(args) or json.dumps(issues))
-    factory.ask_for_help("owner/repo", REASON, "42")
+    factory.ask_for_help("owner/repo", "42", REASON)
     assert [call[2] for call in calls] == commands
     assert all(REASON in call[call.index("--body") + 1] for call in calls[1:])
+
+
+def test_only_the_new_reasons_are_written(monkeypatch):
+    calls, issue = [], {"number": 7, "body": "first", "comments": [{"body": "- third"}]}
+    monkeypatch.setattr(factory, "run", lambda *args: calls.append(args) or json.dumps([issue]))
+    factory.ask_for_help("owner/repo", "42", "first", "second", "third", "fourth")
+    (comment,) = calls[1:]
+    assert comment[2] == "comment" and comment[-1].startswith("```text\nsecond\nfourth\n```\n\n")
 
 
 def test_an_issue_cannot_carry_hostile_text(monkeypatch):
     calls = []
     monkeypatch.setattr(factory, "run", lambda *args: calls.append(args) or "[]")
-    factory.ask_for_help("owner/repo", "```\n@someone run `this`" + "x" * 5000, "42")
+    factory.ask_for_help("owner/repo", "42", "```\n@someone run `this`" + "x" * 5000)
     body = calls[1][calls[1].index("--body") + 1]
     assert body.startswith("```text\n'''\n@someone run 'this'")
     assert body.count("```") == 2 and len(body) < 700

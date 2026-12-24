@@ -249,13 +249,15 @@ class Agent:
         cost = self.client.beta.sessions.retrieve(self.id).usage.list_cost
         return math.ceil(float(cost.amount)) if cost else 0
 
-    def last_words(self) -> str:
-        """The start of the agent's last message, for when it did not do its part."""
+    def last_message(self) -> str:
         events = self.client.beta.sessions.events
         said = events.list(self.id, types=["agent.message"], order="desc", limit=1)
         last = next(iter(said), None)
-        text = " ".join(part.text for part in last.content) if last else ""
-        return " ".join(text.split())[:500] or "it said nothing"
+        return " ".join(part.text for part in last.content) if last else ""
+
+    def last_words(self) -> str:
+        """The start of the agent's last message, for when it did not do its part."""
+        return " ".join(self.last_message().split())[:500] or "it said nothing"
 
     def close(self) -> None:
         """Delete Anthropic's copy of the token for GitHub's tools."""

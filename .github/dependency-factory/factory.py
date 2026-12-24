@@ -91,6 +91,7 @@ TESTED_IMPORTER = "apps/web-react-router"
 MIN_AGE_DAYS = 3
 DEPLOYS = ("portfolio - fastapi", "portfolio - react-router")
 AGENT = "factory_agent.yml"  # the workflow that gives a task to the agent
+MAX_PULLS = 5  # how many pull requests of the agent may wait for the owner
 
 
 class FactoryError(Exception):
@@ -543,11 +544,16 @@ def agent_tasks(alerts: list[dict]) -> list[tuple[str, str]]:
     return [agent_task(found, why) for found in packages.values()]
 
 
+def is_upgrade(title: str) -> bool:
+    """Whether a task, or its pull request, is one that `agent_task` made."""
+    return title.startswith("Upgrade `")
+
+
 def ask_agent(repo: str, tasks: list[tuple[str, str]]) -> str | None:
     """Start the agent on the first task that it has not had this month, if it is free.
 
-    It is free when it is not running and its last pull request is closed, so that its work
-    never piles up in front of the owner.
+    It is free when it is not running and has fewer than MAX_PULLS pull requests open. An upgrade
+    also waits for the one before it, because both would change the same lockfiles.
     """
     if os.environ.get("AGENT_IS_ON") != "true" or not tasks:
         return None
@@ -557,20 +563,31 @@ def ask_agent(repo: str, tasks: list[tuple[str, str]]) -> str | None:
     recent = ("--workflow", AGENT, "--event", "workflow_dispatch", "--created", f">={since}")
     fields = ("--json", "displayTitle,status", "--limit", "100")
     runs = json.loads(run("gh", "run", "list", "--repo", repo, *recent, *fields))
-    fields = ("--json", "headRefName,isCrossRepository", "--limit", "100")
-    pulls = json.loads(run("gh", "pr", "list", "--repo", repo, *fields))
-    waiting = any(
-        pull["headRefName"].startswith("factory-agent/") and not pull["isCrossRepository"]
-        for pull in pulls
-    )
-    if waiting or any(entry["status"] != "completed" for entry in runs):
+    fields = ("--json", "title,headRefName,isCrossRepository", "--limit", "100")
+    pulls = [
+        pull["title"]
+        for pull in json.loads(run("gh", "pr", "list", "--repo", repo, *fields))
+        if pull["headRefName"].startswith("factory-agent/") and not pull["isCrossRepository"]
+    ]
+    had = {entry["displayTitle"] for entry in runs}
+    upgrading = any(is_upgrade(title) for title in pulls)
+    waiting = [
+        (title, task)
+        for title, task in tasks
+        if title not in had and not (upgrading and is_upgrade(title))
+    ]
+    if not waiting or any(entry["status"] != "completed" for entry in runs):
         return None
-    for title, task in tasks:
-        if all(entry["displayTitle"] != title for entry in runs):
-            texts = ("-f", f"title={title}", "-f", f"task={task}")
-            run("gh", "workflow", "run", AGENT, "--repo", repo, "--ref", "main", *texts)
-            return title
-    return None
+    if len(pulls) >= MAX_PULLS:
+        # An alert stays open on GitHub, but nothing else keeps an error in front of the owner.
+        why = f"waits until one of the agents' {MAX_PULLS} open pull requests is merged or closed"
+        if errors := [f"{title} {why}" for title, _ in waiting if not is_upgrade(title)]:
+            ask_for_help(repo, os.environ["GITHUB_RUN_ID"], *errors)
+        return None
+    title, task = waiting[0]
+    texts = ("-f", f"title={title}", "-f", f"task={task}")
+    run("gh", "workflow", "run", AGENT, "--repo", repo, "--ref", "main", *texts)
+    return title
 
 
 # --- Checks ------------------------------------------------------------------
@@ -1077,7 +1094,7 @@ def start_run(repo: str, packages: list[str], min_age_days: int) -> None:
     run("gh", "workflow", "run", "dependency_factory.yml", "--repo", repo, "--ref", "main", *fields)
 
 
-def ask_for_help(repo: str, reason: str, run_id: str) -> None:
+def ask_for_help(repo: str, run_id: str, *reasons: str) -> None:
     """Keep one open issue, and write each reason in it once.
 
     GitHub sends no email about a run that another run started.
@@ -1085,17 +1102,21 @@ def ask_for_help(repo: str, reason: str, run_id: str) -> None:
     title = "Software factory needs help"
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     # A reason can quote a hostile lockfile, so it is short and cannot leave the code block.
-    reason = reason.replace("`", "'")[:500]
-    body = f"```text\n{reason}\n```\n\n{server}/{repo}/actions/runs/{run_id}"
+    short = [reason.replace("`", "'")[:500] for reason in reasons]
     listed = ("--state", "open", "--author", "app/github-actions", "--search", f"{title} in:title")
     fields = ("--json", "number,body,comments")
-    issues = json.loads(run("gh", "issue", "list", "--repo", repo, *listed, *fields))
-    if not issues:
+    issues = json.loads(run("gh", "issue", "list", "--repo", repo, *listed, *fields))[:1]
+    known = [text["body"] for issue in issues for text in (issue, *issue["comments"])]
+    new = "\n".join(reason for reason in short if all(reason not in text for text in known))
+    if not new:
+        return
+    body = f"```text\n{new}\n```\n\n{server}/{repo}/actions/runs/{run_id}"
+    if issues:
+        run("gh", "issue", "comment", str(issues[0]["number"]), "--repo", repo, "--body", body)
+    else:
         owner = repo.split("/")[0]
         texts = ("--title", title, "--body", body, "--assignee", owner)
         run("gh", "issue", "create", "--repo", repo, *texts)
-    elif all(reason not in text["body"] for text in [issues[0], *issues[0]["comments"]]):
-        run("gh", "issue", "comment", str(issues[0]["number"]), "--repo", repo, "--body", body)
 
 
 def land(plan: dict, update: Path, repo: str, run_id: str, min_age_days: int) -> str:
@@ -1250,7 +1271,7 @@ def main() -> int:
     run_id = os.environ["GITHUB_RUN_ID"]
     # The resolve job could have replaced this artifact, so match it to the plan job's output.
     if digest(plan_file) != os.environ["PLAN_SHA256"]:
-        ask_for_help(repo, "the plan changed after it was made", run_id)
+        ask_for_help(repo, run_id, "the plan changed after it was made")
         return 1
     failed = ""
     try:
@@ -1259,12 +1280,12 @@ def main() -> int:
         # On one line, so that text from a lockfile cannot start a line of the job's log.
         failed = " ".join(str(error).split()) or type(error).__name__
         report(f"**Stopped:** {failed}")
-        ask_for_help(repo, failed, run_id)
+        ask_for_help(repo, run_id, failed)
     finally:
         if later := plan.get("later"):
             start_run(repo, later, args.min_age_days)
     if names := stuck(plan, update):
-        ask_for_help(repo, f"could not update {', '.join(names)}", run_id)
+        ask_for_help(repo, run_id, f"could not update {', '.join(names)}")
     return 1 if failed else 0
 
 

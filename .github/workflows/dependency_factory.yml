@@ -47,7 +47,7 @@ jobs:
     permissions:
       actions: write # start the agent on an update that needs a code change
       contents: read
-      pull-requests: read # see whether its last pull request is still open
+      pull-requests: read # see which of its pull requests are open
       vulnerability-alerts: read
     outputs:
       routine: ${{ steps.plan.outputs.routine }}

@@ -23,7 +23,7 @@ import factory  # the GitHub helpers that every lane uses
 
 LOGFIRE = "https://logfire-us.pydantic.dev"
 TRACE = LOGFIRE + "/espo412/portfolio?q=trace_id%3D%27{}%27"
-DAYS = 7  # how long an error can wait for its turn, because the agents take one at a time
+DAYS = 7  # how long an error can wait for its turn, because each run gives the agents only one
 
 # One row for each kind of error, with what surrounds it: a tool, a route or a scheduled job.
 # `refused` is the argument that a tool did not accept and the kind of problem, without the value.
@@ -124,9 +124,9 @@ Find the cause in the code.
   error.
 - If nobody has to act on an error like this, such as a bad request from a stranger, log it at a
   lower level.
-- If the code already deals with it, or a later commit has fixed it, there is nothing to do. Look in
-  `git log`, after `git fetch --unshallow origin` if it is short. Then push nothing, and start your
-  last message with `Nothing to do:` and the reason.
+- If the code already deals with it, or a later commit or an open pull request fixes it, there is
+  nothing to do. Look in `git log`, after `git fetch --unshallow origin` if it is short. Then push
+  nothing, and start your last message with `Nothing to do:` and the reason.
 - If the facts fit several causes, do not guess. Stop, and say which causes, and what the owner
   should look for in the trace.
 """
