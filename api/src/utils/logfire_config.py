@@ -115,7 +115,8 @@ def ensure_logfire_configured(
     env_name = resolve_environment(environment)
 
     # Do not read a caller's `baggage` header. Logfire would copy it onto our records, and
-    # .github/logfire-investigate passes some attributes on to a public place.
+    # .github/logfire-investigate passes some attributes on to a public place. This has to come
+    # before `logfire.configure`, which wraps it so that a caller's trace ID does not count.
     set_global_textmap(TraceContextTextMapPropagator())
 
     if mode == "test":

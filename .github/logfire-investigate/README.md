@@ -40,6 +40,7 @@ that it links to has the link to the error.
 ## Which error comes next
 
 - All errors of one request or one scheduled job are one task, because one often causes the next.
+  The scheduler and the web server log an exception a second time, and that is no new task.
 - The error that began first comes first. It can wait for 7 days, because the agent does one task at
   a time and starts no other while its last pull request is open.
 - Each task is given once in 30 days. If the error is still there after that, it comes up again.

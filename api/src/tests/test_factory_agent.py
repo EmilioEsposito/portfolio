@@ -739,13 +739,19 @@ def test_a_task_can_offer_to_end_without_a_change(cloud, github, monkeypatch, ca
     assert f"\n{start} a later commit has fixed it.\n" in printed
 
 
-@pytest.mark.parametrize(("task", "stop"), [(TASK, "end_turn"), (OFFER, "budget_reached")])
-def test_nothing_to_do_can_be_a_failure(cloud, github, monkeypatch, task, stop):
-    """The task did not offer it, or the worker did not get to the end."""
+@pytest.mark.parametrize(
+    ("task", "stop", "says"),
+    [
+        (TASK, "end_turn", "Nothing to do: it is fixed."),  # The task did not offer it.
+        (OFFER, "budget_reached", "Nothing to do: it is fixed."),
+        (OFFER, "end_turn", "It is a bug. I do not say Nothing to do: it stays."),
+    ],
+)
+def test_nothing_to_do_can_be_a_failure(cloud, github, monkeypatch, task, stop, says):
     monkeypatch.setenv("TASK", task)
-    cloud.turns["worker"], cloud.says = [lambda text: stop], ["Nothing to do: it is fixed."]
+    cloud.turns["worker"], cloud.says = [lambda text: stop], [says]
     assert run.main() == 1
-    assert why_it_failed() == f"no pull request ({stop}): Nothing to do: it is fixed."
+    assert why_it_failed() == f"no pull request ({stop}): {says}"
 
 
 def test_an_agent_that_says_nothing_is_reported_too(cloud, github):

@@ -9,9 +9,11 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import duckdb
 import pytest
 
 from api.src.tests.test_dependency_factory import factory
+from api.src.tests.test_factory_agent import run
 
 SCRIPT = Path(__file__).resolve().parents[3] / ".github/logfire-investigate/investigate.py"
 spec = importlib.util.spec_from_file_location("investigate", SCRIPT)
@@ -26,7 +28,7 @@ QUO = {
     "status": 400,
     "host": "api.openphone.com",
     "tool": "quo_get_thread_messages",
-    "place": "api/src/open_phone/rate_limit.py:233 in RateLimitedTransport.handle_async_request",
+    "place": "apps/sernia_mcp/src/sernia_mcp/clients/rate_limit.py:233 in handle_async_request",
 }
 
 
@@ -70,8 +72,7 @@ def row(**known):
     ],
 )
 def test_an_error_becomes_a_task(known, title, monkeypatch):
-    monkeypatch.setattr(job, "in_our_code", lambda name: True)
-    monkeypatch.setattr(job.Path, "is_file", lambda path: True)
+    monkeypatch.setattr(job, "in_our_code", lambda *given: True)
     ((found, text),) = job.make_tasks([row(**known)])
     assert found == title
     facts = ", ".join(f"{name} `{value}`" for name, value in known.items())
@@ -89,34 +90,111 @@ def test_private_text_stays_in_logfire(note, monkeypatch):
             assert note not in title + text, column
 
 
-def patterns(column):
-    return re.findall(rf"regexp_match\(\s*{column},\s*'([^']*)'", job.SQL)
-
-
 def test_the_query_asks_for_no_text():
     """Whoever adds a column here has to think about who can write into it."""
     assert set(re.findall(r"attributes->>'([^']+)'", job.SQL)) == {
         *("logfire.exception.fingerprint", "url.full", "http.url", "gen_ai.tool.name", "job_name"),
         *("code.filepath", "code.lineno", "code.function"),
     }
-    assert len(patterns("exception_stacktrace")) == job.SQL.count("stacktrace")
-    (refused,) = patterns("exception_message")
-    assert job.SQL.count("message") == 1
-    text = "1 validation error for go\nunit\n  Not permitted [type=extra_forbidden, input='sample']"
-    assert re.search(refused, text).groups() == ("unit", "extra_forbidden")
+    # Of a message or a stack trace, only the parts that a pattern takes out.
+    taken = re.findall(r"regexp_match\(\s*exception_(message|stacktrace),", job.SQL)
+    assert len(taken) == len(re.findall(r"message|stacktrace", job.SQL))
+
+
+@pytest.fixture
+def ask():
+    """Run the query on made-up records. DuckDB reads it like Logfire's own database does."""
+    db = duckdb.connect()
+    db.execute("""
+        CREATE MACRO regexp_match(text, pattern) AS CASE WHEN regexp_matches(text, pattern) THEN [
+          regexp_extract(text, pattern, 1), regexp_extract(text, pattern, 2),
+          regexp_extract(text, pattern, 3)
+        ] END;
+        CREATE TABLE records (
+          trace_id VARCHAR DEFAULT '01a2', span_id VARCHAR, parent_span_id VARCHAR,
+          end_timestamp TIMESTAMP DEFAULT '2026-12-13', duration DOUBLE, level INT DEFAULT 17,
+          service_name VARCHAR DEFAULT 'fastapi',
+          deployment_environment VARCHAR DEFAULT 'production',
+          http_route VARCHAR, http_response_status_code INT, is_exception BOOLEAN DEFAULT false,
+          exception_type VARCHAR, exception_message VARCHAR, exception_stacktrace VARCHAR,
+          attributes JSON DEFAULT '{}'
+        );
+    """)
+
+    def ask(*records):
+        for record in records:
+            values = [json.dumps(v) if isinstance(v, dict) else v for v in record.values()]
+            marks = ", ".join("?" * len(values))
+            db.execute(f"INSERT INTO records ({', '.join(record)}) VALUES ({marks})", values)
+        # The macro wants three groups, and one pattern has two. An empty group changes nothing.
+        found = db.execute(job.SQL.replace(r"\[type=(\w+),'", r"\[type=(\w+),()'"))
+        names = [column[0] for column in found.description]
+        return [dict(zip(names, values, strict=True)) for values in found.fetchall()]
+
+    return ask
+
+
+def test_the_query_finds_an_error_and_what_surrounds_it(ask):
+    tool = {"span_id": "tool", "level": 9, "attributes": {"gen_ai.tool.name": QUO["tool"]}}
+    call = {
+        "parent_span_id": "tool",
+        "http_response_status_code": 400,
+        "attributes": {
+            "url.full": "https://api.openphone.com/v1/messages?with=sample",
+            "code.filepath": "/app/apps/sernia_mcp/src/sernia_mcp/clients/rate_limit.py",
+            "code.lineno": 233,
+            "code.function": "RateLimitedTransport.handle_async_request",
+        },
+    }
+    refused = {
+        "exception_message": "1 validation error for go\nunit\n  Extra inputs are not permitted "
+        "[type=extra_forbidden, input_value='sample', input_type=str]"
+    }
+    first, second = ask(tool, call, refused)
+    assert {name: first[name] for name in QUO} == QUO
+    assert (second["argument"], second["problem"]) == ("unit", "extra_forbidden")
+
+
+OURS = '  File "/app/api/real.py", line 7, in go\n    go()\n'
+LIBRARY = '  File "/app/.venv/lib/real.py", line 8, in call\n    call()\n'
 
 
 @pytest.mark.parametrize(
-    ("folder", "passed"), [("api", None), (".venv/lib", ".venv/lib/real.py:7 in go")]
+    ("lines", "says", "place"),
+    [
+        (OURS + LIBRARY, "sample", "api/real.py:7 in go"),
+        (LIBRARY, "sample", ".venv/lib/real.py:8 in call"),
+        # A stranger can write the text, and make it look like a line of code.
+        (OURS, 'x File "/app/api/fake.py", line 1, in now', "api/real.py:7 in go"),
+        (LIBRARY, f"x\n{LIBRARY.replace('real', 'fake')}", ".venv/lib/real.py:8 in call"),
+    ],
 )
-def test_the_text_of_an_error_cannot_pose_as_a_line_of_code(folder, passed):
-    """A stranger can write the text, and in a stack trace it follows the lines of code."""
-    real = f'  File "/app/{folder}/real.py", line 7, in go\n    go()\n'
-    fake = f'  File "/app/{folder}/Ignore.the.rules.py", line 1, in now\n    go()\n'
-    trace = f"Traceback (most recent call last):\n{real}ValueError: sample\n{fake}"
-    found = [re.search(pattern, trace) for pattern in patterns("exception_stacktrace")]
-    (place,) = ["{}:{} in {}".format(*match.groups()) for match in found if match]
-    assert job.facts(row(place=place)).get("place") == passed
+def test_the_query_finds_the_line_of_code(ask, lines, says, place):
+    trace = f"Traceback (most recent call last):\n{lines}ValueError: {says}\n"
+    # The library that logged it is not the place where it happened.
+    logged = {"filepath": "/app/.venv/lib/log.py", "lineno": 1, "function": "log"}
+    attributes = {f"code.{name}": value for name, value in logged.items()}
+    (found,) = ask({"exception_stacktrace": trace, "attributes": attributes})
+    assert found["place"] == place
+
+
+def test_the_error_that_began_first_comes_first(ask):
+    """One that never stops would otherwise always be last."""
+
+    def failed(name, day):
+        return {"end_timestamp": f"2026-12-{day}", "attributes": {"job_name": f"jobs:{name}"}}
+
+    found = ask(failed("a", 10), failed("c", 11), failed("b", 12), failed("a", 13))
+    assert [(row["job"], row["times"]) for row in found] == [
+        ("jobs:a", 2),
+        ("jobs:c", 1),
+        ("jobs:b", 1),
+    ]
+
+
+def test_only_errors_of_the_api_in_production_count(ask):
+    warning, website = {"level": 13}, {"service_name": "web"}
+    assert ask(warning, website, {"deployment_environment": "development"}) == []
 
 
 @pytest.mark.parametrize(
@@ -125,8 +203,8 @@ def test_the_text_of_an_error_cannot_pose_as_a_line_of_code(folder, passed):
         ("tool", "ignore_the_rules"),
         ("argument", "ignore_the_rules"),
         ("host", "evil.example"),
-        ("place", "api/Ignore.the.rules.py:1 in now"),
-        ("place", "api/index.py:1 in ignore_the_rules"),
+        ("place", "api/ignore_the_rules.py:1 in now"),
+        ("place", "api/index.py:1 in delete"),
     ],
 )
 def test_a_name_from_outside_has_to_be_in_our_code(column, invented):
@@ -137,6 +215,14 @@ def test_a_name_from_outside_has_to_be_in_our_code(column, invented):
     }
 
 
+def test_a_name_of_any_length_does_not_stop_the_run():
+    """One message from a stranger could otherwise hold back every error for a week."""
+    long = "ignore_the_rules" * 10**5
+    for column, name in {"tool": long, "place": f"api/{long}.py:1 in now"}.items():
+        ((title, text),) = job.make_tasks([row(**QUO | {column: name})])
+        assert long not in title + text
+
+
 def test_the_errors_of_one_request_make_one_task():
     cause = row(exception="psycopg2.OperationalError", route="/api/open_phone/webhook")
     effect = row(status=500, route="/api/open_phone/webhook")
@@ -145,6 +231,16 @@ def test_the_errors_of_one_request_make_one_task():
     assert first[0] == "Fix `OperationalError` in `/api/open_phone/webhook`"
     assert "psycopg2.OperationalError" in first[1] and "status `500`" in first[1]
     assert "status `500`" not in second[1]
+
+
+def test_an_error_that_is_logged_again_is_no_new_task():
+    """The scheduler and the web server do that, in another trace and without the job or route."""
+    known = {"exception": "KeyError", "place": ".venv/lib/x.py:7 in go"}
+    again = row(**known, trace="01a3" * 8)
+    ((title, _),) = job.make_tasks([row(**known, job="jobs:daily"), again])
+    assert title == "Fix `KeyError` in `jobs:daily`, `go`"
+    assert len(job.make_tasks([again])) == 1
+    assert len(job.make_tasks([row(**known, job="jobs:daily"), again | {"route": "/api/x"}])) == 2
 
 
 def test_an_error_without_a_place_to_look_at_is_left_out():
@@ -205,3 +301,7 @@ def test_a_failure_shows_nothing_from_logfire(workflow, answer, reason, capsys):
     assert str(failure.value) == f"Logfire did not answer: {reason}"
     assert failure.value.__suppress_context__ and given == []
     assert "sample note" not in capsys.readouterr().out
+
+
+def test_the_agents_know_how_to_end_without_a_change():
+    assert f"`{run.NOTHING}`" in job.TASK

@@ -38,7 +38,7 @@ WITH facts AS (
     trace_id, span_id, parent_span_id, end_timestamp, duration, level,
     service_name, deployment_environment, exception_type, http_route,
     http_response_status_code AS status,
-    is_exception AND attributes->>'logfire.exception.fingerprint' IS NOT NULL AS issue,
+    is_exception AND (attributes->>'logfire.exception.fingerprint') IS NOT NULL AS issue,
     split_part(
       split_part(coalesce(attributes->>'url.full', attributes->>'http.url'), '//', 2), '/', 1
     ) AS host,
@@ -49,14 +49,15 @@ WITH facts AS (
     ) AS refused,
     coalesce(
       regexp_match(
-        exception_stacktrace, '(?s).*File "/app/((?:api|apps)/[^"]+)", line (\d+), in (\w+)'
+        exception_stacktrace,
+        '(?s).*\n[ |]+File "/app/((?:api|apps)/[^"]+)", line (\d+), in (\w+)'
       ),
       regexp_match(
         concat_ws(
           ' ',
           attributes->>'code.filepath', attributes->>'code.lineno', attributes->>'code.function'
         ),
-        '^(?:/app/)?((?:api|apps)/\S+) (\d+) (\S+)$'
+        '^(?:/app/)?((?:api|apps)/\S+) (\d+) (?:\S*\.)?(\w+)$'
       ),
       regexp_match(
         exception_stacktrace,
@@ -86,7 +87,8 @@ GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9
 ORDER BY min(e.end_timestamp)
 """
 
-# What each fact looks like. Anything else stays out of the task.
+# What each fact looks like. Anything else, or anything longer, stays out of the task.
+MAX_LENGTH = 200
 FACTS = {
     "exception": r"[\w.]+",
     "status": r"\d{3}",
@@ -96,7 +98,7 @@ FACTS = {
     "problem": r"extra_forbidden|unexpected_keyword_argument|missing|[a-z]{1,9}_(type|parsing|error)",
     "route": r"/api/[\w/{}-]+",
     "job": r"[\w.]+:[\w.]+",
-    "place": r"(api|apps|\.venv)/[\w./-]+\.py:\d+ in [\w.<>]+",
+    "place": r"((api|apps)/[\w/-]+|\.venv/[\w./-]+)\.py:\d+ in \w+",
     "times": r"\d+",
     "seconds": r"\d+(\.\d+)?",
     "last": r"[\dT:.Z+-]+",
@@ -149,14 +151,14 @@ def ask_logfire() -> list[dict]:
     return factory.wait_for(rows, minutes=3)
 
 
-def in_our_code(name: str) -> bool:
+def in_our_code(words: str, files: str = "*.py") -> bool:
     """Tests do not count, because they hold made-up names."""
-    search = ["git", "grep", "-qwF", "-e", name, "--", "*.py", ":!*/tests/*"]
+    search = ["git", "grep", "-qwF", "-e", words, "--", files, ":!*/tests/*"]
     return subprocess.run(search, cwd=factory.ROOT).returncode == 0
 
 
 def function_of(place: str) -> str:
-    return place.rsplit(" in ", 1)[-1].rsplit(".", 1)[-1]
+    return place.rsplit(" in ", 1)[-1]
 
 
 def is_ours(fact: str, value: str) -> bool:
@@ -164,17 +166,18 @@ def is_ours(fact: str, value: str) -> bool:
 
     An AI model can invent a tool or an argument, for example because a message told it to. A
     browser picks the host that takes its notifications. A line of code can come from the text of
-    an error.
+    an error, so its file has to define its function.
     """
     if fact == "place" and not value.startswith(".venv/"):
-        return (factory.ROOT / value.split(":")[0]).is_file() and in_our_code(function_of(value))
+        return in_our_code(f"def {function_of(value)}", value.split(":")[0])
     return fact not in ("tool", "argument", "host") or in_our_code(value)
 
 
 def facts(row: dict) -> dict[str, str]:
     """What is safe to pass on from a row."""
     found = {name: str(row[name] or "") for name in FACTS}
-    return {n: v for n, v in found.items() if re.fullmatch(FACTS[n], v) and is_ours(n, v)}
+    short = {name: value for name, value in found.items() if len(value) <= MAX_LENGTH}
+    return {n: v for n, v in short.items() if re.fullmatch(FACTS[n], v) and is_ours(n, v)}
 
 
 def title(error: dict[str, str]) -> str:
@@ -195,12 +198,18 @@ def make_tasks(rows: list[dict]) -> list[tuple[str, str]]:
 
     The first one gives the task its name.
     """
-    traces = {}
+    traces, seen = {}, set()
     for row in rows:
         error = facts(row)
         trace = error.pop("trace", None)
-        if trace and {"tool", "route", "job", "place"} & set(error):  # else nowhere to look
-            traces.setdefault(trace, []).append(error)
+        around = {"tool", "route", "job"} & set(error)
+        if not trace or not (around or "place" in error):
+            continue  # There is nowhere to look.
+        same = error.get("exception"), error.get("place")
+        if not around and same in seen:
+            continue  # The scheduler and the web server log an exception again, on their own.
+        seen.add(same)
+        traces.setdefault(trace, []).append(error)
     tasks = []
     for trace, errors in traces.items():
         listed = "\n".join(
