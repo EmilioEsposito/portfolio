@@ -110,9 +110,9 @@ gh workflow run factory_agent.yml -f title="Title of the pull request" -f task="
 ```
 
 If strangers can write part of the text, as in a public issue, have a person approve the task first.
-Both triggers here avoid this. The dependency factory copies only facts from an alert: its number,
-its severity, the lockfile, the affected versions and the first fixed one. The agents cannot open
-the alert itself, because strangers wrote its text. The trigger for errors uses only
+Both triggers here avoid this. The dependency factory copies only facts from an alert: its number
+and severity, the package, the lockfile, the affected versions and the first fixed one. It leaves
+out the text, because strangers write that. The trigger for errors uses only
 [facts about the error](../logfire-investigate/README.md).
 
 ## Cost

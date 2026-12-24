@@ -268,8 +268,9 @@ jobs:
           uv run pytest -p scripts.ci_pytest_worker -p no:cacheprovider
           --tb=short -q --durations=20 -n 2 --dist=loadfile --max-worker-restart=0
 
-  # Without this job, a broken image shows only when Railway deploys main. It cannot catch every
-  # failure: Railway reuses layers from earlier builds, and this job starts from none.
+  # The bots' pull requests get no preview, so nothing else builds their images before Railway
+  # deploys main. This job cannot catch every failure: it starts from nothing, and Railway reuses
+  # layers from earlier builds.
   images:
     name: Production images
     if: github.event_name == 'pull_request' # Railway builds main itself

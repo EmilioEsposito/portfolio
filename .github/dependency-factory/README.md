@@ -37,7 +37,7 @@ switch of its own. While that is off, those updates are left to a person.
    pull request and starts a new run that tries each package alone. A package that fails alone goes
    to the agent. If `main` moved, it stops and leaves the work to the next run. Then it waits for
    Railway to report both services. Tests has built both production images by then, but a build can
-   still fail on Railway, which reuses layers from earlier builds. Production then keeps the old
+   still fail on Railway, which reuses layers from earlier builds. That service then keeps its old
    version.
 
 The resolve job reads whatever the registries send, so it cannot write to the repository or to

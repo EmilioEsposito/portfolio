@@ -69,5 +69,5 @@ Look for what the tests and that program cannot show:
 
    Write the `body` for the owner, in plain words and at most 150 words: what you checked, what
    nobody checked, and for `COMMENT` what they have to decide. Something counts as not checked only
-   if the worker, the tests and you all left it out. That you ran nothing yourself does not count,
-   because the tests ran the change.
+   if the worker, the tests and you all left it out. If you have only the worker's word for a check,
+   say so. Leave out that you ran nothing, because you are not supposed to.

@@ -1003,9 +1003,11 @@ def test_the_agents_are_told_what_the_program_expects():
     assert "`create`" in reviewer and "`submit_pending`" in reviewer
     # Neither agent builds the images, because both are told that the tests do.
     tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
-    builds = [step["run"] for step in tests["jobs"]["images"]["steps"] if "run" in step]
-    images = ("api/Dockerfile", "apps/web-react-router/Dockerfile")
-    assert builds == [f"docker build -f {path} ." for path in images]
+    images = tests["jobs"]["images"]
+    assert images["if"] == "github.event_name == 'pull_request'"  # also when a bot opened it
+    assert "continue-on-error" not in images
+    paths = ("api/Dockerfile", "apps/web-react-router/Dockerfile")
+    assert images["steps"][1:] == [{"run": f"docker build -f {path} ."} for path in paths]
     assert all("both production images" in " ".join(p.split()) for p in (worker, reviewer))
 
 
