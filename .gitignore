@@ -70,7 +70,6 @@ scratch/
 # Sanitized seed fixtures — too large for git and may contain unreviewed PII.
 # Stored in the Railway ci-bucket instead (see README "Sanitized Seed Data").
 api/seed_fixtures/
-.github/logfire-investigate/history.log
 
 # Agent-created local worktrees
 .claude/worktrees/

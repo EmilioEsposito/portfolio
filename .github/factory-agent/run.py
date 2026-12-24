@@ -6,8 +6,9 @@
   3. The reviewer comments on the lines, then approves the change or asks for fixes.
 
 A problem in step 2 or 3 goes back to the worker, twice at most. In the end this program merges the
-change, or asks the owner on the pull request. If there is no pull request, the run fails and opens
-an issue. README.md beside this file has the picture.
+change, or asks the owner on the pull request. Without a pull request, the run fails and opens an
+issue, unless the task offers to end with `Nothing to do:`. README.md beside this file has the
+picture.
 
 The agents (agent.py) run in Anthropic's cloud, and each one is its own bot on GitHub. This program
 runs in GitHub Actions. It holds the keys of both bots, so it never runs what an agent wrote.
@@ -31,6 +32,10 @@ from checks import Problem, check_change, check_tests, shortened
 MAX_DOLLARS = 5
 MAX_FIXES = 2  # how often a problem goes back to the worker before the owner gets it
 MAX_MOVES = 60  # how many changes in the lockfiles the comment for the owner lists
+
+# How a worker ends a task without a change. An upgrade does not offer this, because it has to change
+# something.
+NOTHING = "Nothing to do:"
 
 
 def read(path: str):
@@ -66,7 +71,11 @@ class Task:
         )
         stopped = worker.finish()
         if not (pull := self.find_pull()):
-            raise factory.FactoryError(f"no pull request ({stopped}): {worker.last_words()}")
+            said = worker.last_words()
+            nothing = NOTHING in self.text and said.lstrip("*`").startswith(NOTHING)
+            if nothing and stopped == "end_turn":
+                return said
+            raise factory.FactoryError(f"no pull request ({stopped}): {said}")
         link = pull["html_url"]
         factory.report(f"Its pull request: {link}")
         try:
@@ -285,6 +294,7 @@ def main() -> int:
             Bot(repo, os.environ[f"{app}_CLIENT_ID"], os.environ.pop(f"{app}_PRIVATE_KEY"))
             for app in ("FACTORY_APP", "REVIEWER_APP")
         ]
+        factory.report(f"## {title}\n\n{os.environ['TASK']}")
         with contextlib.closing(Task(title, os.environ["TASK"], *bots)) as task:
             factory.report(task.run())
     except Exception as error:  # Nobody watches these runs, so the last step opens an issue.

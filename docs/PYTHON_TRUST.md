@@ -23,7 +23,7 @@ identified in this bounded repository/build audit; it was not a forensic review.
 | API single-stage image | `python:3.11-slim`, floating uv `latest`, unfrozen sync, inherited pip | Bookworm Python 3.11 retained; refreshed OS CA package with explicit G3 distrust; hash-pinned pip bootstrap; uv 0.13.4 before venv/sync; `--locked`; base and venv checked |
 | MCP builder and final image | Floating uv/Python builder; separate runtime with unchecked base pip/OS roots | Common patched `trusted-python` base; pinned uv only in builder; verify final venv and base interpreter independently |
 | Python test CI | Unpinned setup-uv, reusable caches, one unfrozen sync | uv 0.13.4, new `emsign-2026-10-22` cache namespace, explicit Python/pip bootstrap, OS distrust, pre/post-install checks, locked installs |
-| Scheduled Logfire workflow | `pip install requests` using setup-python's inherited pip | Hash-pinned pip bootstrap first, then requests with certifi floor and trust check |
+| Scheduled Logfire workflow | `pip install requests` using setup-python's inherited pip | Installs no package any more: Python's standard library, after the OS distrust step |
 | Claude/Codex setup and worktree provisioner | Assumed host/snapshot installers were safe | Fail closed on outdated installers/active bad roots **before Python dependency downloads**; locked cloud syncs |
 | Web Docker base/deps/build/final stages | Node 22.23.2 inherited by all stages | Node 22.23.4 plus OS CA refresh/distrust and bundled/effective-root check before Corepack/pnpm; all stages inherit it |
 | Expo Docker stage | Node 20, unpinned global pnpm, missing patch inputs | Same Node 22.23.4 trust base; Corepack uses repository package-manager pin; copy existing patch/config inputs |

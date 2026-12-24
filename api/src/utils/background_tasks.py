@@ -34,6 +34,7 @@ def create_logged_task(
                 task_name=name or t.get_name(),
                 error_type=type(exc).__name__,
                 error_message=str(exc),
+                _exc_info=exc,  # else all failures look the same: they are logged in this line
             )
 
     task.add_done_callback(_on_done)
