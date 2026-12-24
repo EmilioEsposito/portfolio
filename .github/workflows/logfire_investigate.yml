@@ -1,72 +1,52 @@
 name: logfire-investigate
 
+# Twice a day, gives a new error from production to the factory's agents.
+# What they get to see, and why no more: .github/logfire-investigate/README.md
 on:
   schedule:
-    # Runs twice per day. Times are UTC; ET equivalents assume EDT (UTC-4)
-    # and will shift by an hour during EST — that's acceptable.
+    # Times are UTC; ET equivalents assume EDT (UTC-4) and will shift by an hour during EST.
     - cron: "0 13 * * *"   # ~09:00 ET
     - cron: "30 22 * * *"  # ~18:30 ET (6:30pm)
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry run: build and print the payload but do NOT fire the routine"
+        description: "Dry run: show the tasks, but give none to the agents"
         type: boolean
         default: false
 
-# Serialize runs so a manual run and the cron run never overlap.
 concurrency:
   group: logfire-investigate
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
+
+# A run on main could otherwise write the cache that Tests reads. `permissions` does not cover it.
+cache-mode: none
 
 jobs:
   investigate:
     if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
-    environment: logfire-routine
+    environment: logfire-routine # holds the key for Logfire, and only main can use it
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write # start the agents, and see which errors they have had
+      contents: read
+      pull-requests: read # see whether their last pull request is still open
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           ref: refs/heads/main
           persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-
-      - name: Install dependencies
+      - name: Remove a compromised certificate authority
         run: |
           sudo apt-get update && sudo apt-get install -y ca-certificates
           sudo sh apps/sernia_mcp/trust/distrust-emsign.sh
-          sh apps/sernia_mcp/trust/bootstrap-pip.sh python
-          python -m pip install "requests" "certifi>=2026.10.19"
-          python apps/sernia_mcp/trust/check_python_trust.py --require-certifi
-
-      - name: Run Logfire investigate
-        id: run
-        run: python .github/logfire-investigate/investigate.py ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
+      - run: python .github/logfire-investigate/investigate.py
         env:
-          LOGFIRE_BASE: ${{ vars.LOGFIRE_BASE }}
           LOGFIRE_GHA_TOKEN: ${{ secrets.LOGFIRE_GHA_TOKEN }}
-          CC_ROUTINE_TOKEN: ${{ secrets.CC_ROUTINE_TOKEN }}
-          CC_ROUTINE_ID: ${{ secrets.CC_ROUTINE_ID }}
-
-      - name: Show Claude session link
-        if: steps.run.outputs.fired == '1'
-        run: |
-          echo "Claude Code session: ${{ steps.run.outputs.session_url }}"
-          echo "Session id:          ${{ steps.run.outputs.session_id }}"
-
-      # The audit trail lives with the run: the fire record goes to the job
-      # summary (write_summary in investigate.py) and history.log is uploaded
-      # as an artifact. Nothing is committed back to the repo.
-      - name: Upload history.log audit entry
-        if: steps.run.outputs.fired == '1'
-        uses: actions/upload-artifact@v4
-        with:
-          name: history-log
-          path: .github/logfire-investigate/history.log
+          GH_TOKEN: ${{ github.token }}
+          AGENT_IS_ON: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID != '' && !inputs.dry_run }}

@@ -42,6 +42,7 @@ with pytest.MonkeyPatch.context() as patch:
     import run
 
 TITLE, TASK = "Upgrade `webby` to 2.0.0", "Move it, and change the code."
+OFFER = "Find the cause. If it is fixed already, start your last message with `Nothing to do:`."
 BRANCH, PULL = "factory-agent/42-1", "https://github.com/owner/repo/pull/9"
 WORKER, REVIEWER = "worker-bot[bot]", "reviewer-bot[bot]"
 KEYS = {name: rsa.generate_private_key(65537, 2048) for name in ("worker", "reviewer")}
@@ -724,6 +725,27 @@ def test_a_worker_without_a_change_is_reported(cloud, github, stop):
     assert run.main() == 1
     assert why_it_failed() == f"no pull request ({stop}): The worker says why."
     assert github.calls == []
+
+
+@pytest.mark.parametrize("start", ["Nothing to do:", "**Nothing to do:**"])
+def test_a_task_can_offer_to_end_without_a_change(cloud, github, monkeypatch, capsys, start):
+    monkeypatch.setenv("TASK", OFFER)
+    cloud.turns["worker"] = [lambda text: None]
+    cloud.says = ["I look.", f"{start} a later\ncommit has fixed it."]
+    assert run.main() == 0
+    assert github.calls == [] and not Path(os.environ["GITHUB_OUTPUT"]).exists()
+    printed = capsys.readouterr().out
+    assert f"## {TITLE}\n\n{OFFER}\n" in printed
+    assert f"\n{start} a later commit has fixed it.\n" in printed
+
+
+@pytest.mark.parametrize(("task", "stop"), [(TASK, "end_turn"), (OFFER, "budget_reached")])
+def test_nothing_to_do_can_be_a_failure(cloud, github, monkeypatch, task, stop):
+    """The task did not offer it, or the worker did not get to the end."""
+    monkeypatch.setenv("TASK", task)
+    cloud.turns["worker"], cloud.says = [lambda text: stop], ["Nothing to do: it is fixed."]
+    assert run.main() == 1
+    assert why_it_failed() == f"no pull request ({stop}): Nothing to do: it is fixed."
 
 
 def test_an_agent_that_says_nothing_is_reported_too(cloud, github):

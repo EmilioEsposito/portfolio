@@ -4,12 +4,13 @@
 production. One AI agent does the work and a second one reviews it on GitHub, each with an account
 of its own. When they cannot agree, or the change touches something sensitive, the owner decides.
 
-The [dependency factory](../dependency-factory/README.md) sends it updates that need a code change.
-You can also start it with any task you like.
+The [dependency factory](../dependency-factory/README.md) sends it updates that need a code change,
+and [another workflow](../logfire-investigate/README.md) sends it errors from production. You can
+also start it with any task you like.
 
 ```mermaid
 flowchart TB
-  start([A task from the<br>dependency factory<br>or a person]) --> worker
+  start([An upgrade, an error<br>from production, or<br>a person's task]) --> worker
   worker[<b>Worker</b><br>pushes a change and<br>opens a pull request] --> checks[<b>Checks and tests</b>]
   checks -- fail --> worker
   checks -- pass --> reviewer[<b>Reviewer</b><br>comments on lines]
@@ -20,7 +21,8 @@ flowchart TB
 ```
 
 A problem goes back to the worker twice at most, and then the owner decides. The owner also gets it
-when the worker cannot fix a failed test.
+when the worker cannot fix a failed test. An error from production can turn out to need no change.
+The worker then says why, and the run ends without a pull request.
 
 | File | What it does |
 | --- | --- |
@@ -105,9 +107,9 @@ everything after the trigger stays the same:
 gh workflow run factory_agent.yml -f title="Title of the pull request" -f task="What to do"
 ```
 
-If strangers can write part of the text, as in a public issue or a logged error, have a person
-approve the task first. The dependency factory avoids this by using only package names, paths and
-versions.
+If strangers can write part of the text, as in a public issue, have a person approve the task first.
+Both triggers here avoid this. The dependency factory uses only package names, paths and versions,
+and the one for errors uses only [facts about the error](../logfire-investigate/README.md).
 
 ## Cost
 
@@ -144,8 +146,8 @@ OIDC sign-in.
   owner.
 - **Turn it off:** `gh variable delete ANTHROPIC_FEDERATION_RULE_ID`. The dependency factory keeps
   running and leaves the other updates to a person.
-- **Try a task again:** start it by hand. The dependency factory sends each title once in 30 days,
-  and only when the agent's last pull request is closed.
+- **Try a task again:** start it by hand. The workflows send each title once in 30 days, and only
+  when the agent's last pull request is closed.
 - **When something breaks** and there is no pull request to say so, the issue "Software factory
   needs help" has the reason.
 - **Change what the agents are told:** edit [their prompts](prompts), then run a task to see what

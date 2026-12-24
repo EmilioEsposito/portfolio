@@ -8,6 +8,8 @@ import logfire
 from logfire import LogfireLoggingHandler
 from logfire.sampling import TailSamplingSpanInfo
 from opentelemetry import trace as otel_trace
+from opentelemetry.propagate import set_global_textmap
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from api.src.utils.llm_cost_breakdown import BilledCostSpanProcessor, CostBreakdownSpanProcessor
 
@@ -111,6 +113,10 @@ def ensure_logfire_configured(
     logging.getLogger("opentelemetry.sdk.trace").addFilter(_noise_filter)
 
     env_name = resolve_environment(environment)
+
+    # Do not read a caller's `baggage` header. Logfire would copy it onto our records, and
+    # .github/logfire-investigate passes some attributes on to a public place.
+    set_global_textmap(TraceContextTextMapPropagator())
 
     if mode == "test":
         logfire.configure(

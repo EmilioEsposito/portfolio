@@ -9,7 +9,9 @@ stored as a NULL environment that the alert counts as non-local.
 import os
 from unittest.mock import patch
 
-from api.src.utils.logfire_config import resolve_environment
+from opentelemetry import baggage, propagate
+
+from api.src.utils.logfire_config import ensure_logfire_configured, resolve_environment
 
 
 class TestResolveEnvironment:
@@ -41,3 +43,9 @@ class TestResolveEnvironment:
             with patch.dict(os.environ, env, clear=True):
                 assert resolve_environment() != ""
                 assert resolve_environment("") != ""
+
+
+def test_a_caller_cannot_write_into_our_records():
+    """Logfire copies OpenTelemetry's baggage onto every record of a request."""
+    ensure_logfire_configured(mode="test")
+    assert not baggage.get_all(propagate.extract({"baggage": "job_name=anything"}))
