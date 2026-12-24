@@ -22,6 +22,7 @@ import { AppSidebar } from "~/sites/portfolio/components/app-sidebar";
 import { Toaster } from "~/components/ui/toaster";
 import { cn } from "~/lib/utils";
 import { EnvBanner } from "~/components/env-banner";
+import { OpeningLine } from "~/components/opening-line";
 import { retireRootServiceWorkerOnce } from "~/lib/retire-root-service-worker";
 import { SerniaPublicError, SerniaPublicShell } from "~/sites/sernia-public/components/shell";
 import { TeamError } from "~/sites/team/components/team-error";
@@ -197,6 +198,7 @@ export default function App({ loaderData }: Route.ComponentProps) {
       return (
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
           <RetireStaffServiceWorker />
+          <OpeningLine className="bg-foreground" />
           <Toaster />
           <SidebarProvider>
             <AppSidebar />

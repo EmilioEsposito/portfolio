@@ -261,7 +261,7 @@ form's tick. The page is indexable, with its canonical on serniacapital.com.
 
 The API takes a second or two to answer with the units, so nothing a visitor
 clicks waits for it. A line across the top shows from the click until the next page
-opens (`OpeningLine` in `shell.tsx`), and the list page opens before its list is
+opens (`OpeningLine`), and the list page opens before its list is
 read: the list follows in the same response, after a placeholder (a bot gets the
 whole page at once). Each page also starts the read for the next one
 (`app/sites/sernia-public/lib/read-ahead.server.ts`): the home page the list, the list its first six

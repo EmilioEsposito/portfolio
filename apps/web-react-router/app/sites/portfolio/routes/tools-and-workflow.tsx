@@ -63,6 +63,21 @@ export default function ToolsAndWorkflow() {
                   runs.
                 </p>
               </div>
+              <div className="rounded-lg border  p-4 sm:col-span-2">
+                <p className="font-medium">Software factory</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  An automated path from a security alert to a fix in
+                  production. A script handles routine updates. When an update
+                  needs a code change, one AI agent writes it and another reviews
+                  it before I decide.
+                </p>
+                <Link
+                  to="/systems/software-factory"
+                  className="mt-3 inline-flex text-sm underline underline-offset-4"
+                >
+                  How the software factory works
+                </Link>
+              </div>
             </div>
           </div>
 

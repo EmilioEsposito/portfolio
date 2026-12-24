@@ -202,6 +202,17 @@ export default function SerniaCapital() {
             </CardContent>
           </Card>
         </div>
+
+        <p className="mt-6 text-sm text-muted-foreground">
+          Security updates for the packages they use go through a small{" "}
+          <Link
+            to="/systems/software-factory"
+            className="text-foreground underline underline-offset-4 hover:text-foreground/80 transition-colors"
+          >
+            software factory
+          </Link>
+          .
+        </p>
       </section>
     </main>
   );
