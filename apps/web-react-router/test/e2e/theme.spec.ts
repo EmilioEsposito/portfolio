@@ -25,8 +25,11 @@ async function portfolioPages(page: Page): Promise<string[]> {
 async function colors(page: Page, path: string, theme: "dark" | "light"): Promise<string[]> {
   await page.goto(PORTFOLIO + path);
   await expect(page.locator("html"), path).toHaveCSS("color-scheme", theme);
-  // The menu with the switch is drawn last, after hydration. The 404 page has no menu.
+  // The menu with the switch is drawn after hydration. The 404 page has no menu.
   if (path !== UNKNOWN) await expect(themeSwitch(page), path).toBeChecked({ checked: theme === "dark" });
+  // The server streams the end of a page inside hidden elements. React removes them within
+  // about 0.3 s, before or after it draws the menu.
+  await expect(page.locator("body template, body > [hidden]"), path).toHaveCount(0);
   return page.locator("html, body, body *").evaluateAll((elements) => {
     const names = [...getComputedStyle(elements[0])].filter((name) =>
       /color|fill|stroke|shadow|image|filter|opacity/.test(name),
