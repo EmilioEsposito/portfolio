@@ -88,7 +88,7 @@ def _may_start(job_id: str, send_at: datetime | None, message: str) -> bool:
     if send_at and datetime.now(UTC) - send_at > MAX_DELAY:
         due = send_at.strftime("%B %d, %Y at %I:%M %p %Z")
         raise MessageTooLateError(
-            f"Not sent, because it was over an hour late: {message} (due {due})"
+            f"Not sent, because it was over an hour late (due {due}): {message}"
         )
     return True
 
@@ -138,7 +138,7 @@ async def _execute_scheduled_email(
     send_at: datetime | None = None,
 ) -> None:
     """Execute a scheduled email. Called by APScheduler at run_date."""
-    if not _may_start(job_id, send_at, f"email to {to_str}: {subject}"):
+    if not _may_start(job_id, send_at, f"email to {to_str}: {subject}\n\n{body}"):
         return
     from api.src.google.common.service_account_auth import get_delegated_credentials
     from api.src.google.gmail.service import send_email as gmail_send_email

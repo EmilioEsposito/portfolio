@@ -54,7 +54,7 @@ def message(request, monkeypatch):
         monkeypatch.setattr(service_account_auth, "get_delegated_credentials", Mock())
         monkeypatch.setattr(gmail, "send_email", sent)
         call = lambda: tools.schedule_email(  # noqa: E731
-            CTX, ["+14125550123@example.com"], "The plumber is here", "Hello", None
+            CTX, ["+14125550123@example.com"], "Today", "The plumber is here", None
         )
 
     async def schedule(due: datetime) -> None:
