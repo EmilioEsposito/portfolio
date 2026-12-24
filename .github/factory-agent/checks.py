@@ -29,13 +29,13 @@ STEERING = set(
     ".github .claude .codex .agents .vscode .mcp.json agents.md claude.md codeowners "
     ".gitattributes .gitmodules".split()
 )
-# Where package.json and pyproject.toml list packages, and where they only limit versions. The rest
-# of those files are settings.
+# Where package.json and pyproject.toml list packages, and where pyproject.toml only limits their
+# versions. The rest of those files are settings, such as the oldest Python that a project accepts.
 PACKAGES = (
     "dependencies devDependencies optionalDependencies peerDependencies project.dependencies "
     "dependency-groups"
 ).split()
-LIMITS = "project.requires-python tool.uv.constraint-dependencies".split()
+LIMITS = "tool.uv.constraint-dependencies"
 # npm can have something else in this place: "npm:other@1.0.0" is another package, and "-" is none.
 VERSION = r"(?! *-)[\w.*^~<>=| -]*"
 # Characters that a page does not show, so two names can look the same. Many emoji end with
@@ -112,20 +112,20 @@ def check_files(base: str, commit: str) -> tuple[list[str], list[str]]:
         if path.endswith(("package.json", "pyproject.toml", factory.NPM_MANIFEST)):
             try:
                 if "000000" in entry or settings(path, base) != settings(path, commit):
-                    owner.append(f"`{path}` changes more than versions")
+                    owner.append(f"`{path}` changes more than package versions")
             except ValueError as error:
                 refused.append(f"{path} cannot be read: {error}")
     return refused, owner
 
 
 def settings(path: str, at: str) -> object:
-    """What a version file says besides versions, such as scripts or which packages it lists."""
+    """What a version file says besides package versions: which packages, scripts and so on."""
     text = factory.run("git", "show", f"{at}:{path}") + "\n"
     if path == factory.NPM_MANIFEST:
         floor = rf" +[^:\n]+: [\"']?{VERSION}[\"']?"
         return re.sub(rf"(?m)^overrides:\n(?:(?:{floor}| *#.*| *)\n)*", "", text)
     data = json.loads(text) if path.endswith(".json") else tomllib.loads(text)
-    for place in (*PACKAGES, *LIMITS):
+    for place in (*PACKAGES, LIMITS):
         *parents, key = place.split(".")
         part = data
         for name in parents:
