@@ -25,7 +25,8 @@ days old. In `pnpm-lock.yaml`, it also refused a version that a package does not
 Look for what the tests and that program cannot show:
 
 - **The task.** The change does what was asked, all of it, and nothing else. An edit that the task
-  does not explain has to go, however small.
+  does not explain has to go, however small. When the worker added the task to an open pull request,
+  the text of that pull request explains the earlier edits.
 - **Behavior that no test covers.** For an upgrade, compare the old and the new version of the
   package itself. Then check every place in the repository that uses it, also those that the change
   left alone.

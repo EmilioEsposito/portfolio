@@ -27,8 +27,8 @@ switch of its own. While that is off, those updates are left to a person.
 
 1. **Plan** reads the alerts and applies the rules above. The later jobs work on the same
    commit and check that the plan has not changed. When nothing is routine, it gives the agent one
-   update that needs a new major version, the most severe first. The task lists the facts of each
-   alert, because the agent cannot open them.
+   update that needs a new major version, the most severe first, unless its last one is still open.
+   The task lists the facts of each alert, because the agent cannot open them.
 2. **Resolve** raises the version floors in `pnpm-workspace.yaml` or `pyproject.toml` and
    regenerates the lockfiles, one package at a time. A package that breaks a rule is rolled
    back, and the others continue.

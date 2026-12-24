@@ -45,6 +45,7 @@ with pytest.MonkeyPatch.context() as patch:
 TITLE, TASK = "Upgrade `webby` to 2.0.0", "Move it, and change the code."
 OFFER = "Find the cause. If it is fixed already, start your last message with `Nothing to do:`."
 BRANCH, PULL = "factory-agent/42-1", "https://github.com/owner/repo/pull/9"
+OLD_BRANCH, OLD_PULL = "factory-agent/41-1", "https://github.com/owner/repo/pull/8"
 WORKER, REVIEWER = "worker-bot[bot]", "reviewer-bot[bot]"
 KEYS = {name: rsa.generate_private_key(65537, 2048) for name in ("worker", "reviewer")}
 LOG = "pytest\tRun tests\t2026-01-01T00:00:00Z E   assert 1 == 2"
@@ -248,6 +249,7 @@ class GitHub:
         self.tests: list = ["success"]  # how the next runs end; the last one repeats
         self.tested: list[str] = []
         self.updates: list[str] = []  # merges of main that a branch gets after the next look
+        self.drafts = True  # whether a bot may turn a pull request back into a draft
         self.calls: list[tuple[str, ...]] = []  # which bot ran each command, and its words
         self.merges: list[dict] = []  # what each try to merge asked for
         self.real_run = factory.run
@@ -268,11 +270,11 @@ class GitHub:
         self.git("fetch", "-q", "--depth=1", "origin", commit, cwd=self.checkout)
         self.git("checkout", "-q", commit, cwd=self.checkout)
 
-    def git(self, *command, cwd=None) -> str:
-        who = ("-c", "user.name=T", "-c", "user.email=t@t.invalid")
-        return self.real_run("git", *who, *command, cwd=cwd or self.origin)
+    def git(self, *command, cwd=None, who=WORKER) -> str:
+        author = ("-c", f"user.name={who}", "-c", "user.email=t@t.invalid")
+        return self.real_run("git", *author, *command, cwd=cwd or self.origin)
 
-    def push(self, change: dict[str, str | bytes | None], branch=BRANCH) -> str:
+    def push(self, change: dict[str, str | bytes | None], branch=BRANCH, who=WORKER) -> str:
         """Add a commit to a branch. A new branch starts from main."""
         if self.git("branch", "--list", "main"):
             source = branch if self.git("branch", "--list", branch) else "main"
@@ -284,23 +286,29 @@ class GitHub:
             if text is not None:
                 content = text.encode() if isinstance(text, str) else text
                 (self.sandbox / path).write_bytes(content)
-        return self.push_sandbox(branch)
+        return self.push_sandbox(branch, who)
 
-    def push_sandbox(self, branch=BRANCH) -> str:
+    def push_sandbox(self, branch=BRANCH, who=WORKER) -> str:
         self.git("add", "-A", cwd=self.sandbox)
-        self.git("commit", "-q", "--allow-empty", "-m", "Work", cwd=self.sandbox)
+        self.git("commit", "-q", "--allow-empty", "-m", "Work", cwd=self.sandbox, who=who)
         self.git("push", "-q", "origin", f"HEAD:refs/heads/{branch}", cwd=self.sandbox)
         return self.git("rev-parse", "HEAD", cwd=self.sandbox)
 
+    def open(self, branch: str, link: str, title: str, body: str):
+        number = int(link.rsplit("/", 1)[1])
+        if all(pull["number"] != number for pull in self.pulls):
+            pull = {"number": number, "html_url": link, "title": title, "body": body}
+            self.pulls.append({**pull, "branch": branch, "user": {"login": WORKER}})
+
     # What the agents do
 
-    def works(self, change: dict, stop: str = ""):
+    def works(self, change: dict, stop: str = "", branch: str = BRANCH):
         """The worker pushes a change, and opens a pull request if there is none."""
 
         def turn(text):
-            self.push(change)
-            pull = {"number": 9, "html_url": PULL, "user": {"login": WORKER}, "body": "It moves."}
-            self.pulls = self.pulls or [pull]
+            self.push(change, branch)
+            if branch == BRANCH:
+                self.open(BRANCH, PULL, os.environ["TITLE"], "It moves.")
             return stop
 
         return turn
@@ -309,7 +317,8 @@ class GitHub:
         """The reviewer, or somebody else, submits a review with comments on lines."""
 
         def turn(text):
-            commit, number = self.git("rev-parse", BRANCH), 100 + len(self.reviews)
+            commit = self.git("rev-parse", self.pulls[-1]["branch"])
+            number = 100 + len(self.reviews)
             review = {"id": number, "commit_id": commit, "state": state, "body": f"{who} read it."}
             self.reviews.append({**review, "user": {"login": who}})
             for path, line, body in lines:
@@ -333,8 +342,15 @@ class GitHub:
             case ("api", path):
                 assert not env, "the workflow's own token can read"
                 return json.dumps(self.read(path))
-            case ("api", "-X", "PUT", "repos/owner/repo/pulls/9/update-branch", "-f", expected):
-                return self.update_branch(expected.removeprefix("expected_head_sha="))
+            case ("api", "-X", "PUT", path, "-f", expected) if path.endswith("/update-branch"):
+                (pull,) = [p for p in self.pulls if f"/pulls/{p['number']}/" in path]
+                return self.update_branch(
+                    pull["branch"], expected.removeprefix("expected_head_sha=")
+                )
+            case ("api", "-X", "PATCH", path, "-f", title, "-f", body):
+                (pull,) = [p for p in self.pulls if path.endswith(f"/pulls/{p['number']}")]
+                pull["title"], pull["body"] = title.partition("=")[2], body.partition("=")[2]
+                return ""
             case ("api", "-X", "PUT", "repos/owner/repo/pulls/9/merge", *fields):
                 return self.merge(dict(field.split("=", 1) for field in fields[1::2]))
             case ("api", "-X", "DELETE", path):
@@ -345,6 +361,8 @@ class GitHub:
                 if self.conclusion == "cancelled":
                     raise factory.FactoryError("log not found")
                 return LOG
+            case ("pr", "ready", _, "--undo") if not self.drafts:
+                raise factory.FactoryError("Resource not accessible by integration")
             case ("api", _, "-f", "reviewers[]=owner") | ("pr", "ready" | "comment", *_):
                 return ""
         raise AssertionError(words)
@@ -352,23 +370,29 @@ class GitHub:
     def read(self, path: str) -> list | dict:
         path, _, query = path.removeprefix("repos/owner/repo/").partition("?")
         if path == "pulls":
-            assert query == f"base=main&head=owner:{BRANCH}"
-            return [{**p, "head": {"sha": self.git("rev-parse", BRANCH)}} for p in self.pulls]
-        if path == f"commits/heads/{BRANCH}":
-            head = self.git("rev-parse", BRANCH)
+            assert query == "base=main&per_page=100"
+            heads = [
+                {"sha": self.git("rev-parse", branch), "ref": branch, "label": f"owner:{branch}"}
+                for branch in (pull["branch"] for pull in self.pulls)
+            ]
+            return [{**p, "head": head} for p, head in zip(self.pulls, heads, strict=True)]
+        if path.startswith("commits/heads/"):
+            branch = path.removeprefix("commits/heads/")
+            head = self.git("rev-parse", branch)
             if self.updates:
-                self.git("update-ref", f"refs/heads/{BRANCH}", self.updates.pop())
-            return {"sha": head}
+                self.git("update-ref", f"refs/heads/{branch}", self.updates.pop())
+            return {"sha": head, "author": {"login": self.git("log", "-1", "--format=%an", head)}}
         if path.startswith("compare/main..."):
             commit = path.removeprefix("compare/main...")
             behind = int(self.git("rev-list", "--count", f"{commit}..main"))
             base = self.git("merge-base", "main", commit)
             return {"behind_by": behind, "merge_base_commit": {"sha": base}}
-        known = {"pulls/9/reviews": self.reviews, "pulls/9/comments": self.comments}
-        return {**known, "pulls/9": {"merged": False}}[path]
+        path = re.sub("^pulls/[89]", "pull", path)
+        known = {"pull/reviews": self.reviews, "pull/comments": self.comments}
+        return {**known, "pull": {"merged": False}}[path]
 
-    def update_branch(self, expected: str) -> str:
-        if self.git("rev-parse", BRANCH) != expected:
+    def update_branch(self, branch: str, expected: str) -> str:
+        if self.git("rev-parse", branch) != expected:
             raise factory.FactoryError("expected head sha didn't match current head ref")
         tree = self.git("merge-tree", "--write-tree", expected, "main")
         both = ("-p", expected, "-p", "main", "-m", "Merge main")
@@ -444,11 +468,12 @@ def agree(cloud, github):
 # --- From a task to a merge --------------------------------------------------
 
 
-def asked_owner(github) -> str:
+def asked_owner(github, link: str = PULL) -> str:
     """Check that nothing merged and that the owner was asked, and return the comment."""
     assert not github.merges
-    (ready,), (comment,) = github.words("pr", "ready"), github.words("pr", "comment")
-    assert ready == ("worker", "pr", "ready", PULL)
+    (*draft, ready), (comment,) = github.words("pr", "ready"), github.words("pr", "comment")
+    assert ready == ("worker", "pr", "ready", link) and comment[3] == link
+    assert draft == ([] if link == PULL else [(*ready, "--undo")])
     assert github.calls[-1][-1] == "reviewers[]=owner"
     assert comment[-1].startswith("@owner, ") and "actions/runs/42" in comment[-1]
     return comment[-1]
@@ -949,7 +974,105 @@ def test_the_last_step_opens_the_issue(monkeypatch, github):
     monkeypatch.setattr(run.sys, "argv", ["run.py", "--failed"])
     monkeypatch.setenv("REASON", "the run stopped early")
     assert run.main() == 0
-    assert asked == [("owner/repo", f"{TITLE}: the run stopped early", "42")]
+    assert asked == [("owner/repo", "42", f"{TITLE}: the run stopped early")]
+
+
+# --- A pull request that is still open ---------------------------------------
+
+ERROR = "Fix `KeyError` in `load`"
+
+
+@pytest.fixture
+def older(github, monkeypatch) -> str:
+    """The last commit of an earlier fix that waits for the owner, when an error comes in."""
+    monkeypatch.setenv("TITLE", ERROR)
+    github.open(OLD_BRANCH, OLD_PULL, "Fix `ValueError` in `load`", "The first fix.")
+    return github.push({"load.py": "first\n"}, OLD_BRANCH)
+
+
+@pytest.mark.parametrize("then", ["all is well", "no draft", "the tests fail", "main moves"])
+def test_a_task_can_go_into_an_open_pull_request(cloud, github, older, then):
+    def somebody_merges():
+        github.push({"other.py": "x = 1\n"}, "main")
+        return "success"
+
+    github.drafts = then != "no draft"
+    github.tests = {
+        "the tests fail": ["failure", "success"],
+        "main moves": [somebody_merges, "success"],
+    }.get(then, ["success"])
+    works = [github.works({"load.py": f"first and {n}\n"}, branch=OLD_BRANCH) for n in (2, 3)]
+    cloud.turns = {"worker": works, "reviewer": [github.submits("APPROVED")] * 2}
+    assert run.main() == 0
+    (task, *problems), review = cloud.messages(1), cloud.messages(2)[0]
+    assert task.endswith(f"\n\n- 8, branch `{OLD_BRANCH}`: Fix `ValueError` in `load`")
+    assert len(problems) == (then == "the tests fail")
+
+    # Its title and its text now cover both, and each reader learns what is new.
+    (pull,) = github.pulls
+    assert pull["title"] == f"Fix `ValueError` in `load`; {ERROR}"
+    assert pull["body"] == f"The first fix.\n\n# {ERROR}\n\nThe worker\nsays why."
+    assert review.startswith("Review pull request 8 in `owner/repo`")
+    assert f"Its branch is `{OLD_BRANCH}`" in review
+    assert f"The commits up to `{older}` are from earlier tasks" in review
+    assert f"> The first fix.\n\n> # {ERROR}\n" in review
+    text = asked_owner(github, OLD_PULL)
+    assert f"It now has another change, too: {ERROR}. It waits for you because:\n" in text
+    # The bots may merge here, but not what they had left to the owner before.
+    assert "- it already waited for you before this change\n" in text
+
+
+def test_a_combined_title_is_short_enough_for_github(cloud, github, agree, older):
+    github.pulls[0]["title"] = "Fix " + "x" * 240
+    cloud.turns["worker"] = [github.works({"load.py": "second\n"}, branch=OLD_BRANCH)]
+    assert run.main() == 0
+    assert len(github.pulls[0]["title"]) == 250
+
+
+@pytest.mark.parametrize(
+    ("task", "waits", "offered"),
+    [
+        (ERROR, "Fix `ValueError` in `load`", True),
+        (ERROR, "Upgrade `other` to 2.0.0", False),
+        (TITLE, "Fix `ValueError` in `load`", False),
+    ],
+)
+def test_an_upgrade_stays_alone(cloud, github, agree, older, monkeypatch, task, waits, offered):
+    monkeypatch.setenv("TITLE", task)
+    github.pulls[0]["title"] = waits
+    assert run.main() == 0
+    assert (OLD_BRANCH in cloud.messages(1)[0]) == offered
+    assert len(github.merges) == 1 and not [c for c in github.calls if OLD_PULL in c]
+
+
+def test_a_commit_by_the_owner_is_not_the_workers(cloud, github, agree, older):
+    def turn(text):
+        github.push({"other.py": "x = 1\n"}, OLD_BRANCH, who="owner")  # or "Update branch"
+        github.works(UPGRADE)(text)
+
+    cloud.turns["worker"] = [turn]
+    assert run.main() == 0
+    assert len(github.merges) == 1 and not [c for c in github.calls if OLD_PULL in c]
+
+
+def test_half_a_change_in_each_pull_request_is_reported(cloud, github, older):
+    def turn(text):
+        github.works({"load.py": "second\n"}, branch=OLD_BRANCH)(text)
+        github.works(UPGRADE)(text)
+
+    cloud.turns["worker"] = [turn]
+    assert run.main() == 1
+    assert why_it_failed() == f"the worker used more than one pull request: {OLD_PULL}, {PULL}"
+
+
+def test_a_pull_request_that_closes_during_the_work_is_reported(cloud, github, older):
+    def turn(text):
+        github.works({"load.py": "second\n"}, branch=OLD_BRANCH)(text)
+        github.pulls = []
+
+    cloud.turns["worker"] = [turn]
+    assert run.main() == 1
+    assert why_it_failed() == "no pull request (end_turn): The worker says why."
 
 
 # --- The agents --------------------------------------------------------------
@@ -1017,6 +1140,7 @@ def test_the_agents_are_told_what_the_program_expects():
     assert f"less than {factory.MIN_AGE_DAYS} days old" in worker
     assert "binary file" in worker and "a new `link:`" in worker and "does not show" in worker
     assert "`.github/dependency-factory/holds.json`" in worker and "does not ask for" in worker
+    assert f"`{run.NOTHING}`" in worker
     reviewer = (FOLDER / "prompts/reviewer.md").read_text()
     assert all(f"`{event}`" in reviewer for event in ("APPROVE", "REQUEST_CHANGES", "COMMENT"))
     assert "`create`" in reviewer and "`submit_pending`" in reviewer
