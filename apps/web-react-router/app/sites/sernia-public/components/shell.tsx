@@ -1,5 +1,6 @@
-import { isRouteErrorResponse, Link, NavLink, useNavigation, useRouteError, useRouteLoaderData } from "react-router";
+import { isRouteErrorResponse, Link, NavLink, useRouteError, useRouteLoaderData } from "react-router";
 
+import { OpeningLine } from "~/components/opening-line";
 import { LogoMark } from "~/components/sernia-logo";
 import { SERNIA_CONTACT_EMAIL, SERNIA_NAME } from "~/sites/sernia-public/lib/seo";
 import { serniaRoot } from "~/sites/sernia-root";
@@ -31,7 +32,7 @@ export function SerniaPublicShell({
   const teamHref = serniaRoot(useRouteError(), useRouteLoaderData("root"))?.teamHref ?? "/team";
   return (
     <div className="sernia-public flex min-h-[calc(100dvh-var(--env-banner-h,0px))] flex-col bg-background text-foreground">
-      <OpeningLine />
+      <OpeningLine className="bg-sernia-sky" />
       <header className="border-b">
         <div
           className={cn(column, "flex min-h-16 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 sm:min-h-[72px]")}
@@ -63,18 +64,6 @@ export function SerniaPublicShell({
         </div>
       </footer>
     </div>
-  );
-}
-
-/** A line across the top from the moment a link is clicked until its page opens. */
-function OpeningLine() {
-  if (useNavigation().state === "idle") return null;
-  return (
-    <div
-      role="progressbar"
-      aria-label="Opening the page"
-      className="sernia-opening fixed inset-x-0 top-0 z-50 h-[3px] origin-left bg-sernia-sky"
-    />
   );
 }
 
