@@ -15,6 +15,7 @@ import {
   Sun,
   Bot,
   ClipboardCheck,
+  Factory,
   LogIn,
   Siren,
 } from "lucide-react";
@@ -136,6 +137,13 @@ export function AppSidebar() {
           title: "Emergency SMS routing",
           url: "/systems/emergency-routing",
           icon: Siren,
+          onClick: toggleSidebarIfMobile,
+        },
+        {
+          type: "navigation",
+          title: "Software factory",
+          url: "/systems/software-factory",
+          icon: Factory,
           onClick: toggleSidebarIfMobile,
         },
         {
