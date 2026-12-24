@@ -511,13 +511,19 @@ def make_plan(alerts: list[dict], files: dict[str, str], include_mobile: bool = 
 def agent_task(alerts: list[dict], why: str) -> tuple[str, str]:
     """A title and a task for the agent, from the alerts for one package.
 
-    Only names, paths and versions go in, because strangers write the text of an advisory.
+    The agents cannot open the alerts, so the task lists their facts. It leaves out their text,
+    because strangers write that. A range cannot carry any: `in_range` has read each one to its
+    end, and it accepts only comparison signs and plain numbers.
     """
     package, fix = alerts[0]["package"], max((alert["fix"] for alert in alerts), key=version)
-    paths = " and ".join(sorted({alert["path"] for alert in alerts}))
-    numbers = ", ".join(str(alert["number"]) for alert in alerts)
+    listed = "\n".join(
+        f"- Alert {alert['number']} ({alert['severity']}) for {alert['path']}: "
+        f"affects `{alert['range']}`, first fixed in {alert['fix']}"
+        for alert in alerts
+    )
     return f"Upgrade `{package}` to {fix}", (
-        f"Dependabot reports a vulnerable `{package}` in {paths} (alerts {numbers}). "
+        f"Dependabot reports a vulnerable `{package}`. These facts are copied from its alerts:\n\n"
+        f"{listed}\n\n"
         f"The first release with every fix is {fix}. {why}\n\n"
         f"Move it to {fix} or later everywhere in those lockfiles, together with any package "
         "that holds it back, and change the code that the new version breaks. The version "

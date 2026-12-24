@@ -21,8 +21,9 @@ flowchart TB
 ```
 
 A problem goes back to the worker twice at most, and then the owner decides. The owner also gets it
-when the worker cannot fix a failed test. An error from production can turn out to need no change.
-The worker then says why, and the run ends without a pull request.
+when the worker cannot fix a failed test. The tests also build both production images, which the
+worker cannot do in its container. An error from production can turn out to need no change. The
+worker then says why, and the run ends without a pull request.
 
 | File | What it does |
 | --- | --- |
@@ -109,8 +110,10 @@ gh workflow run factory_agent.yml -f title="Title of the pull request" -f task="
 ```
 
 If strangers can write part of the text, as in a public issue, have a person approve the task first.
-Both triggers here avoid this. The dependency factory uses only package names, paths and versions,
-and the one for errors uses only [facts about the error](../logfire-investigate/README.md).
+Both triggers here avoid this. The dependency factory copies only facts from an alert: its number
+and severity, the package, the lockfile, the affected versions and the first fixed one. It leaves
+out the text, because strangers write that. The trigger for errors uses only
+[facts about the error](../logfire-investigate/README.md).
 
 ## Cost
 
@@ -138,8 +141,9 @@ OIDC sign-in.
 
 ## Operating it
 
-- **Watch it:** the pull request has the discussion. The run's summary links to each session in the
-  Console, which shows every step and the cost.
+- **Watch it:** the pull request has the discussion, and each review says what nobody checked: not
+  the worker, the tests or the reviewer. The run's summary links to each session in the Console,
+  which shows every step and the cost.
 - **Stop one task:** close its pull request, and the run ends at its next step. To stop an agent at
   once, stop its session in the Console. Cancelling the run does not do that.
 - **Undo a merge:** `gh pr revert <number>`, then merge the pull request that this opens.
