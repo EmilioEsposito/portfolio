@@ -17,9 +17,6 @@ def operational_openrouter_key() -> str:
     key = os.getenv(name, "").strip()
     if not key or not key.strip("* "):
         raise ValueError(f"{name} is required for operational inference")
-    if not HOSTED_API and key in (
-        os.getenv("OPENROUTER_API_KEY", "").strip(),
-        os.getenv("PUBLIC_PORTFOLIO_OPENROUTER_API_KEY", "").strip(),
-    ):
+    if not HOSTED_API and key == os.getenv("OPENROUTER_API_KEY", "").strip():
         raise ValueError(f"{name} must be a separate development credential")
     return key

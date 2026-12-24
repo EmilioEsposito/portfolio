@@ -68,8 +68,8 @@ test("SERNIA_PUBLIC_HOSTS replaces the default hosts", () => {
     assert.equal(rootRequestMode("https://preview.example.test/sernia-capital"), "sernia-not-found");
     assert.equal(rootRequestMode("https://preview.example.test/"), "sernia-public");
     assert.equal(rootRequestMode("https://serniacapital.com/"), "portfolio");
-    assert.equal(isApiProxyAllowed("preview.example.test", "/api/ai-demos/chat-emilio"), false);
-    assert.equal(isApiProxyAllowed("serniacapital.com", "/api/ai-demos/chat-emilio"), true);
+    assert.equal(isApiProxyAllowed("preview.example.test", "/api/open_phone/contacts"), false);
+    assert.equal(isApiProxyAllowed("serniacapital.com", "/api/open_phone/contacts"), true);
   });
   assert.equal(isSerniaHost("serniacapital.com"), true);
 });
@@ -139,8 +139,8 @@ test("the /api rule does not depend on the pages switch", () => {
     assert.equal(serniaPublicPagesEnabled(), false);
     assert.equal(isApiProxyAllowed("serniacapital.com", "/api/showing-bookings/public/units"), true);
     assert.equal(isApiProxyAllowed("serniacapital.com", "/api/sernia-ai/chat"), true);
-    assert.equal(isApiProxyAllowed("serniacapital.com", "/api/ai-demos/chat-emilio"), false);
-    assert.equal(isApiProxyAllowed("eesposito.com", "/api/ai-demos/chat-emilio"), true);
+    assert.equal(isApiProxyAllowed("serniacapital.com", "/api/open_phone/contacts"), false);
+    assert.equal(isApiProxyAllowed("eesposito.com", "/api/open_phone/contacts"), true);
   });
 });
 

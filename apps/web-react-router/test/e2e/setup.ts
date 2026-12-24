@@ -51,7 +51,6 @@ export function apiEnvironment(): Record<string, string> {
     OPENAI_API_KEY: "test-openai-key",
     ANTHROPIC_API_KEY: "test-anthropic-key",
     PORTFOLIO_OPENROUTER_API_KEY: "test-openrouter-key",
-    PUBLIC_PORTFOLIO_OPENROUTER_API_KEY: "test-public-openrouter-key",
     CLERK_SECRET_KEY: "test-clerk-secret",
     CLERK_WEBHOOK_SECRET: "test-clerk-webhook",
     TWILIO_ACCOUNT_SID: "test-twilio-sid",

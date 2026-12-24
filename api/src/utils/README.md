@@ -1,49 +1,23 @@
-# Inference gateway and public AI budgets
+# Inference gateway and shared API helpers
 
 Operational inference and evals read `PORTFOLIO_OPENROUTER_API_KEY` in every
 environment. The name is the same everywhere and the value is not: issue a
 separate key for local work, with its own credit limit in
 [OpenRouter keys](https://openrouter.ai/keys), and never copy a deployed
 service's value into development settings. SDK clients receive the key explicitly.
-Public chat demos use only
-`PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`, a separate capped key. Public model
-credentials are resolved at inference time; missing public configuration returns
-503 and cannot use the operations key or prevent application startup. There is no direct OpenAI/Anthropic fallback. Never place keys in
+There is no direct OpenAI/Anthropic fallback. Never place keys in
 frontend environment variables.
 
-The public agents use `openai/gpt-5.6-luna` with `low`
-reasoning (the provider spelling of light effort). Verified against the
-[model catalog](https://openrouter.ai/api/v1/models) on 2026-09-07; reasoning
-configuration follows [OpenRouter's reasoning documentation](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens).
 Production Claude IDs use dots: `anthropic/claude-sonnet-4.6`,
 `anthropic/claude-opus-4.7`, `anthropic/claude-haiku-4.5`.
 
-`PublicAIGuard` wraps all public inference paths before parsing/model dispatch:
+No public page runs inference. The retired public demo had its own capped key and
+request limits (`PublicAIGuard`, in Git history up to December 2026); start from those
+if a public AI feature returns, and never give it the operations key.
 
-- 24 KB streamed request body, 10 seconds to upload.
-- 16 messages, 4,000 characters each, 12,000 characters total; only user and
-  assistant roles. Only text reaches inference; browser-supplied tool results,
-  attachments, and system messages are never accepted as privileged context.
-- Six runs per minute and 30 per hour per ASGI client address, shared across
-  endpoints. Raw forwarded headers are not trusted. Configure the ASGI server
-  to trust only your actual ingress proxy; shared proxy identities may share
-  a budget, which fails closed.
-- Four active runs and 300 starts per rolling day per worker, across clients.
-- 60 seconds for the entire streaming response; cancellation releases the slot.
-- Agents have five model requests/four tool calls and 5,000 aggregate output
-  tokens per run, with 1,800 output tokens per model response. Tool network
-  calls also have timeouts and bounded content. Email is a single bounded call.
-
-These counters reset at worker restart and are multiplied by worker count.
-They are **not a durable account spending limit**. Set an OpenRouter credit limit on the dedicated public key for a durable
-spending backstop. Exhaustion pauses public inference without consuming the
-Sernia AI operations key. Do not raise worker count
-without considering the resulting public budget.
-
-For 429 responses, wait for the rolling window; a global daily cap can take
-up to a day to reopen. For provider failures, inspect Logfire status/cost and
-OpenRouter key balance without logging secrets. Changing providers requires
-checking model IDs, reasoning support, tools, and structured output support.
+For provider failures, inspect Logfire status/cost and OpenRouter key balance
+without logging secrets. Changing providers requires checking model IDs, reasoning
+support, tools, and structured output support.
 
 ## Private cron authorization
 
@@ -66,8 +40,7 @@ are display metadata, never local storage paths. Files are not publicly served.
 Limits are 5 MB per file, 5 files and 10 MB combined per latest message, 20 million
 pixels per image, and a 16 MB/15-second streamed request ceiling (including history).
 Encrypted PDFs are rejected. Validation is not antivirus or a guarantee that a
-document is trustworthy; document text remains untrusted model input. Existing
-authentication and public-demo attachment exclusion remain unchanged.
+document is trustworthy; document text remains untrusted model input.
 
 ## Shared operational helpers
 

@@ -382,11 +382,8 @@ export function PersonalHome() {
           </a>
         </div>
       </section>
-      <footer className="flex flex-wrap items-center justify-between gap-4 border-t pt-8 text-sm text-muted-foreground">
+      <footer className="border-t pt-8 text-sm text-muted-foreground">
         <p>Emilio Esposito</p>
-        <Link to="/multi-agent-chat" className="underline underline-offset-4">
-          Explore the AI demos
-        </Link>
       </footer>
     </main>
   );
