@@ -122,7 +122,7 @@ The reader's `ENVIRONMENT` map selects the expected name and Keychain entry.
 Web reads only the development Clerk pair. API and MCP share a backend reader
 and receive separate allowlists. Anyone holding that token can read the full
 backend Environment. Only use trusted checkouts under the same macOS login.
-Keep local inference separate from deployed inference and public demos.
+Keep local inference separate from deployed inference.
 
 **Other settings.** Put non-secret routing settings under `api`, `mcp` or
 `expo` in the primary checkout's ignored `.local/dev-settings.json`. Use the

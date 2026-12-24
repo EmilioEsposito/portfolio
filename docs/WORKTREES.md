@@ -180,9 +180,8 @@ be deleted separately after review.
 
 - If **OpenRouter appears unconfigured**, run `pnpm config:check api` in the affected checkout.
   Operations and evals use `PORTFOLIO_OPENROUTER_API_KEY` locally and on Railway, with
-  [a different value in each environment](../api/src/utils/README.md). Public demos use
-  `PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`. A check asking for a local-only variable indicates
-  an older revision. If the names are current, verify that provisioning finished. Restart the
+  [a different value in each environment](../api/src/utils/README.md). A check
+  asking for a local-only variable indicates an older revision. If the names are current, verify that provisioning finished. Restart the
   launcher to pick up changes to development settings.
 - **Node version error:** run `nvm install` if Node 22 is missing. Lifecycle wrappers and Codex actions
   activate installed Node automatically; for other pnpm commands, use `nvm use` or prefix them with

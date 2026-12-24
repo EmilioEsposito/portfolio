@@ -72,11 +72,10 @@ unless explicitly stated otherwise.
 | Default escalation assessor (Luna, low) | **OpenRouter** | Same operations key as above | `openai/gpt-5.6-luna` |
 | Optional Jev escalation classifier | **OpenRouter Decisions** | Same operations key as above | `typesafe/jev-1.13` |
 
-All runtime inference uses OpenRouter, including demo, email classification,
+All runtime inference uses OpenRouter, including email classification
 and escalation calls. Claude selections keep their model identities; direct
 Claude instruction/tool/message caching is preserved using OpenRouter cache
-controls; native web fetch is unavailable. Public demos use the separate
-`PUBLIC_PORTFOLIO_OPENROUTER_API_KEY` exclusively.
+controls; native web fetch is unavailable.
 Sonnet xhigh maps to high because that route does not support xhigh.
 
 The optional Jev classifier uses the TypeSafe SDK and a small endpoint adapter; see

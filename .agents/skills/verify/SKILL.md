@@ -37,7 +37,7 @@ own, but Gmail, Quo, Twilio and ClickUp calls leave the machine.
 
 ## Check the changed part
 
-- **Public pages** (`/`, `/showings`, `/multi-agent-chat`): open them in a browser at phone
+- **Public pages** (`/`, `/showings`, `/sernia-capital`): open them in a browser at phone
   and desktop widths. Look at the console and at failed requests. A click should show
   something at once, even on a slow API.
 - **Booking flow**: run the browser test, which uses capture mode and made-up keys. Its

@@ -43,6 +43,6 @@ test("the check sees a permanent redirect in either form", () => {
   assert.match('throw redirect(moved, 308);', PERMANENT);
   assert.match('return redirect("/x", { status: 301 });', PERMANENT);
   assert.match(readFileSync(`${APP}${HELPER}`, "utf8"), PERMANENT);
-  assert.doesNotMatch('return redirect("/multi-agent-chat");', PERMANENT);
+  assert.doesNotMatch('return redirect("/sernia-capital");', PERMANENT);
   assert.doesNotMatch('throw redirect(moved, { status: 307, headers });', PERMANENT);
 });

@@ -9,11 +9,10 @@ from api.src.utils.llm import async_openrouter_client, openrouter_client
 from api.src.utils.openrouter_models import resolve_model
 
 
-@pytest.mark.parametrize("local_key", [None, "", "ambient", "public"])
+@pytest.mark.parametrize("local_key", [None, "", "ambient"])
 @pytest.mark.asyncio
 async def test_local_clients_reject_unsafe_keys(monkeypatch, local_key):
     monkeypatch.setenv("OPENROUTER_API_KEY", "ambient")
-    monkeypatch.setenv("PUBLIC_PORTFOLIO_OPENROUTER_API_KEY", "public")
     monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
     if local_key is None:
         monkeypatch.delenv("PORTFOLIO_OPENROUTER_API_KEY", raising=False)
