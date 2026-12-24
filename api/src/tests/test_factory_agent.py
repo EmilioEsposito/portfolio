@@ -545,8 +545,8 @@ def test_nobody_sees_a_token_or_a_key(cloud, github, agree, capsys):
 @pytest.mark.parametrize(
     ("found_by", "told"),
     [
-        ("failure", "The tests on the pull request fail.\n\nThe end of their log:\n\n> 2026-01-01"),
-        ("cancelled", "The tests on the pull request fail.\n\nThe end of their log:\n\n\n\nFix"),
+        ("failure", "The tests on the pull request fail.\n\nThe end of each failed job's log"),
+        ("cancelled", "up to its last error:\n\n\n\nFix this"),
         ("program", "A program refuses this change: it adds a hidden character: '+admin\\u200b'"),
         ("reviewer", f"## {REVIEWER}, comment 500 on package.json, line 3\n\n> Move it too."),
     ],
@@ -577,6 +577,25 @@ def test_a_problem_goes_back_to_the_worker(cloud, github, agree, found_by, told)
     (raised,) = cloud.sent("/v1/sessions/session_1")
     left = "400" if found_by == "reviewer" else "500"
     assert raised["budget"]["max_list_cost"]["amount"] == left
+
+
+def test_the_worker_sees_why_each_job_failed(monkeypatch):
+    """The end of the whole log can be about one job only, or about nothing but its clean-up."""
+    error = "##[error]Process completed with exit code 1."
+    failures = {"pytest (not live)": "assert 1 == 2", "Sernia MCP (not live)": "assert 3 == 4"}
+    log = "\n".join(
+        f"{job}\tUNKNOWN STEP\t{line}"
+        for job, why in failures.items()
+        for line in [error, *["a test passed"] * 200, why, error, *["Post job cleanup."] * 200]
+    )
+    monkeypatch.setattr(factory, "finished_tests", lambda *a: {"id": 77, "conclusion": "failure"})
+    monkeypatch.setattr(factory, "run", lambda *a: log)
+    with pytest.raises(checks.Problem) as failed:
+        checks.check_tests("owner/repo", "a1")
+    assert failed.value.args[1].split("\n\n")[1:] == [
+        "\n".join([f"> {job}", *["> a test passed"] * 148, f"> {why}", f"> {error}"])
+        for job, why in failures.items()
+    ]
 
 
 def test_the_worker_can_disagree(cloud, github):
@@ -1339,12 +1358,14 @@ def test_the_last_step_needs_no_libraries():
     subprocess.run([sys.executable, "-c", script], cwd=FOLDER, check=True)
 
 
-def test_a_branch_that_nobody_has_read_gets_no_preview():
-    for name, job in (("tests", "preview-database-ready"), ("neon_workflow", None)):
-        config = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
-        jobs = [config["jobs"][job]] if job in config["jobs"] else config["jobs"].values()
-        rules = [each["if"] for each in jobs if "'dependency-factory/'" in str(each.get("if"))]
-        assert rules and all("'factory-agent/'" in rule for rule in rules)
+@pytest.mark.parametrize(
+    ("name", "job"), [("tests", "preview-ready"), ("neon_workflow", "preview")]
+)
+def test_a_branch_that_nobody_has_read_gets_no_preview(name, job):
+    config = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
+    for prefix in ("dependency-factory/", "factory-agent/"):
+        rule = f"!startsWith(github.event.pull_request.head.ref, '{prefix}')"
+        assert rule in config["jobs"][job]["if"]
 
 
 def test_the_files_that_do_not_wait_for_the_owner():
