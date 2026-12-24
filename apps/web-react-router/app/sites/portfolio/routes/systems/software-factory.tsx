@@ -149,10 +149,9 @@ function ReviewPicture() {
     { name: "narrow", width: 412, height: 750, shown: "@xl:hidden" },
     { name: "wide", width: 640, height: 585, shown: "hidden @xl:block" },
   ];
-  // Tailwind's own `dark:` follows the system, and the site's theme switch sets the class "dark".
   const themes = [
-    { theme: "light", shown: "block [.dark_&]:hidden" },
-    { theme: "dark", shown: "hidden [.dark_&]:block" },
+    { theme: "light", shown: "block dark:hidden" },
+    { theme: "dark", shown: "hidden dark:block" },
   ];
 
   return (
