@@ -32,7 +32,8 @@ jobs:
     permissions:
       actions: write # start the agents, and see which errors they have had
       contents: read
-      pull-requests: read # see whether their last pull request is still open
+      issues: write # list the errors that have to wait for the owner
+      pull-requests: read # see which pull requests of the agents are open
     steps:
       - uses: actions/checkout@v5
         with:

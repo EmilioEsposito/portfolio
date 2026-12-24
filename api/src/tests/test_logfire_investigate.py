@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import duckdb
 import pytest
+import yaml
 
 from api.src.tests.test_dependency_factory import factory
 from api.src.tests.test_factory_agent import run
@@ -313,6 +314,13 @@ def test_a_failure_shows_nothing_from_logfire(workflow, answer, reason, capsys):
     assert str(failure.value) == f"Logfire did not answer: {reason}"
     assert failure.value.__suppress_context__ and given == []
     assert "sample note" not in capsys.readouterr().out
+
+
+def test_the_workflow_can_list_the_errors_that_have_to_wait():
+    config = yaml.safe_load((SCRIPT.parents[1] / "workflows/logfire_investigate.yml").read_text())
+    access = config["jobs"]["investigate"]["permissions"]
+    needs = {"actions": "write", "contents": "read", "issues": "write", "pull-requests": "read"}
+    assert access == needs
 
 
 def test_the_agents_know_how_to_end_without_a_change():

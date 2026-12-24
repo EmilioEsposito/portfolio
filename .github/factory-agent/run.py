@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Take one task to a merged pull request, with one AI agent that works and one that reviews.
 
-  1. The worker writes the change, pushes it to its own branch and opens a draft pull request.
+  1. The worker writes the change and opens a draft pull request, or adds the change to one that is
+     still open.
   2. This program checks the change (checks.py) and waits for the tests.
   3. The reviewer comments on the lines, then approves the change or asks for fixes.
 
@@ -56,10 +57,12 @@ class Task:
         self.client, self.agents = sign_in(), []
         # The commit that was checked last, what changes in its lockfiles, and if the tests passed
         self.commit, self.moves, self.passed = None, None, False
+        # If the worker added to an older pull request, the last commit from before this task
+        self.earlier = None
 
     def run(self) -> str:
         """Do the task, and return the line to report."""
-        name = self.bots["worker"].name
+        name, before = self.bots["worker"].name, self.open_pulls()
         worker = self.start(
             "worker",
             factory.run("git", "rev-parse", "HEAD"),
@@ -67,9 +70,10 @@ class Task:
             f"# {self.title}\n\n{self.text}\n\n# Where it goes\n\n"
             f"Commit as `{name} <{name}@users.noreply.github.com>` and push to the new branch "
             f"`{self.branch}`. Then open a draft pull request from it to `main` in `{self.repo}`, "
-            "with the title of this task.",
+            f"with the title of this task.{self.offer(before)}",
         )
         stopped = worker.finish()
+        self.follow(worker, before)
         if not (pull := self.find_pull()):
             said = worker.last_words()
             nothing = NOTHING in self.text and said.lstrip("*`").startswith(NOTHING)
@@ -80,6 +84,8 @@ class Task:
         factory.report(f"Its pull request: {link}")
         try:
             reasons = self.get_approval(worker, stopped)
+            if self.earlier:
+                reasons.append("it already waited for you before this change")
             if os.environ.get("FACTORY_AGENT_MERGES") != "true":
                 reasons.append("the agents may not merge anything yet (`FACTORY_AGENT_MERGES`)")
         except factory.FactoryError as error:  # The owner can still use what is there.
@@ -142,10 +148,60 @@ class Task:
         """Act as one of the bots, with a new token."""
         return factory.as_bot(self.bots[kind].token(), "gh", *command)
 
+    def open_pulls(self) -> list[dict]:
+        """The worker's pull requests. Anybody could open one from its branches, so look who did."""
+        ours, name = f"{self.owner}:factory-agent/", self.bots["worker"].name
+        return [
+            p
+            for p in read(f"repos/{self.repo}/pulls?base=main&per_page=100")
+            if p["head"]["label"].startswith(ours) and p["user"]["login"] == name
+        ]
+
     def find_pull(self) -> dict | None:
-        """The worker's pull request. Anybody could open one from its branch, so look who did."""
-        pulls = read(f"repos/{self.repo}/pulls?base=main&head={self.owner}:{self.branch}")
-        return next((p for p in pulls if p["user"]["login"] == self.bots["worker"].name), None)
+        """The pull request of this task."""
+        return next((p for p in self.open_pulls() if p["head"]["ref"] == self.branch), None)
+
+    def offer(self, pulls: list[dict]) -> str:
+        """Name the open pull requests that this task may go into. An upgrade always stays alone."""
+        pulls = [p for p in pulls if not factory.is_upgrade(p["title"])]
+        if not pulls or factory.is_upgrade(self.title):
+            return ""
+        listed = [f"- {p['number']}, branch `{p['head']['ref']}`: {p['title']}" for p in pulls]
+        return (
+            "\n\nThese pull requests of yours are still open. Your instructions say when a change "
+            "belongs in one of them. Then push to its branch, and open no other.\n\n"
+        ) + "\n".join(listed)
+
+    def follow(self, worker: Agent, before: list[dict]) -> None:
+        """If the worker added its change to an older pull request, go on with that one."""
+        heads = {p["number"]: p["head"]["sha"] for p in before}
+
+        def is_used(pull: dict) -> bool:
+            branch, head = pull["head"]["ref"], heads.get(pull["number"])
+            if not head:
+                return branch == self.branch
+            newest = read(f"repos/{self.repo}/commits/heads/{branch}")
+            # The owner can add a commit too, for example with "Update branch".
+            author = (newest["author"] or {}).get("login")
+            return newest["sha"] != head and author == self.bots["worker"].name
+
+        used = [p for p in self.open_pulls() if is_used(p)]
+        if len(used) > 1:
+            links = ", ".join(p["html_url"] for p in used)
+            raise factory.FactoryError(f"the worker used more than one pull request: {links}")
+        if not used or used[0]["number"] not in heads:
+            return
+        (pull,) = used
+        self.branch, self.earlier = pull["head"]["ref"], heads[pull["number"]]
+        title = f"{pull['title']}; {self.title}"[:250]  # GitHub allows 256
+        text = f"{pull['body'] or ''}\n\n# {self.title}\n\n{worker.last_message()}"
+        # As a draft, nobody can merge it before the new commit is checked. That commit has already
+        # cancelled the approval, so the task can also go on without this.
+        with contextlib.suppress(factory.FactoryError):
+            self.on_github("worker", "pr", "ready", pull["html_url"], "--undo")
+        path = f"repos/{self.repo}/pulls/{pull['number']}"
+        new = ("-f", f"title={title}", "-f", f"body={text}")
+        self.on_github("worker", "api", "-X", "PATCH", path, *new)
 
     def check(self, pull: dict) -> list[str]:
         """Check, test and review the newest commit on top of the newest main.
@@ -199,19 +255,24 @@ class Task:
         """
         number, moves = pull["number"], "\n".join(self.moves)
         moves, said = (textwrap.indent(text or "Nothing.", "> ") for text in (moves, pull["body"]))
-        earlier = len(self.reviews_of(number))
+        known, earlier = len(self.reviews_of(number)), ""
+        if self.earlier:
+            earlier = (
+                "The pull request was open before, and the worker added this task to it. The commits "
+                f"up to `{self.earlier}` are from earlier tasks, which its text explains.\n\n"
+            )
         reviewer = self.start(
             "reviewer",
             base,  # so its instructions in the repository are those of main, not of the change
             f"Review: {self.title}",
             f"Review pull request {number} in `{self.repo}`, and submit your review on GitHub. Its "
             f"branch is `{self.branch}`, and the commit to review is `{self.commit}`.\n\n"
-            f"# The task that the worker got\n\n{self.title}\n\n{self.text}\n\n"
+            f"# The task that the worker got\n\n{self.title}\n\n{self.text}\n\n{earlier}"
             f"# What changes in the lockfiles\n\n{moves}\n\n"
             f"# What the worker says\n\n{said}\n\n{self.discussion(number)}",
         )
         stopped = reviewer.finish()
-        if not (reviews := self.reviews_of(number)[earlier:]):
+        if not (reviews := self.reviews_of(number)[known:]):
             return [f"the reviewer submitted no review ({stopped}): {reviewer.last_words()}"]
         if reviews[-1]["state"] == "CHANGES_REQUESTED":
             asked = self.discussion(number, only=reviews[-1]["id"])
@@ -262,8 +323,10 @@ class Task:
         if self.moves is not None:
             moves = "\n".join(shortened(self.moves, MAX_MOVES)) or "nothing"
             changes = f"What changes in the lockfiles at {self.commit}:\n\n```text\n{moves}\n```"
+        also = f"It now has another change, too: {self.title}. " if self.earlier else ""
         text = (
-            f"@{self.owner}, please merge or close this one. It waits for you because:\n\n{why}\n\n"
+            f"@{self.owner}, please merge or close this one. {also}It waits for you because:\n\n"
+            f"{why}\n\n"
             f"{changes}\n\n[What the agents did]({self.link})"
         )
         self.on_github("reviewer", "pr", "comment", link, "--body", text)
@@ -286,7 +349,7 @@ class Task:
 def main() -> int:
     repo, title = os.environ["GITHUB_REPOSITORY"], os.environ["TITLE"]
     if sys.argv[1:] == ["--failed"]:  # the workflow's last step, after a failure in any other
-        factory.ask_for_help(repo, f"{title}: {os.environ['REASON']}", os.environ["GITHUB_RUN_ID"])
+        factory.ask_for_help(repo, os.environ["GITHUB_RUN_ID"], f"{title}: {os.environ['REASON']}")
         return 0
     try:
         # Taken out of the environment, so no command that this program starts can see a key.
