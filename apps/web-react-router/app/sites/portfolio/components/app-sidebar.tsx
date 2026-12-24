@@ -66,7 +66,8 @@ type SidebarSection = {
 
 export function AppSidebar() {
   const { toggleSidebar, state } = useSidebar();
-  const { theme, setTheme } = useTheme();
+  // The theme on screen: the visitor's choice, or the system's until they make one.
+  const { resolvedTheme, setTheme } = useTheme();
   const isMobile = useIsMobile();
   const [mounted, setMounted] = useState(false);
 
@@ -193,7 +194,7 @@ export function AppSidebar() {
         {
           type: "action",
           title: "toggle-theme",
-          icon: !mounted ? Moon : theme === "dark" ? Moon : Sun,
+          icon: !mounted ? Moon : resolvedTheme === "dark" ? Moon : Sun,
           onClick: () => {}, // We'll handle the click in the custom render below
         },
       ],
@@ -231,7 +232,7 @@ export function AppSidebar() {
                           </div>
                           <Switch
                             id="dark-mode"
-                            checked={theme === "dark"}
+                            checked={resolvedTheme === "dark"}
                             onCheckedChange={(checked) =>
                               setTheme(checked ? "dark" : "light")
                             }

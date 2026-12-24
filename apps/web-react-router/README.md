@@ -333,7 +333,9 @@ the Team link, that portfolio and Sernia public pages make no request to Clerk,
 the portfolio's `/systems/leasing-leads` without tabs, and the proxy rule. The
 web server gets made-up Clerk keys whose Clerk host does not exist, so every team
 page is signed out and Clerk's script is blocked: what a signed-in team member
-sees is not covered.
+sees is not covered. `theme.spec.ts` opens every portfolio page in dark and in
+light mode, once by the system setting and once by the site's Light/Dark switch,
+and compares the colors of every element and whether it shows.
 It builds the app, starts the API and `node server.js` with a clean environment (`test/e2e/setup.ts`:
 made-up keys only, no secret, capture mode), opens the page on
 `serniacapital.localhost`, answers Turnstile's script in the browser and blocks
