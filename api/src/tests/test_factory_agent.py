@@ -23,6 +23,7 @@ from api.src.tests.test_dependency_factory import (
     PACKAGES,
     PYPROJECT,
     WORKSPACE,
+    alert,
     factory,
     files,
     integrity,
@@ -516,6 +517,21 @@ def test_each_agent_gets_only_what_it_needs(cloud, github, agree):
     assert "# What the worker says\n\n> It moves." in review
 
 
+def test_both_agents_get_the_facts_of_each_alert(cloud, github, agree, monkeypatch):
+    """The bots cannot open an alert, so the reviewer could not confirm the first fixed version."""
+    alerts = [alert(fix="2.0.0", number=7), alert(fix="1.5.0", number=8)]
+    title, task = factory.agent_task(alerts, "That is a new major version.")
+    monkeypatch.setenv("TITLE", title)
+    monkeypatch.setenv("TASK", task)
+    assert run.main() == 0
+    facts = [
+        f"- Alert {number} (high) for pnpm-lock.yaml: affects `< {fix}`, first fixed in {fix}\n"
+        for number, fix in ((7, "2.0.0"), (8, "1.5.0"))
+    ]
+    for (message,) in (cloud.messages(1), cloud.messages(2)):
+        assert "".join(facts) in message
+
+
 def test_nobody_sees_a_token_or_a_key(cloud, github, agree, capsys):
     assert run.main() == 0  # and `github.run` checks that no command can see a key
     printed = capsys.readouterr().out.splitlines()
@@ -985,6 +1001,12 @@ def test_the_agents_are_told_what_the_program_expects():
     reviewer = (FOLDER / "prompts/reviewer.md").read_text()
     assert all(f"`{event}`" in reviewer for event in ("APPROVE", "REQUEST_CHANGES", "COMMENT"))
     assert "`create`" in reviewer and "`submit_pending`" in reviewer
+    # Neither agent builds the images, because both are told that the tests do.
+    tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
+    builds = [step["run"] for step in tests["jobs"]["images"]["steps"] if "run" in step]
+    images = ("api/Dockerfile", "apps/web-react-router/Dockerfile")
+    assert builds == [f"docker build -f {path} ." for path in images]
+    assert all("both production images" in " ".join(p.split()) for p in (worker, reviewer))
 
 
 # --- The rules for a change --------------------------------------------------

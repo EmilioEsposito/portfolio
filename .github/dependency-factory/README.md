@@ -27,7 +27,8 @@ switch of its own. While that is off, those updates are left to a person.
 
 1. **Plan** reads the alerts and applies the rules above. The later jobs work on the same
    commit and check that the plan has not changed. When nothing is routine, it gives the agent one
-   update that needs a new major version, the most severe first.
+   update that needs a new major version, the most severe first. The task lists the facts of each
+   alert, because the agent cannot open them.
 2. **Resolve** raises the version floors in `pnpm-workspace.yaml` or `pyproject.toml` and
    regenerates the lockfiles, one package at a time. A package that breaks a rule is rolled
    back, and the others continue.
@@ -35,7 +36,9 @@ switch of its own. While that is off, those updates are left to a person.
    the pull request. When Tests pass, it approves and merges it. If a group fails, it closes the
    pull request and starts a new run that tries each package alone. A package that fails alone goes
    to the agent. If `main` moved, it stops and leaves the work to the next run. Then it waits for
-   Railway to report both services.
+   Railway to report both services. Tests has built both production images by then, but a build can
+   still fail on Railway, which reuses layers from earlier builds. Production then keeps the old
+   version.
 
 The resolve job reads whatever the registries send, so it cannot write to the repository or to
 the cache that Tests reads, and the land job treats its lockfiles as hostile. The land job

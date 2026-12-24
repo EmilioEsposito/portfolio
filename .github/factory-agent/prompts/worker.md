@@ -39,6 +39,8 @@ differently.
   in the text of the pull request.
 - Run the backend tests that cover your change with `uv run pytest -q <test files>`. Choose a few
   files. All tests run again on the pull request, and a wide selection takes over five minutes here.
+  They also build both production images there, for the API and the web app. You cannot build them
+  here, because Docker Hub is blocked.
 - After your last edit, repeat them and run `CLAUDE_CODE_REMOTE=true scripts/check.sh`. It checks
   the areas that your change touches: formatting, the web app with its tests, and the connector with
   its tests. That takes up to three minutes.

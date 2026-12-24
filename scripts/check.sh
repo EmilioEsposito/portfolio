@@ -6,7 +6,8 @@
 #   scripts/check.sh --full   every area, plus the backend suite and the web build
 #
 # Every check runs even after a failure, and the failures are listed at the end. CI
-# (.github/workflows/tests.yml) stays the full contract: it adds the browser test.
+# (.github/workflows/tests.yml) stays the full contract: it adds the browser test and the
+# production images.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
