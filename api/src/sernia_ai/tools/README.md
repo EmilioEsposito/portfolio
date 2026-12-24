@@ -251,6 +251,7 @@ One-time scheduled SMS and email delivery via APScheduler date trigger.
 - **Routing resolved at schedule time** — `resolve_sms_routing()` / `resolve_email_routing()` runs when the tool is called, not when the message sends. Phone ID, mailbox, and approval are determined up front.
 - **Executor functions** (`_execute_scheduled_sms`, `_execute_scheduled_email`) run outside agent context at the scheduled time. They create fresh API clients/credentials.
 - **Job IDs** use `scheduled_sms_` / `scheduled_email_` prefixes to distinguish from system jobs.
+- **Late starts** — after a server problem, a message still goes out up to one hour late. Later than that, it is not sent, and the owner gets an email with its text.
 - **Timezone handling** — `send_at` is a naive datetime interpreted in the given `timezone` (default `America/New_York`).
 
 ## Emergency Escalation (`escalation_tools.py`)

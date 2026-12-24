@@ -9,6 +9,7 @@ function getPublicPages(): string[] {
     "/systems/emergency-routing",
     "/systems/leasing-leads",
     "/systems/leasing-evals",
+    "/systems/software-factory",
   ];
 }
 

@@ -4,7 +4,6 @@ import { Link, useLocation } from "react-router";
 import {
   Home,
   Settings,
-  MessageSquare,
   FlaskConical,
   Calendar,
   Inbox,
@@ -16,6 +15,7 @@ import {
   Sun,
   Bot,
   ClipboardCheck,
+  Factory,
   LogIn,
   Siren,
 } from "lucide-react";
@@ -102,18 +102,6 @@ export function AppSidebar() {
       ],
     },
     {
-      label: "AI in practice",
-      items: [
-        {
-          type: "navigation",
-          title: "Agent showcase",
-          url: "/multi-agent-chat",
-          icon: MessageSquare,
-          onClick: toggleSidebarIfMobile,
-        },
-      ],
-    },
-    {
       label: "Sernia Capital",
       items: [
         {
@@ -149,6 +137,13 @@ export function AppSidebar() {
           title: "Emergency SMS routing",
           url: "/systems/emergency-routing",
           icon: Siren,
+          onClick: toggleSidebarIfMobile,
+        },
+        {
+          type: "navigation",
+          title: "Software factory",
+          url: "/systems/software-factory",
+          icon: Factory,
           onClick: toggleSidebarIfMobile,
         },
         {

@@ -11,15 +11,17 @@ export default [
   route("*", "sites/not-found.tsx"),
   route("robots.txt", "sites/robots.txt.ts"),
 
-  // Portfolio (eesposito.com): public pages, AI demos and write-ups.
+  // Portfolio (eesposito.com): public pages and write-ups.
   route("calendly", "sites/portfolio/routes/calendly.tsx"),
-  route("multi-agent-chat", "sites/portfolio/routes/multi-agent-chat.tsx"),
   route("sernia-capital", "sites/portfolio/routes/sernia-capital.tsx"),
   route("tools-and-workflow", "sites/portfolio/routes/tools-and-workflow.tsx"),
   route("systems/emergency-routing", "sites/portfolio/routes/systems/emergency-routing.tsx"),
   route("systems/leasing-evals", "sites/portfolio/routes/systems/leasing-evals.tsx"),
   route("systems/sernia-ai", "sites/portfolio/routes/systems/sernia-ai.tsx"),
   route("systems/leasing-leads", "sites/portfolio/routes/systems/leasing-leads.tsx"),
+  route("systems/software-factory", "sites/portfolio/routes/systems/software-factory.tsx"),
+  // Retired agent demo: these redirect to /sernia-capital.
+  route("multi-agent-chat", "sites/portfolio/routes/multi-agent-chat.tsx"),
   route("chat-emilio", "sites/portfolio/routes/chat-emilio.tsx"),
   route("chat-weather", "sites/portfolio/routes/chat-weather.tsx"),
   ...prefix("ai-email-responder", [

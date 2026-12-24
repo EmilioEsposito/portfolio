@@ -176,8 +176,6 @@ test("on a Sernia host the /api proxy refuses everything else, `..` tricks inclu
     "/api/",
     "/api/docs",
     "/api/openapi.json",
-    "/api/ai-demos/chat-emilio",
-    "/api/ai-demos/multi-agent-chat",
     "/api/agent-conversations/conversations/history",
     "/api/open_phone/contacts",
     "/api/open_phone/create_contacts_in_openphone",
@@ -218,7 +216,7 @@ test("on a Sernia host the /api proxy refuses everything else, `..` tricks inclu
 
 test("on any other host the /api proxy forwards every path, as before", () => {
   for (const host of ["eesposito.com", "localhost:5293", "react-router-portfolio-pr-123.up.railway.app", undefined]) {
-    for (const url of ["/api/sernia-ai/chat", "/api/ai-demos/chat-emilio", "/api/docs", "/api/open_phone/contacts"]) {
+    for (const url of ["/api/sernia-ai/chat", "/api/docs", "/api/open_phone/contacts"]) {
       assert.equal(isApiProxyAllowed(host, url), true, `${host}${url}`);
     }
   }

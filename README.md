@@ -1,8 +1,7 @@
 # Emilio Esposito · Portfolio & operational AI
 
-Source for [eesposito.com](https://eesposito.com), its public AI demos, and the
-operations software I build for Sernia Capital, the rental real estate business
-I co-founded. This repository contains personal and Sernia Capital work; employer
+Source for [eesposito.com](https://eesposito.com) and the operations software I
+build for Sernia Capital, the rental real estate business I co-founded. This repository contains personal and Sernia Capital work; employer
 code is outside it.
 
 ## Systems
@@ -12,12 +11,10 @@ code is outside it.
 | [SerniaAI](https://eesposito.com/systems/sernia-ai) | Operations agent with persistent context, business tools, and human approval flows. | [Agent guide](api/src/sernia_ai/README.md) |
 | [Emergency routing](https://eesposito.com/systems/emergency-routing) | Assesses incoming property messages and routes qualifying alerts through Twilio. | [Assessment and dispatch](api/src/open_phone/README.md) |
 | [Zillow Leads Agent](https://eesposito.com/systems/leasing-leads) | Answers from reviewed rental listings and can offer and book showings, with configurable approval for replies. | [Lead agent guide](api/src/zillow_leads/README.md) |
-| [Public agent demo](https://eesposito.com/multi-agent-chat) | Routed chat with a visible execution trace. | [Demo agents](api/src/portfolio/README.md) |
 
 Operational records and tools require authentication; the team signs in at
-serniacapital.com/team, and eesposito.com has no sign-in. Public demos use separate,
-limited tools and a capped inference credential; request, concurrency, time, and
-model budgets bound public usage. See [public AI controls](api/src/utils/README.md).
+serniacapital.com/team, and eesposito.com has no sign-in
+and runs no AI for visitors.
 
 The general operations agent connects Quo, Google Workspace, ClickUp, database search,
 and scheduling. Approval requirements are enforced in tool code and depend on
@@ -77,7 +74,7 @@ Public contributors do not need private bucket access.
 
 Read [AGENTS.md](AGENTS.md) and the relevant module guide. Keep PRs focused,
 include validation and the web preview URL, and preserve the separation between
-public demos and authenticated operations. Do not commit credentials, private
+public pages and authenticated operations. Do not commit credentials, private
 memory, or unreviewed business fixtures.
 
 [PR environments](.github/PR_ENVIRONMENTS.md) use isolated database branches.

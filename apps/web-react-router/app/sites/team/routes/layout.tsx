@@ -1,9 +1,10 @@
 import { useEffect } from "react";
 import { ClerkProvider } from "@clerk/react-router";
-import { data, Outlet, useMatches, useNavigation, useRouteLoaderData } from "react-router";
+import { data, Outlet, useMatches, useRouteLoaderData } from "react-router";
 
 import type { Route } from "./+types/layout";
 import { EnvBanner } from "~/components/env-banner";
+import { OpeningLine } from "~/components/opening-line";
 import { SidebarInset, SidebarProvider } from "~/components/ui/sidebar";
 import { retireRootServiceWorkerOnce } from "~/lib/retire-root-service-worker";
 import { TeamCountsProvider } from "~/sites/team/components/team-counts";
@@ -49,18 +50,6 @@ type ClerkRootData = React.ComponentProps<typeof ClerkProvider>["loaderData"] & 
 /** Team pages that bring their own sidebar (the conversation sidebar) set this `handle`. */
 export type TeamPageHandle = { ownSidebar?: boolean };
 
-/** A line across the top from the moment a link is clicked until its page opens. */
-function OpeningLine() {
-  if (useNavigation().state === "idle") return null;
-  return (
-    <div
-      role="progressbar"
-      aria-label="Opening the page"
-      className="sernia-brand sernia-opening fixed inset-x-0 top-0 z-50 h-[3px] origin-left bg-sernia-sky"
-    />
-  );
-}
-
 export default function TeamLayout({ loaderData }: Route.ComponentProps) {
   // The root loader ran Clerk for this request and carries its state.
   const root = useRouteLoaderData("root") as ClerkRootData | undefined;
@@ -89,7 +78,7 @@ function TeamPages({ banner, ownSidebar }: { banner: React.ReactNode; ownSidebar
       <TeamDeviceProvider>
         {/* The approvals and open tasks behind the navigation's badges and the team home. */}
         <TeamCountsProvider>
-          <OpeningLine />
+          <OpeningLine className="sernia-brand bg-sernia-sky" />
           {ownSidebar ? (
             <>
               {banner}

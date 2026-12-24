@@ -14,7 +14,7 @@ function guard(host, originalUrl) {
 }
 
 test("on a Sernia host the proxy answers 404 for anything but the public booking API and the team's API", () => {
-  for (const url of ["/api/ai-demos/chat-emilio", "/api/docs", "/api/open_phone/contacts", "/api/sernia-ai/../docs", "/api"]) {
+  for (const url of ["/api/docs", "/api/open_phone/contacts", "/api/sernia-ai/../docs", "/api"]) {
     const result = guard("serniacapital.com", url);
     assert.equal(result.forwarded, false, url);
     assert.equal(result.status, 404, url);

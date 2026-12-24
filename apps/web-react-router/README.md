@@ -31,7 +31,7 @@ the site it serves. `~/` resolves to `app/`.
 
 | Domain | Serves | Sign-in |
 |---|---|---|
-| eesposito.com | The portfolio: home, AI demos, `/systems/*` write-ups (`/systems/leasing-leads` included), `/sitemap.xml`, `/robots.txt`. Everything else is the portfolio's 404, `/team` included. | None. No Clerk script and no Clerk request. |
+| eesposito.com | The portfolio: home, `/systems/*` write-ups (`/systems/leasing-leads` included), `/sitemap.xml`, `/robots.txt`. Everything else is the portfolio's 404, `/team` included. | None. No Clerk script and no Clerk request. |
 | serniacapital.com | Sernia's public pages (`/`, `/showings`, `/showings/*`, `/privacy`, `/sms-terms`), `/robots.txt` (disallows `/team`), and the team's pages under `/team`. Everything else is the Sernia 404. `www.serniacapital.com/team...` redirects (308) to the same address on `serniacapital.com`; the public pages answer on `www` as they are. | `/team` only. |
 | dev.eesposito.com, PR previews, localhost | The portfolio, the Sernia public pages at their paths, and `/team`, since the team's pages are served on any host outside production. | `/team` only. |
 
@@ -46,7 +46,7 @@ app/
     home.tsx                `/`: the Sernia home page on a Sernia host, the portfolio's elsewhere
     not-found.tsx           unknown URLs, so a Sernia host answers its own 404
     robots.txt.ts           robots.txt, by host
-    portfolio/              eesposito.com: public pages, AI demos, /systems write-ups; no Clerk
+    portfolio/              eesposito.com: public pages, /systems write-ups; no Clerk
     sernia-public/          serniacapital.com: no sign-in and no Clerk
     team/                   serniacapital.com/team: the signed-in Sernia staff pages
   components/ lib/ hooks/   code more than one site uses
@@ -158,16 +158,16 @@ The sidebar and compact mobile navigation share the destinations in
 ## Public experiences
 
 - `/`: portfolio and selected work.
-- `/multi-agent-chat`: agent showcase with streamed execution activity.
 - `/systems/leasing-leads`: Zillow Leads Agent architecture, who is told what about a showing, what is left to people, and evaluation links. Public and server-rendered, with no sign-in; a line points Sernia staff to `https://serniacapital.com/team`.
 - `/calendly`: meeting scheduling.
 
 The retired `/ai-email-responder` and `/ai-email-responder/architecture` URLs
 permanently redirect to `/systems/leasing-leads`. Their fictional drafting API
-and fixtures have been removed. The public chat showcase retains its budget
-and credential controls.
+and fixtures have been removed.
 
-The former standalone career/weather chat URLs redirect to the agent showcase.
+The public agent demo was retired in December 2026. `/multi-agent-chat`,
+`/chat-emilio` and `/chat-weather` redirect to `/sernia-capital`, and their API
+and inference key are gone.
 The retired `/examples/*` and `/test` routes have been removed. The backend's example
 REST and GraphQL endpoints have also been removed. Historical database migrations
 and inactive table metadata remain so this UI cleanup does not delete stored data.
@@ -261,7 +261,7 @@ form's tick. The page is indexable, with its canonical on serniacapital.com.
 
 The API takes a second or two to answer with the units, so nothing a visitor
 clicks waits for it. A line across the top shows from the click until the next page
-opens (`OpeningLine` in `shell.tsx`), and the list page opens before its list is
+opens (`OpeningLine`), and the list page opens before its list is
 read: the list follows in the same response, after a placeholder (a bot gets the
 whole page at once). Each page also starts the read for the next one
 (`app/sites/sernia-public/lib/read-ahead.server.ts`): the home page the list, the list its first six
@@ -385,5 +385,3 @@ load, and the Dockerfile copies it into the image. `server.js` serves
 `build/client` without redirecting a folder to its trailing slash, because
 `build/client/team/` holds the service worker and `/team` is a page.
 
-See [AI showcase backend documentation](../../api/src/portfolio/README.md) for
-model configuration, execution events, and abuse controls.

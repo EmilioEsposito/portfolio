@@ -112,31 +112,7 @@ export async function proxyToBackend(req, res, targetUrl, logTag) {
   const loggedRequest = `${req.method} ${pathForLog(req.originalUrl)}`;
   console.log(`[${logTag}] ${loggedRequest}`);
 
-  // Match the decoded demo prefix used by the API, including encoded path
-  // segments. Operational conversations must keep draining for persistence.
   const pathname = req.originalUrl.split("?")[0].replace(/\/+$/, "");
-  let demo = false;
-  try {
-    const upstreamPath = new URL(req.originalUrl, "http://proxy.local").pathname;
-    demo = decodeURIComponent(upstreamPath).startsWith("/api/ai-demos/");
-  } catch {
-    // Malformed URLs cannot name a valid demo endpoint.
-  }
-  const controller = req.method === "POST" && demo
-    ? new AbortController() : undefined;
-  let reader;
-  const cancelPublicInference = () => {
-    if (!controller || res.writableEnded) return;
-    controller.abort();
-    void reader?.cancel().catch(() => {});
-  };
-  if (controller) {
-    res.once("close", cancelPublicInference);
-    res.once("error", cancelPublicInference);
-    req.once("aborted", cancelPublicInference);
-    if (res.destroyed || req.aborted) cancelPublicInference();
-  }
-
 
   try {
     const headers = { ...req.headers };
@@ -149,7 +125,6 @@ export async function proxyToBackend(req, res, targetUrl, logTag) {
       headers,
       body: ["GET", "HEAD"].includes(req.method) ? undefined : req,
       duplex: "half",
-      signal: controller?.signal,
     });
 
     for (const [key, value] of response.headers.entries()) {
@@ -162,15 +137,14 @@ export async function proxyToBackend(req, res, targetUrl, logTag) {
     res.flushHeaders?.();
 
     if (response.body) {
-      reader = response.body.getReader();
-      if (controller?.signal.aborted) await reader.cancel();
+      const reader = response.body.getReader();
       try {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
 
-          // Public inference is cancelled by the close listener. Operational
-          // requests keep draining so the backend can persist conversations.
+          // Keep draining after the browser disconnects, so the backend can
+          // finish the run and persist the conversation.
           if (res.destroyed || res.writableEnded) continue;
 
           if (!res.write(value) && !(await waitForDrain(res))) continue;
@@ -187,7 +161,6 @@ export async function proxyToBackend(req, res, targetUrl, logTag) {
       res.end();
     }
   } catch (error) {
-    if (controller?.signal.aborted) return;
     console.error(`[${logTag}] Error proxying ${loggedRequest}: ${describeProxyError(error, req.originalUrl)}`);
     if (!res.headersSent) {
       res.status(502).json({
@@ -199,12 +172,6 @@ export async function proxyToBackend(req, res, targetUrl, logTag) {
       // wire, so an HTTP error body is no longer valid. Terminate the socket
       // to make the browser's fetch fail instead of hanging indefinitely.
       res.destroy();
-    }
-  } finally {
-    if (controller) {
-      res.off("close", cancelPublicInference);
-      res.off("error", cancelPublicInference);
-      req.off("aborted", cancelPublicInference);
     }
   }
 }

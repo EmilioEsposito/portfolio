@@ -40,7 +40,7 @@ export default function OperationalCaseStudy({ study }: { study: CaseStudy }) {
     </section>
     <div className="my-9 grid gap-8 md:grid-cols-2"><section><h2 className="text-lg font-semibold">Where AI decides</h2><p className="mt-3 leading-7 text-muted-foreground">{study.judgment}</p></section><section><h2 className="text-lg font-semibold">What the code controls</h2><p className="mt-3 leading-7 text-muted-foreground">{study.controls}</p></section></div>
     <section className="max-w-3xl border-t pt-7"><h2 className="text-lg font-semibold">The practical outcome</h2><p className="mt-3 leading-7 text-muted-foreground">{study.outcome}</p><p className="mt-4 text-sm leading-6 text-muted-foreground">{study.boundary}</p></section>
-    <footer className="mt-8 flex flex-wrap items-center gap-6"><a href={study.source} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-sm underline underline-offset-4">Read the implementation <ExternalLink className="size-4" /></a>{study.related && <Link to={study.related.to} className="text-sm underline underline-offset-4">{study.related.label}</Link>}<Link to="/multi-agent-chat" className="text-sm underline underline-offset-4">Explore the public agent demo</Link></footer>
+    <footer className="mt-8 flex flex-wrap items-center gap-6"><a href={study.source} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-sm underline underline-offset-4">Read the implementation <ExternalLink className="size-4" /></a>{study.related && <Link to={study.related.to} className="text-sm underline underline-offset-4">{study.related.label}</Link>}</footer>
   </main>;
 }
 
@@ -57,7 +57,7 @@ export const operationsStudy: CaseStudy = {
   judgment: "The agent determines which information matters and which tools to call. It can search communications, consult its workspace knowledge, manage tasks, and coordinate follow-ups rather than following one fixed sequence for every request.",
   controls: "Authentication and internal-contact checks govern entry points. Tool implementations enforce permissions and approval rules. Conversation persistence and scheduled jobs live in application code, outside the model’s reasoning.",
   outcome: "The same operational context can carry from a web conversation to an internal SMS thread or a later follow-up. The assistant can also stop without taking action when a trigger does not need a response.",
-  boundary: "This is the private operational system. The public agent demo uses a separate, restricted workflow and does not expose tenant records or business tools.",
+  boundary: "This is the private operational system. This page does not expose tenant records or business tools.",
   source: "https://github.com/EmilioEsposito/portfolio/tree/main/api/src/sernia_ai",
   related: { to: "/systems/leasing-leads", label: "Zillow Leads Agent architecture" },
 };
