@@ -211,16 +211,22 @@ def python_needs(text: str) -> dict[str, set[str]]:
 
 
 def check_tests(repo: str, commit: str) -> None:
-    """Wait for the tests on the pull request, and give the worker their log if they fail."""
+    """Wait for the tests on the pull request, and show the worker why each failed job failed."""
     done = factory.finished_tests(repo, commit)
     if not done:
         raise factory.FactoryError("the tests did not finish")
     if done["conclusion"] == "success":
         return
-    log = ""
+    log, jobs, ends = "", defaultdict(list), []
     with contextlib.suppress(factory.FactoryError):  # a run that was cancelled has no log
         log = factory.run("gh", "run", "view", str(done["id"]), "--repo", repo, "--log-failed")
     # Each line starts with the names of its job and its step.
-    end = "\n".join(line.split("\t")[-1] for line in log.splitlines()[-150:])
-    end = textwrap.indent(end[-12_000:], "> ")
-    raise Problem("The tests on the pull request fail.", f"The end of their log:\n\n{end}")
+    for job, line in re.findall(r"^(.*?)\t.*?\t(.*)", log, re.MULTILINE):
+        jobs[job].append(line)
+    for job, lines in jobs.items():
+        # `gh` often prints the whole job. Its clean-up and the database's log follow the error.
+        last = max((n for n, line in enumerate(lines, 1) if "##[error]" in line), default=None)
+        end = "\n".join(lines[:last][-150:])[-12_000:]
+        ends.append(textwrap.indent(f"{job}\n{end}", "> "))
+    text = "The end of each failed job's log, up to its last error:\n\n" + "\n\n".join(ends)
+    raise Problem("The tests on the pull request fail.", text)
