@@ -60,14 +60,15 @@ it to branches of the factory.
 | What | Where to change it |
 | --- | --- |
 | Every file, except the ones that list versions, such as `package.json` and the lockfiles | [CODEOWNERS](../CODEOWNERS) |
-| Anything but a version in those files, such as a script, or a package that moves to the development list, which production does not install | [checks.py](checks.py), `settings` |
+| Anything but a package's version in those files, such as a script, the oldest Python that a project accepts, or a package that moves to the development list, which production does not install | [checks.py](checks.py), `settings` |
 | Packages that handle sign-in, approvals or messages, that are new here, that lose something they need, or whose new version is only used outside the web app, such as in the mobile app | [checks.py](checks.py), `OWNERS_PACKAGE` and `check_lockfile` |
 | What the reviewer wants a person to decide | [Its prompt](prompts/reviewer.md) |
 | Everything, until the repository variable `FACTORY_AGENT_MERGES` is `true` | `gh variable set FACTORY_AGENT_MERGES --body true` |
 
 The pull request then asks for the owner's review and says why, and the owner merges or closes it.
 
-So an upgrade that needs only new versions can merge by itself, and one that needs other code waits.
+So an upgrade that needs only new package versions can merge by itself, and one that needs anything
+else waits.
 
 Code decides about the files, the settings and the packages, without AI. The reviewer can only add
 reasons to wait. The lists start strict. When its reviews of one kind of change keep matching the

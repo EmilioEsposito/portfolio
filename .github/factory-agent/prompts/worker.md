@@ -18,6 +18,7 @@ the GitHub tools you have two: one opens a pull request, and one replies to a co
 
 ```bash
 cd /workspace/portfolio
+git fetch origin main:refs/remotes/origin/main
 export PIP_BREAK_SYSTEM_PACKAGES=1 NODE_USE_ENV_PROXY=1 PATH=/usr/local/bin:$PATH
 sh apps/sernia_mcp/trust/distrust-emsign.sh
 sh apps/sernia_mcp/trust/bootstrap-pip.sh python3
@@ -26,19 +27,21 @@ CLAUDE_CODE_REMOTE=true CLAUDE_ENV_FILE=/tmp/settings.sh bash .claude/setup_remo
 . /tmp/settings.sh
 ```
 
-This installs the packages and starts a test database, in about a minute. The GitHub CLI cannot be
-downloaded, which does not matter. If anything else fails, read the script and do what is needed.
-Use the versions of uv and pnpm that the repository pins, because another version can write a
-lockfile differently.
+This tells Git what `origin/main` is, so that your change can be compared with it. Then it installs
+the packages and starts a test database, in about a minute. The GitHub CLI cannot be downloaded,
+which does not matter. If anything else fails, read the script and do what is needed. Use the
+versions of uv and pnpm that the repository pins, because another version can write a lockfile
+differently.
 
 # Work
 
 - Make the smallest change that completes the task. Leave unrelated problems alone, and name them
   in the text of the pull request.
-- Run the backend tests that cover your change with `uv run pytest -q <test files>`. All tests run
-  again on the pull request, so you do not need the whole suite.
-- After your last edit, repeat them and run `CLAUDE_CODE_REMOTE=true scripts/check.sh`. It takes
-  about a minute and covers formatting, the web app and the connector.
+- Run the backend tests that cover your change with `uv run pytest -q <test files>`. Choose a few
+  files. All tests run again on the pull request, and a wide selection takes over five minutes here.
+- After your last edit, repeat them and run `CLAUDE_CODE_REMOTE=true scripts/check.sh`. It checks
+  the areas that your change touches: formatting, the web app with its tests, and the connector with
+  its tests. That takes up to three minutes.
 - Do not weaken, skip or delete a test or a check to make it pass. If the new behavior is right and
   a test is out of date, change the test and say why in the pull request.
 - When a test fails that your change should not affect, run it without your change too. If it still
