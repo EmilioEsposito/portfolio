@@ -6,7 +6,7 @@ Routing (internal/external, phone ID, mailbox) is resolved at schedule time
 using the same core logic as the send tools.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -31,6 +31,14 @@ from api.src.sernia_ai.tools.quo_tools import (
 # Job ID prefixes — used to filter scheduled messages from system jobs
 _SMS_JOB_PREFIX = "scheduled_sms_"
 _EMAIL_JOB_PREFIX = "scheduled_email_"
+
+# A message that starts late, for example after a server problem, still goes out within this time.
+# Later it may no longer fit, so the owner is told instead.
+MAX_DELAY = timedelta(hours=1)
+
+# Jobs that this process has started. The scheduler starts a job again, every 10 seconds, for as
+# long as it cannot delete it. The recipient must still get one message.
+_started: set[str] = set()
 
 scheduling_toolset = FunctionToolset[SerniaDeps]()
 
@@ -64,14 +72,39 @@ def _parse_send_at(send_at: datetime, timezone: str) -> datetime | str:
 # ---------------------------------------------------------------------------
 
 
+class MessageTooLateError(Exception):
+    """A message was not sent. The scheduler's ``handle_job_error`` emails this to the owner."""
+
+
+def _may_start(job_id: str, send_at: datetime | None, message: str) -> bool:
+    """Whether to send a message now. Raises when it is too late.
+
+    Jobs stored before these arguments existed have neither, and run as before.
+    """
+    if job_id in _started:
+        return False
+    if job_id:
+        _started.add(job_id)
+    if send_at and datetime.now(UTC) - send_at > MAX_DELAY:
+        due = send_at.strftime("%B %d, %Y at %I:%M %p %Z")
+        raise MessageTooLateError(
+            f"Not sent, because it was over an hour late: {message} (due {due})"
+        )
+    return True
+
+
 async def _execute_scheduled_sms(
     phone: str,
     message: str,
     from_phone_id: str,
     line_name: str,
     context: str = "",
+    job_id: str = "",
+    send_at: datetime | None = None,
 ) -> None:
     """Execute a scheduled SMS. Called by APScheduler at run_date."""
+    if not _may_start(job_id, send_at, f"text to {phone}: {message}"):
+        return
     client = _build_quo_client()
     try:
         result = await deliver_sms(
@@ -101,8 +134,12 @@ async def _execute_scheduled_email(
     send_as_email: str,
     sender_display: str,
     thread_kwargs: dict | None = None,
+    job_id: str = "",
+    send_at: datetime | None = None,
 ) -> None:
     """Execute a scheduled email. Called by APScheduler at run_date."""
+    if not _may_start(job_id, send_at, f"email to {to_str}: {subject}"):
+        return
     from api.src.google.common.service_account_auth import get_delegated_credentials
     from api.src.google.gmail.service import send_email as gmail_send_email
 
@@ -186,9 +223,12 @@ async def schedule_sms(
             "from_phone_id": routing.from_phone_id,
             "line_name": routing.line_name,
             "context": context,
+            "job_id": job_id,
+            "send_at": aware_dt,
         },
         trigger="date",
         run_date=aware_dt,
+        misfire_grace_time=None,  # _may_start decides what is too late
         id=job_id,
         name=f"SMS to {routing.contact_name} ({to})",
     )
@@ -274,6 +314,8 @@ async def schedule_email(
         "body": body,
         "send_as_email": routing.send_as_email,
         "sender_display": routing.sender_display,
+        "job_id": job_id,
+        "send_at": aware_dt,
     }
     if thread_kwargs:
         job_kwargs["thread_kwargs"] = thread_kwargs
@@ -283,6 +325,7 @@ async def schedule_email(
         kwargs=job_kwargs,
         trigger="date",
         run_date=aware_dt,
+        misfire_grace_time=None,  # _may_start decides what is too late
         id=job_id,
         name=f"Email to {to_str}: {subject[:50]}",
     )
