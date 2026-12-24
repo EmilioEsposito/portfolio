@@ -6,11 +6,10 @@ import { cn } from "~/lib/utils";
 /** Who acts in a step. The page uses the same icons and colors in its text. */
 export type Actor = "script" | "agent" | "person";
 
-// The site's theme switch sets the class "dark". Tailwind's own `dark:` follows the system instead.
 const actors: Record<Actor, { name: string; icon: LucideIcon; color: string }> = {
-  script: { name: "Script, no AI", icon: Terminal, color: "text-teal-700 [.dark_&]:text-teal-400" },
-  agent: { name: "AI agent", icon: Bot, color: "text-violet-700 [.dark_&]:text-violet-400" },
-  person: { name: "Me", icon: UserRound, color: "text-amber-700 [.dark_&]:text-amber-400" },
+  script: { name: "Script, no AI", icon: Terminal, color: "text-teal-700 dark:text-teal-400" },
+  agent: { name: "AI agent", icon: Bot, color: "text-violet-700 dark:text-violet-400" },
+  person: { name: "Me", icon: UserRound, color: "text-amber-700 dark:text-amber-400" },
 };
 
 export function ActorIcon({ actor }: { actor: Actor }) {
@@ -196,17 +195,17 @@ function Drawing({ layout, className }: { layout: Layout; className: string }) {
     <svg viewBox={`0 0 ${layout.size.join(" ")}`} aria-hidden="true" className={className}>
       <defs>
         <marker id={arrow} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M1 1L9 5L1 9" fill="none" className="stroke-slate-500 [.dark_&]:stroke-slate-400" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M1 1L9 5L1 9" fill="none" className="stroke-slate-500 dark:stroke-slate-400" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
         </marker>
       </defs>
 
-      <LaneBox box={lanes.dark.box} className="fill-slate-800 stroke-slate-800 [.dark_&]:fill-black [.dark_&]:stroke-slate-700" />
-      <LaneBox box={lanes.light.box} className="fill-amber-50 stroke-amber-200 [.dark_&]:fill-amber-950/40 [.dark_&]:stroke-amber-900" />
+      <LaneBox box={lanes.dark.box} className="fill-slate-800 stroke-slate-800 dark:fill-black dark:stroke-slate-700" />
+      <LaneBox box={lanes.light.box} className="fill-amber-50 stroke-amber-200 dark:fill-amber-950/40 dark:stroke-amber-900" />
       <g fontSize={type.label}>
         <text x={lanes.dark.title[0]} y={lanes.dark.title[1]} className="fill-white font-semibold">Dark</text>
         <text x={lanes.dark.text[0]} y={lanes.dark.text[1]} className="fill-slate-300">nobody reads it</text>
-        <text x={lanes.light.title[0]} y={lanes.light.title[1]} className="fill-amber-950 font-semibold [.dark_&]:fill-amber-100">Light</text>
-        <text x={lanes.light.text[0]} y={lanes.light.text[1]} className="fill-amber-900 [.dark_&]:fill-amber-200">I read every change</text>
+        <text x={lanes.light.title[0]} y={lanes.light.title[1]} className="fill-amber-950 font-semibold dark:fill-amber-100">Light</text>
+        <text x={lanes.light.text[0]} y={lanes.light.text[1]} className="fill-amber-900 dark:fill-amber-200">I read every change</text>
       </g>
 
       <g fill="none" strokeWidth="1.6">
@@ -214,7 +213,7 @@ function Drawing({ layout, className }: { layout: Layout; className: string }) {
           <path
             key={id}
             d={path(layout.lines[id])}
-            className={id === "update-tests" ? "stroke-slate-400" : "stroke-slate-500 [.dark_&]:stroke-slate-400"}
+            className={id === "update-tests" ? "stroke-slate-400" : "stroke-slate-500 dark:stroke-slate-400"}
             strokeDasharray={id.includes("problem") ? "4 3" : undefined}
             markerStart={id === "problem" ? end : undefined}
             markerEnd={id.endsWith("-problem") ? undefined : end}
