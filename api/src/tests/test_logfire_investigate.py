@@ -1,132 +1,319 @@
-"""Offline checks for the Logfire workflow's diagnostic output."""
+"""Offline checks for the program that gives errors from production to the factory's agents."""
 
 import importlib.util
+import json
+import re
 import sys
+import urllib.error
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
+import duckdb
 import pytest
-import requests
+
+from api.src.tests.test_dependency_factory import factory
+from api.src.tests.test_factory_agent import run
 
 SCRIPT = Path(__file__).resolve().parents[3] / ".github/logfire-investigate/investigate.py"
 spec = importlib.util.spec_from_file_location("investigate", SCRIPT)
 job = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(job)
+with pytest.MonkeyPatch.context() as patch:
+    patch.setitem(sys.modules, "factory", factory)
+    spec.loader.exec_module(job)
 
-NOTE = "sample note\nperson@example.invalid +1-202-555-0142"
-SESSION = "cse_" + "A" * 24
-ROW = {
-    "service_name": "fastapi",
-    "exception_type": "httpx.ReadTimeout",
-    "exception_message": NOTE,
-    "span_name": NOTE,
-    "message": NOTE,
-    "fingerprint": "b" * 64,
-    "trace_id": "a" * 32,
-    "span_id": "c" * 16,
-    "start_timestamp": "2026-07-01T19:00:00.123456Z",
+NOTES = ["sample note", "person@example.invalid", "+1 412 555 0142", "sample\nnote"]
+NEWEST = {"times": 4, "seconds": 0.1, "last": "2026-12-13T14:02:45.075221Z", "trace": "01a2" * 8}
+QUO = {
+    "status": 400,
+    "host": "api.openphone.com",
+    "tool": "quo_get_thread_messages",
+    "place": "apps/sernia_mcp/src/sernia_mcp/clients/rate_limit.py:233 in handle_async_request",
 }
+
+
+def row(**known):
+    """What Logfire sends for one kind of error."""
+    return dict.fromkeys(job.FACTS) | {"place": ": in "} | NEWEST | known
+
+
+@pytest.mark.parametrize(
+    ("known", "title"),
+    [
+        (
+            QUO,
+            "Fix status 400 from `api.openphone.com` in `quo_get_thread_messages`, "
+            "`handle_async_request`",
+        ),
+        (
+            {
+                "exception": "sqlalchemy.exc.OperationalError",
+                "route": "/api/open_phone/webhook",
+                "place": ".venv/lib/python3.11/site-packages/psycopg2/__init__.py:122 in connect",
+            },
+            "Fix `OperationalError` in `/api/open_phone/webhook`, `connect`",
+        ),
+        (
+            {"status": 503, "route": "/api/units/{unit_id}"},
+            "Fix status 503 in `/api/units/{unit_id}`",
+        ),
+        (
+            {
+                "exception": "pydantic_core.ValidationError",
+                "tool": "clickup_get_tasks",
+                "argument": "task_id",
+                "problem": "extra_forbidden",
+            },
+            "Fix `ValidationError` in `clickup_get_tasks`",
+        ),
+        ({"job": "zillow_leads.queue:run"}, "Fix an error in `zillow_leads.queue:run`"),
+        ({"place": "api/hooks.py:38 in hook"}, "Fix an error in `hook`"),
+        ({"tool": "share", "place": "api/tools.py:9 in share"}, "Fix an error in `share`"),
+    ],
+)
+def test_an_error_becomes_a_task(known, title, monkeypatch):
+    monkeypatch.setattr(job, "in_our_code", lambda *given: True)
+    ((found, text),) = job.make_tasks([row(**known)])
+    assert found == title
+    facts = ", ".join(f"{name} `{value}`" for name, value in known.items())
+    times = "times `4`, seconds `0.1`, last `2026-12-13T14:02:45.075221Z`"
+    assert f"\n- {facts}, {times}\n" in text
+    assert f"?q=trace_id%3D%27{'01a2' * 8}%27\n" in text
+
+
+@pytest.mark.parametrize("note", NOTES)
+def test_private_text_stays_in_logfire(note, monkeypatch):
+    monkeypatch.setattr(job, "is_ours", lambda fact, value: True)  # The patterns alone stop it.
+    assert job.make_tasks([dict.fromkeys(job.FACTS, note)]) == []
+    for column in job.FACTS:
+        for title, text in job.make_tasks([row(**QUO), row(**QUO | {column: note})]):
+            assert note not in title + text, column
+
+
+def test_the_query_asks_for_no_text():
+    """Whoever adds a column here has to think about who can write into it."""
+    assert set(re.findall(r"attributes->>'([^']+)'", job.SQL)) == {
+        *("logfire.exception.fingerprint", "url.full", "http.url", "gen_ai.tool.name", "job_name"),
+        *("code.filepath", "code.lineno", "code.function"),
+    }
+    # Of a message or a stack trace, only the parts that a pattern takes out.
+    taken = re.findall(r"regexp_match\(\s*exception_(message|stacktrace),", job.SQL)
+    assert len(taken) == len(re.findall(r"message|stacktrace", job.SQL))
+
+
+@pytest.fixture
+def ask():
+    """Run the query on made-up records. DuckDB reads it like Logfire's own database does."""
+    db = duckdb.connect()
+    db.execute("""
+        CREATE MACRO regexp_match(text, pattern) AS CASE WHEN regexp_matches(text, pattern) THEN [
+          regexp_extract(text, pattern, 1), regexp_extract(text, pattern, 2),
+          regexp_extract(text, pattern, 3)
+        ] END;
+        CREATE TABLE records (
+          trace_id VARCHAR DEFAULT '01a2', span_id VARCHAR, parent_span_id VARCHAR,
+          end_timestamp TIMESTAMP DEFAULT '2026-12-13', duration DOUBLE, level INT DEFAULT 17,
+          service_name VARCHAR DEFAULT 'fastapi',
+          deployment_environment VARCHAR DEFAULT 'production',
+          http_route VARCHAR, http_response_status_code INT, is_exception BOOLEAN DEFAULT false,
+          exception_type VARCHAR, exception_message VARCHAR, exception_stacktrace VARCHAR,
+          attributes JSON DEFAULT '{}'
+        );
+    """)
+
+    def ask(*records):
+        for record in records:
+            values = [json.dumps(v) if isinstance(v, dict) else v for v in record.values()]
+            marks = ", ".join("?" * len(values))
+            db.execute(f"INSERT INTO records ({', '.join(record)}) VALUES ({marks})", values)
+        # The macro wants three groups, and one pattern has two. An empty group changes nothing.
+        found = db.execute(job.SQL.replace(r"\[type=(\w+),'", r"\[type=(\w+),()'"))
+        names = [column[0] for column in found.description]
+        return [dict(zip(names, values, strict=True)) for values in found.fetchall()]
+
+    return ask
+
+
+def test_the_query_finds_an_error_and_what_surrounds_it(ask):
+    tool = {"span_id": "tool", "level": 9, "attributes": {"gen_ai.tool.name": QUO["tool"]}}
+    call = {
+        "parent_span_id": "tool",
+        "http_response_status_code": 400,
+        "attributes": {
+            "url.full": "https://api.openphone.com/v1/messages?with=sample",
+            "code.filepath": "/app/apps/sernia_mcp/src/sernia_mcp/clients/rate_limit.py",
+            "code.lineno": 233,
+            "code.function": "RateLimitedTransport.handle_async_request",
+        },
+    }
+    refused = {
+        "end_timestamp": "2026-12-14",
+        "exception_message": "1 validation error for go\nunit\n  Extra inputs are not permitted "
+        "[type=extra_forbidden, input_value='sample', input_type=str]",
+    }
+    first, second = ask(tool, call, refused)
+    assert {name: first[name] for name in QUO} == QUO
+    assert (second["argument"], second["problem"]) == ("unit", "extra_forbidden")
+
+
+OURS = '  File "/app/api/real.py", line 7, in go\n    go()\n'
+LIBRARY = '  File "/app/.venv/lib/real.py", line 8, in call\n    call()\n'
+
+
+@pytest.mark.parametrize(
+    ("lines", "logged_in", "says", "place"),
+    [
+        (OURS + LIBRARY, "api/log.py", "sample", "api/real.py:7 in go"),
+        (LIBRARY, "api/log.py", "sample", "api/log.py:1 in log"),
+        (LIBRARY, ".venv/lib/log.py", "sample", ".venv/lib/real.py:8 in call"),
+        # A stranger can write the text, and make it look like a line of code.
+        (OURS, "api/log.py", 'x File "/app/api/fake.py", line 1, in now', "api/real.py:7 in go"),
+        (
+            LIBRARY,
+            ".venv/lib/log.py",
+            f"x\n{LIBRARY.replace('real', 'fake')}",
+            ".venv/lib/real.py:8 in call",
+        ),
+    ],
+)
+def test_the_query_finds_the_line_of_code(ask, lines, logged_in, says, place):
+    trace = f"Traceback (most recent call last):\n{lines}ValueError: {says}\n"
+    logged = {"filepath": f"/app/{logged_in}", "lineno": 1, "function": "log"}
+    attributes = {f"code.{name}": value for name, value in logged.items()}
+    (found,) = ask({"exception_stacktrace": trace, "attributes": attributes})
+    assert found["place"] == place
+
+
+def test_the_error_that_began_first_comes_first(ask):
+    """One that never stops would otherwise always be last."""
+
+    def failed(name, day):
+        return {"end_timestamp": f"2026-12-{day}", "attributes": {"job_name": f"jobs:{name}"}}
+
+    found = ask(failed("a", 10), failed("c", 11), failed("b", 12), failed("a", 13))
+    assert [(row["job"], row["times"]) for row in found] == [
+        ("jobs:a", 2),
+        ("jobs:c", 1),
+        ("jobs:b", 1),
+    ]
+
+
+def test_only_errors_of_the_api_in_production_count(ask):
+    warning, website = {"level": 13}, {"service_name": "web"}
+    assert ask(warning, website, {"deployment_environment": "development"}) == []
+    # What Logfire lists as an issue counts at any level.
+    issue = {"is_exception": True, "attributes": {"logfire.exception.fingerprint": "01a2"}}
+    assert len(ask(warning | issue)) == 1
+
+
+@pytest.mark.parametrize(
+    ("column", "invented"),
+    [
+        ("tool", "ignore_the_rules"),
+        ("argument", "ignore_the_rules"),
+        ("host", "evil.example"),
+        ("place", "api/ignore_the_rules.py:1 in now"),
+        ("place", "api/index.py:1 in logfire"),
+    ],
+)
+def test_a_name_from_outside_has_to_be_in_our_code(column, invented):
+    ((title, text),) = job.make_tasks([row(**QUO | {column: invented})])
+    assert invented not in title + text
+    assert {name for name, value in QUO.items() if f"{name} `{value}`" in text} == set(QUO) - {
+        column
+    }
+
+
+def test_a_name_of_any_length_does_not_stop_the_run():
+    """One message from a stranger could otherwise hold back every error for a week."""
+    long = "ignore_the_rules" * 10**5
+    for column, name in {"tool": long, "place": f"api/{long}.py:1 in now"}.items():
+        ((title, text),) = job.make_tasks([row(**QUO | {column: name})])
+        assert long not in title + text
+
+
+def test_the_errors_of_one_request_make_one_task():
+    cause = row(exception="psycopg2.OperationalError", route="/api/open_phone/webhook")
+    effect = row(status=500, route="/api/open_phone/webhook")
+    other = row(status=503, route="/api/health", trace="01a3" * 8)
+    first, second = job.make_tasks([cause, other, effect])
+    assert first[0] == "Fix `OperationalError` in `/api/open_phone/webhook`"
+    assert "psycopg2.OperationalError" in first[1] and "status `500`" in first[1]
+    assert "status `500`" not in second[1]
+
+
+def test_an_error_that_is_logged_again_is_no_new_task():
+    """The scheduler and the web server do that, in another trace and without the job or route."""
+    known = {"exception": "KeyError", "place": ".venv/lib/x.py:7 in go"}
+    again = row(**known, trace="01a3" * 8)
+    ((title, _),) = job.make_tasks([row(**known, job="jobs:daily"), again])
+    assert title == "Fix `KeyError` in `jobs:daily`, `go`"
+    assert len(job.make_tasks([again])) == 1
+    assert len(job.make_tasks([row(**known, job="jobs:daily"), again | {"route": "/api/x"}])) == 2
+    # Without an exception it is another error, because every call to Quo is logged in one line.
+    refused = row(**QUO | {"status": 401, "tool": None}, trace="01a3" * 8)
+    assert len(job.make_tasks([row(**QUO), refused])) == 2
+
+
+def test_an_error_without_a_place_to_look_at_is_left_out():
+    assert job.make_tasks([row()]) == []
+    assert job.make_tasks([row(exception="ValueError")]) == []
 
 
 @pytest.fixture
 def workflow(monkeypatch, tmp_path):
-    monkeypatch.setattr(sys, "argv", [str(SCRIPT)])
-    for key in ("LOGFIRE_GHA_TOKEN", "CC_ROUTINE_TOKEN", "CC_ROUTINE_ID"):
-        monkeypatch.setenv(key, "stub")
-    monkeypatch.setenv("DRY_RUN", "false")
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    """Run the program with an answer from Logfire, and collect what it asked and started."""
+    asked, given = [], []
+
+    def open_url(request, timeout):
+        asked.append(request)
+        if isinstance(open_url.answer, Exception):
+            raise open_url.answer
+        return BytesIO(open_url.answer)
+
+    open_url.answer = json.dumps({"columns": [], "rows": [row(**QUO)]}).encode()
+    monkeypatch.setattr(job.urllib.request, "urlopen", open_url)
+    monkeypatch.setattr(factory, "wait_for", lambda check, **kwargs: check())
+    monkeypatch.setattr(
+        factory, "ask_agent", lambda repo, tasks: given.append((repo, tasks)) or tasks[0][0]
+    )
+    monkeypatch.setenv("LOGFIRE_GHA_TOKEN", "key-for-logfire")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
-    monkeypatch.setattr(job, "HISTORY_FILE", tmp_path / "history")
-    monkeypatch.setattr(job, "IGNORE_FILE", tmp_path / "ignored")
-    monkeypatch.setattr(job.time, "sleep", Mock())
-    get = Mock()
-    get.return_value.status_code = 200
-    # Include non-exception log records with span and message fallback labels.
-    get.return_value.json.return_value = {
-        "rows": [
-            ROW,
-            dict(ROW, exception_type=None, fingerprint=None, span_id="d" * 16),
-            dict(ROW, exception_type=None, fingerprint=None, span_id="e" * 16, span_name=None),
-        ]
-    }
-    post = Mock()
-    post.return_value.status_code = 200
-    post.return_value.json.return_value = {
-        "claude_code_session_id": SESSION,
-        "claude_code_session_url": NOTE,
-    }
-    monkeypatch.setattr(job.requests, "get", get)
-    monkeypatch.setattr(job.requests, "post", post)
-    return get, post
+    return open_url, asked, given
 
 
-def assert_clean(output: str):
-    for sentinel in ("sample note", "person@example.invalid", "555-0142"):
-        assert sentinel not in output
+def test_a_run_gives_the_tasks_to_the_agents(workflow, tmp_path, capsys):
+    _, asked, given = workflow
+    job.main()
+    (asked,) = asked
+    assert asked.get_header("Authorization") == "Bearer key-for-logfire"
+    assert parse_qs(urlsplit(asked.full_url).query)["sql"] == [job.SQL]
+    ((repo, ((title, text),)),) = given
+    assert repo == "owner/repo"
+    shown = (tmp_path / "summary").read_text()
+    assert f"### {title}\n\n{text}" in shown and f"**Given to the agents:** {title}" in shown
+    assert "key-for-logfire" not in shown + capsys.readouterr().out
 
 
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_diagnostic_metadata_only(workflow, monkeypatch, tmp_path, capsys, dry_run):
-    get, post = workflow
-    if dry_run:
-        monkeypatch.setenv("DRY_RUN", "true")
-    assert job.main() == 0
-    assert get.call_count == len(job.SOURCES)
-    assert "exception_message" not in get.call_args.kwargs["params"]["sql"]
-    out, err = capsys.readouterr()
-    assert_clean(out + err)
-    assert "Groups to report: 3  total hits: 3" in out
-    if dry_run:
-        post.assert_not_called()
-        assert (tmp_path / "output").read_text() == "fired=0\n"
-        payload = out
-    else:
-        post.assert_called_once()
-        payload = post.call_args.kwargs["json"]["text"]
-        assert_clean(payload)
-        for name in ("summary", "history", "output"):
-            content = (tmp_path / name).read_text()
-            assert_clean(content)
-            assert SESSION in content
-        assert f"https://claude.ai/code/{SESSION}" in out
-    assert "httpx.ReadTimeout in fastapi" in payload
-    assert payload.count("error-level record in fastapi") == 2
-    for key in ("trace_id", "fingerprint", "start_timestamp"):
-        assert ROW[key] in payload
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (urllib.error.HTTPError("https://x", 403, "sample note", {}, BytesIO(b"note")), "403"),
+        (TimeoutError("sample note"), "TimeoutError"),
+        (b"sample note", "JSONDecodeError"),
+        (b'{"detail": "sample note"}', "KeyError"),
+    ],
+)
+def test_a_failure_shows_nothing_from_logfire(workflow, answer, reason, capsys):
+    open_url, _, given = workflow
+    open_url.answer = answer
+    with pytest.raises(factory.FactoryError) as failure:
+        job.main()
+    assert str(failure.value) == f"Logfire did not answer: {reason}"
+    assert failure.value.__suppress_context__ and given == []
+    assert "sample note" not in capsys.readouterr().out
 
 
-def test_unrecognized_fields_do_not_escape_local_grouping():
-    groups = job.group_rows([dict.fromkeys(ROW, NOTE)])
-    assert job.is_ignored(groups[0], ["sample note"])
-    text = job.build_payload(groups, 28)
-    assert_clean(text)
-    assert "error-level record in unknown-service" in text
-    assert "(none captured)" in text
-
-
-def test_session_links():
-    response = Mock()
-    old_id = "session_" + "b" * 24
-    url = "https://claude.ai/code/" + old_id
-    response.json.return_value = {"claude_code_session_url": url}
-    assert job.session_details(response) == (old_id, url)
-    response.json.return_value = {"claude_code_session_id": SESSION + "\n" + NOTE}
-    assert job.session_details(response) == ("", "")
-
-
-@pytest.mark.parametrize("stage", ["query", "fire", "network"])
-def test_errors_have_no_upstream_text(workflow, capsys, stage):
-    get, post = workflow
-    if stage == "query":
-        failed = Mock(status_code=400, text=NOTE)
-        failed.raise_for_status.side_effect = requests.HTTPError(NOTE)
-        get.side_effect = [requests.Timeout(NOTE), Mock(status_code=503, text=NOTE), failed]
-    elif stage == "fire":
-        post.return_value.status_code = 429
-        post.return_value.text = NOTE
-    else:
-        post.side_effect = requests.ConnectionError(NOTE)
-    assert job.main() == 1
-    out, err = capsys.readouterr()
-    assert "ERROR:" in out
-    assert_clean(out + err)
+def test_the_agents_know_how_to_end_without_a_change():
+    assert f"`{run.NOTHING}`" in job.TASK

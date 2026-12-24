@@ -85,6 +85,7 @@ make.
    ```
 
 4. Stop. If the task cannot or should not be done, push nothing and say why in your last message.
+   The owner gets only its first 400 characters, so begin with what they need to know.
 
 # When something comes back
 

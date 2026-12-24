@@ -101,6 +101,7 @@ unrelated staged provider changes.
 The [dependency factory](.github/dependency-factory/README.md) opens and merges routine
 security updates as a bot, without a human review. Leave those updates to it, and keep
 its rules strict: the tests are the only review its changes get. Updates that need a code
-change go to the [factory agent](.github/factory-agent/README.md), and a second agent reviews
-them. A line without a name in `.github/CODEOWNERS` lets the bots change those files without the
-owner, so add one only when the owner asks for it.
+change and [errors from production](.github/logfire-investigate/README.md) go to the
+[factory agent](.github/factory-agent/README.md), and a second agent reviews its work. A line
+without a name in `.github/CODEOWNERS` lets the bots change those files without the owner, so
+add one only when the owner asks for it.
