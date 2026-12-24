@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { ExternalLink, ShieldAlert } from "lucide-react";
+import { ExternalLink, Globe, ShieldAlert, type LucideIcon } from "lucide-react";
 import SoftwareFactoryDiagram, {
   ActorIcon,
   type Actor,
@@ -13,7 +13,7 @@ const page = {
   path: "/systems/software-factory",
   title: "A software factory for security updates",
   description:
-    "What a software factory is, shown on a small one that fixes security alerts with a script, two AI agents and a person, and one real upgrade followed from the alert to the pull request.",
+    "What a software factory is, shown on a small one that fixes security alerts with a script, two AI agents and a person, and one real upgrade followed from the alert to production.",
 };
 
 export const meta = () => generatePageMeta(page);
@@ -57,19 +57,26 @@ const roles: { name: string; aka: string; actor: Actor; decides: string }[] = [
     aka: "human in the loop",
     actor: "person",
     decides:
-      "Whether an agent’s change ships. Later, once I have watched enough of them, changes that only move versions may ship without me.",
+      "Whether an agent’s change ships. Later, changes that only move versions may ship without me.",
   },
 ];
 
-const upgrade: { step: string; actor?: Actor; numbers?: string; text: ReactNode }[] = [
+const upgrade: { step: string; actor?: Actor; icon?: LucideIcon; numbers?: string; text: ReactNode }[] = [
   {
     step: "Security alert",
+    icon: ShieldAlert,
     text: "Dependabot had six alerts open for version 2.10, the same three flaws in both projects.",
   },
   {
     step: "Sorting",
     actor: "script",
-    text: "The first version with every fix was 4.0.0, a new major version, so this was a task for the agents. I started the run by hand.",
+    text: (
+      <>
+        The first version with every fix was 4.0.0, a new major version, so this was a task for the
+        agents. I started this run by hand, and the script started the next one itself (
+        <Pull number={557} />).
+      </>
+    ),
   },
   {
     step: "Worker",
@@ -98,7 +105,13 @@ const upgrade: { step: string; actor?: Actor; numbers?: string; text: ReactNode 
   {
     step: "I decide",
     actor: "person",
-    text: "The pull request was left to me, because agents may not merge anything yet and this one also changed the setup guide.",
+    text: "The pull request was left to me, because agents may not merge anything yet and this one also changed the setup guide. I merged it two hours later.",
+  },
+  {
+    step: "Production",
+    icon: Globe,
+    numbers: "6 min 4 s",
+    text: "Railway built the Docker image, the new version went live, and GitHub closed all six alerts.",
   },
 ];
 
@@ -107,7 +120,7 @@ const sources = [
     href: "https://addyosmani.com/blog/software-factories/",
     title: "Software Factories, Light and Dark",
     author: "Addy Osmani, who has since joined Anthropic",
-    used: "Dark and lit factories, and where a person’s judgment belongs in them.",
+    used: "Dark and light factories, and where a person’s judgment belongs in them.",
   },
   {
     href: "https://www.danshapiro.com/blog/2026/01/the-five-levels-from-spicy-autocomplete-to-the-software-factory/",
@@ -167,7 +180,8 @@ function ReviewPicture() {
         ))}
       </div>
       <figcaption className="mt-3 text-sm text-muted-foreground">
-        The reviewer’s comment on <Pull number={553} />
+        The reviewer’s comment on <Pull number={553} />. By design it only reads: running the change
+        could alter what it sees, and the tests have already passed.
       </figcaption>
     </figure>
   );
@@ -197,20 +211,26 @@ export default function SoftwareFactoryPage() {
           from people. Scripts and AI agents make the changes, and tests and reviews decide which ones
           ship. I run a small one that fixes security alerts in the packages this site depends on.
         </p>
-        <p className={`mt-4 ${prose}`}>
-          If nobody reads a change before it ships, that is a dark factory, aka lights-out, named
-          after plants where robots work without light. If a person reads every change, the factory is
-          lit. Mine has a lane of each kind. It is new, and the numbers here are from its first two
-          days, December 22 and 23, 2026.
-        </p>
+        <p className={`mt-4 ${prose}`}>There are two kinds of factories, and mine has both:</p>
+        <ul className={`mt-2 space-y-2 ${prose}`}>
+          <li>
+            <strong className="font-semibold text-foreground">Dark factory</strong> (aka lights-out):
+            nobody reads a change before it ships. The name comes from plants where robots work without
+            light. Mine is for routine updates.
+          </li>
+          <li>
+            <strong className="font-semibold text-foreground">Light factory</strong> (aka lit): a person
+            reads every change before it ships. Mine is for changes that an AI agent writes.
+          </li>
+        </ul>
       </header>
 
       <Section id="flow-title" title="How a fix reaches production">
         <p className={`mb-6 mt-2 max-w-3xl ${prose}`}>
-          A routine update takes the same steps every time, so a script does it. Its first batch fixed
-          32 alerts, about six in ten of those open (<Pull number={546} />), and I merged that one
-          myself. A new major version can change how a package behaves, so an AI agent reads what
-          changed and adapts the code if needed.
+          A routine update takes the same steps every time, so a script does it. Its first batch, on
+          December 22, 2026, fixed 32 alerts, about six in ten of those open (<Pull number={546} />),
+          and I merged that one myself. A new major version can change how a package behaves, so an AI
+          agent reads what changed and adapts the code if needed.
         </p>
         <SoftwareFactoryDiagram />
       </Section>
@@ -242,10 +262,10 @@ export default function SoftwareFactoryPage() {
           <p>
             Both agents read text that strangers wrote, such as a package’s code and changelog, and it
             could contain orders for them (prompt injection). So the limits are enforced outside the
-            agents. GitHub refuses a bot’s merge without an approval, and the script refuses changes
-            to the files that steer the tests or the agents. The agents run in containers at Anthropic
-            (Claude Managed Agents) that hold no GitHub token. A task can cost $5 at most, and all
-            tasks together $15 a month.
+            agents. GitHub refuses a bot’s merge without an approval, the script refuses changes to the
+            files that steer the tests or the agents, and the agents’ containers at Anthropic (Claude
+            Managed Agents) hold no GitHub token. A task can cost $5 at most, and all tasks together $15
+            a month.
           </p>
         </div>
       </Section>
@@ -253,21 +273,19 @@ export default function SoftwareFactoryPage() {
       <Section id="upgrade-title" title="One real upgrade">
         <p className={`mt-2 max-w-3xl ${prose}`}>
           <code>soupsieve</code> finds HTML elements by CSS selector for Beautiful Soup, and two Python
-          projects in the repository use it. Its upgrade on December 23 took 21 minutes and cost $1.76.
+          projects in the repository use it. On December 23, its upgrade took the factory 21 minutes and
+          cost $1.76.
         </p>
         <ol className="mt-5 max-w-3xl">
-          {upgrade.map(({ step, actor, numbers, text }) => (
+          {upgrade.map(({ step, actor, icon: Icon, numbers, text }) => (
             <li key={step} className="group relative flex gap-4 pb-6 last:pb-0">
               <span
                 aria-hidden="true"
                 className="absolute bottom-0 left-4 top-8 w-px bg-border group-last:hidden"
               />
               <span className="flex size-8 shrink-0 items-center justify-center rounded-full border">
-                {actor ? (
-                  <ActorIcon actor={actor} />
-                ) : (
-                  <ShieldAlert aria-hidden="true" className="size-4 text-muted-foreground" />
-                )}
+                {actor && <ActorIcon actor={actor} />}
+                {Icon && <Icon aria-hidden="true" className="size-4 text-muted-foreground" />}
               </span>
               <div className="pt-1">
                 <h3 className="text-sm font-semibold leading-6">
@@ -284,12 +302,12 @@ export default function SoftwareFactoryPage() {
         <ReviewPicture />
       </Section>
 
-      <Section id="change-title" title="What the first run changed">
+      <Section id="change-title" title="What the first runs changed">
         <div className={`mt-2 max-w-3xl space-y-3 ${prose}`}>
           <p>
-            The same upgrade had run earlier that day, with one agent (<Pull number={550} />). It handed
-            a patch to a script, which opened the pull request, and I was the only reviewer. The agent
-            had no GitHub account, so it could not see or answer a comment there.
+            The same upgrade had run earlier that day, with one agent (<Pull number={550} />). It had no
+            GitHub account. A script opened the pull request for it, I was the only reviewer, and the
+            agent could not see or answer a comment.
           </p>
           <p>
             In the second version (<Pull number={551} />), the worker opens the pull request itself, the
@@ -297,9 +315,13 @@ export default function SoftwareFactoryPage() {
             has passed the tests and a review, or says why it has not.
           </p>
           <p>
-            Both runs made the same change. The first cost $0.68 and the second $1.76, of which the
-            review was $0.56. The reviewer asked for nothing, so the path back to the worker has not been
-            used on a real task yet.
+            Both runs made the same change, for $0.68 and $1.76. The reviewer asked for nothing, so the
+            path back to the worker has not been used on a real task yet.
+          </p>
+          <p>
+            The run with two agents also showed a gap in the script’s rules. They treated a higher Python
+            minimum like a new package version, so once agents may merge, such a change could have
+            shipped without me. It now waits for me (<Pull number={554} />).
           </p>
         </div>
       </Section>

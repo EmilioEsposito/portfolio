@@ -67,7 +67,7 @@ interface Layout {
   size: [width: number, height: number];
   type: { title: string; text: string; label: number };
   steps: Record<StepId, Box>;
-  lanes: Record<"dark" | "lit", Lane>;
+  lanes: Record<"dark" | "light", Lane>;
   lines: Record<LineId, Point[]>;
   labels: Record<LabelId, Label>;
 }
@@ -88,7 +88,7 @@ const wide: Layout = {
   },
   lanes: {
     dark: { box: [250, 2, 362, 118], title: [262, 23], text: [297, 23] },
-    lit: { box: [250, 172, 748, 182], title: [294, 193], text: [317, 193] },
+    light: { box: [250, 172, 748, 182], title: [294, 193], text: [332, 193] },
   },
   lines: {
     "alert-sorting": [[80, 84], [80, 124]],
@@ -138,7 +138,7 @@ const narrow: Layout = {
   },
   lanes: {
     dark: { box: [2, 156, 110, 232], title: [10, 174], text: [10, 189] },
-    lit: { box: [126, 156, 190, 442], title: [134, 174], text: [134, 189] },
+    light: { box: [126, 156, 190, 442], title: [134, 174], text: [134, 189] },
   },
   lines: {
     "alert-sorting": [[168, 50], [168, 72]],
@@ -201,12 +201,12 @@ function Drawing({ layout, className }: { layout: Layout; className: string }) {
       </defs>
 
       <LaneBox box={lanes.dark.box} className="fill-slate-800 stroke-slate-800 [.dark_&]:fill-black [.dark_&]:stroke-slate-700" />
-      <LaneBox box={lanes.lit.box} className="fill-amber-50 stroke-amber-200 [.dark_&]:fill-amber-950/40 [.dark_&]:stroke-amber-900" />
+      <LaneBox box={lanes.light.box} className="fill-amber-50 stroke-amber-200 [.dark_&]:fill-amber-950/40 [.dark_&]:stroke-amber-900" />
       <g fontSize={type.label}>
         <text x={lanes.dark.title[0]} y={lanes.dark.title[1]} className="fill-white font-semibold">Dark</text>
         <text x={lanes.dark.text[0]} y={lanes.dark.text[1]} className="fill-slate-300">nobody reads it</text>
-        <text x={lanes.lit.title[0]} y={lanes.lit.title[1]} className="fill-amber-950 font-semibold [.dark_&]:fill-amber-100">Lit</text>
-        <text x={lanes.lit.text[0]} y={lanes.lit.text[1]} className="fill-amber-900 [.dark_&]:fill-amber-200">I read every change</text>
+        <text x={lanes.light.title[0]} y={lanes.light.title[1]} className="fill-amber-950 font-semibold [.dark_&]:fill-amber-100">Light</text>
+        <text x={lanes.light.text[0]} y={lanes.light.text[1]} className="fill-amber-900 [.dark_&]:fill-amber-200">I read every change</text>
       </g>
 
       <g fill="none" strokeWidth="1.6">
