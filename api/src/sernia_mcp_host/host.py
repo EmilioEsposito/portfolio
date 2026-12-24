@@ -94,7 +94,7 @@ def _host(scope: Scope) -> str | None:
 
 
 class McpHostDispatch:
-    """Run MCP outside FastAPI tracing, sessions, CORS and public demo routes."""
+    """Run MCP outside FastAPI tracing, sessions and CORS."""
 
     def __init__(self, app: ASGIApp, *, mcp_app: ASGIApp, hostname: str):
         self.app = app

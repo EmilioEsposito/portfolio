@@ -23,8 +23,7 @@ dummy credentials. See [how the launcher selects settings](../scripts/README.md#
 for local overrides, cloud sessions and troubleshooting.
 
 Keep inference keys server-side. Local operations and evals need a development
-value for `PORTFOLIO_OPENROUTER_API_KEY`. Public demos use a separate capped
-`PUBLIC_PORTFOLIO_OPENROUTER_API_KEY`. See the [inference guide](../api/src/utils/README.md)
+value for `PORTFOLIO_OPENROUTER_API_KEY`. See the [inference guide](../api/src/utils/README.md)
 and [Google integration guide](../api/src/google/README.md).
 
 ### Prepare the database and run
