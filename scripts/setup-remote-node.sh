@@ -30,7 +30,8 @@ setup_remote_node() {
   node scripts/check-node-trust.cjs
   wanted="$(node -p "require('./package.json').packageManager.split('+')[0].slice(5)")"
   if [[ "$(pnpm --version 2>/dev/null)" != "$wanted" ]]; then
-    npm_config_prefix="$prefix" node --use-env-proxy scripts/install-pnpm.cjs
+    # Hosted shells can export an uppercase prefix that wins over npm_config_prefix.
+    env -u npm_config_prefix NPM_CONFIG_PREFIX="$prefix" node --use-env-proxy scripts/install-pnpm.cjs
   fi
   [[ "$(pnpm --version)" == "$wanted" ]]
 }

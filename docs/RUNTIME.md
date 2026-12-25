@@ -77,9 +77,11 @@ The escalation client uses Studio. A verified classical group is a valid fallbac
 during rollout. Only a selected hybrid group confirms hybrid use. Keep both chains
 trusted and allow the client to negotiate normally. An intercepting proxy can
 obscure the upstream result. Never bypass verification or pin a leaf to get a pass.
-The temporary Amazon test host is for one-time verification only. Before the February
-rotation an internal PR can opt in on opening with the checked item
-`[x] Check Twilio TLS before the February 2027 rotation`. Retire that step at rotation.
+The temporary Amazon test host is for one-time verification only. On December 25,
+2026, [the candidate image on GitHub Actions](https://github.com/EmilioEsposito/portfolio/actions/runs/51796562229/job/160129823935)
+negotiated X25519MLKEM768 on both service hosts and verified the DigiCert Global
+Root G2 and Amazon Root CA 1 chains on the respective test hosts. The result is
+specific to that runner's network and the certificates served at that time.
 
 ## Release checks
 
