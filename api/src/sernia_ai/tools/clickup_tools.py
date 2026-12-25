@@ -9,6 +9,7 @@ automated triggers (e.g. SMS → maintenance task) can operate autonomously.
 import os
 import re
 import time
+from dataclasses import replace
 from datetime import datetime
 
 import httpx
@@ -160,7 +161,31 @@ async def get_tasks(
             "to use the default Sernia task view."
         )
 
-    return await call_tool(ctx, _catalog().clickup_get_tasks, list_or_view_id=target_id)
+    catalog = _catalog()
+    sweep = getattr(ctx.deps, "scheduled_sweep", None) if ctx else None
+    if (
+        not sweep
+        or target_id != CLICKUP_MAINTENANCE_LIST_ID
+        or target_id != sweep.sources.get("task_list")
+    ):
+        return await call_tool(ctx, catalog.clickup_get_tasks, list_or_view_id=target_id)
+
+    pages = []
+
+    async def request(*args, **kwargs):
+        response = await catalog.request(*args, **kwargs)
+        if response.status_code == 200:
+            pages.append(response.json())
+        return response
+
+    result = await call_tool(
+        ctx, replace(catalog, request=request).clickup_get_tasks, list_or_view_id=target_id
+    )
+    if pages and isinstance(pages[0].get("tasks"), list):
+        page = pages[0]
+        if page.get("last_page", len(page["tasks"]) < 100) is True:
+            sweep.tasks = True
+    return result
 
 
 # Keep a single task's description bounded so one verbose task can't flood

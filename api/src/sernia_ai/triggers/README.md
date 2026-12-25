@@ -164,7 +164,7 @@ Uses `background_agent_runner.run_agent_for_trigger()` with the silent/alert pat
 
 ### Scheduled inbox approvals
 
-The scheduled inbox check can read, save a **new** Gmail draft and create
+The scheduled inbox check can read, record sourced observations, save a **new** Gmail draft and create
 tasks. Before an automatic ClickUp or Quo task, the server checks the supplied
 Gmail message ID or Quo activity ID against records ingested in the last 36
 hours. It reserves one attempt per item across both providers in
@@ -175,12 +175,31 @@ review. Check the task board before approving a retry, including after a
 provider timeout. Distinct source messages about one issue still need the
 skill's normal duplicate checks.
 
-Review is required for all other changes, including task edits, draft
-replacement, internal summaries, contact changes, calendar actions, escalation
-calls and every workspace write. This includes saving the check's own progress
-and outbound ledger. Until approved, a proposed checkpoint **has not advanced**.
-Pending actions appear in the team's approvals queue. Approving one action
-does not authorize new actions requested when the check continues.
+Review is required for task edits, draft replacement, internal summaries,
+contact changes, calendar actions and escalation calls. Unattended runs
+cannot publish policies or playbooks. Pending actions appear in the team's
+approvals queue. Approving one action does not authorize new actions requested
+when the check continues.
+
+### Scan progress and delivery
+
+With private knowledge enabled, `scheduled_check_status` reads the prior
+completed scan and recent attempts from Postgres. The scheduler initializes
+the expected sources from the private import. Only provider adapters can
+confirm coverage of those sources. Gmail scans overlap the previous scan and
+extend across missed checks. The task reply timestamp comes from an inbound
+message on the configured Quo thread. Partial results do not certify coverage.
+The server writes `scheduled_check_scans` after saving the conversation.
+Waiting for approval stages the original scan time until the check resumes.
+
+For a scheduled text or email, supply the same `scheduled_item_key` for a
+business item across runs. The server reserves the item in
+`scheduled_check_attempts` at review and commits an uncertain delivery state
+before dispatch. A provider receipt moves it to accepted. A scheduled job
+records a queue entry only. Neither indicates that a person received a message.
+Reconcile uncertain, queued or stranded pending entries against the original
+conversation, job and provider before releasing any hold. A different item
+key could still produce another approval, so check for duplicates at review.
 
 The server sets the policy on the scheduled run and restores it from the
 claimed approval. A new human chat turn follows the usual tool rules.
