@@ -6,6 +6,7 @@ Its code is in https://github.com/EmilioEsposito/software-factory, with the test
 import re
 import subprocess
 import tomllib
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,9 @@ def test_all_parts_run_at_one_exact_commit():
         assert config["cache-mode"] == "none"
         (job,) = config["jobs"].values()
         assert job.keys() == {"permissions", "uses", "with", "secrets"}
+        # Only the two bots can write code. This token starts runs and writes in the issue.
+        writes = {name for name, access in job["permissions"].items() if access == "write"}
+        assert writes <= {"actions", "id-token", "issues"}
         file, _, pin = job["uses"].partition("@")
         assert file == f"EmilioEsposito/software-factory/.github/workflows/{name}.yml"
         pins.add(pin)
@@ -55,6 +59,12 @@ def test_the_settings_name_what_is_there():
     assert sorted(str(Path(folder, "uv.lock")) for folder in PYTHON) == files.stdout.split()
     assert TESTED_APPS == ["apps/web-react-router"], "CI does not build the mobile app"
     assert all((ROOT / folder).is_dir() for folder in SETTINGS["errors"]["folders"])
+
+
+def test_a_package_on_hold_has_a_date_and_a_reason():
+    """The factory refuses anything else, and then nothing runs until somebody corrects it."""
+    for hold in SETTINGS["holds"].values():
+        assert {name: type(value) for name, value in hold.items()} == {"until": date, "reason": str}
 
 
 def test_the_agents_can_reach_what_the_setup_downloads():
