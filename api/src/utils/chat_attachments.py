@@ -123,7 +123,7 @@ def validate_chat_attachments(body: object) -> dict:
             raise _invalid()
         try:
             content = base64.b64decode(match[2], validate=True)
-        except (binascii.Error, ValueError):
+        except binascii.Error, ValueError:
             raise _invalid() from None
         if not content:
             raise _invalid()
@@ -154,6 +154,6 @@ async def read_chat_request(request: Request) -> dict:
         raise HTTPException(408, "Chat request timed out.") from None
     try:
         body = json.loads(raw)
-    except (ValueError, UnicodeDecodeError, RecursionError):
+    except ValueError, UnicodeDecodeError, RecursionError:
         raise HTTPException(400, "Invalid chat JSON.") from None
     return await asyncio.to_thread(validate_chat_attachments, body)

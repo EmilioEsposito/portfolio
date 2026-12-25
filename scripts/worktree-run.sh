@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Select installed local tools for this command and its children only.
+# Select installed tools for this command and its children only.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -27,8 +27,22 @@ if [[ "$(uname -s)" == Darwin ]]; then
   export PATH="$PATH:$HOME/.local/bin:$HOME/Library/pnpm:/usr/local/bin"
 fi
 
+minimum_node="$(<"$SCRIPT_DIR/../.nvmrc")"
+# Setup's PATH ends with its shell. Prefer the Cloud tools even when only pnpm
+# was installed privately and the system Node already meets the minimum.
+if [[ "${CODEX_CLOUD:-}" == 1 || -n "${CODEX_ENVIRONMENT_ID:-}" || "${CLAUDE_CODE_REMOTE:-}" == true ]]; then
+  cloud_bin="$HOME/.local/share/portfolio/node-$minimum_node/bin"
+  if [[ -d "$cloud_bin" ]]; then
+    export PATH="$cloud_bin:$PATH"
+  fi
+fi
+
 node_is_compatible() {
-  node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 22) ? 0 : 1)' >/dev/null 2>&1 &&
+  node -e 'if (!/^\d+\.\d+\.\d+$/.test(process.versions.node)) process.exit(1);
+    const got = process.versions.node.split(".").map(Number);
+    const need = process.argv[1].split(".").map(Number);
+    process.exit((got.map((value, i) => value - need[i]).find(Boolean) || 0) < 0 ? 1 : 0)' \
+    "$minimum_node" >/dev/null 2>&1 &&
     node "$SCRIPT_DIR/check-node-trust.cjs" >/dev/null 2>&1
 }
 
@@ -37,10 +51,10 @@ if ! node_is_compatible; then
   if [ -s "$NVM_DIR/nvm.sh" ]; then
     # nvm is a shell function, so noninteractive setup does not inherit it.
     source "$NVM_DIR/nvm.sh" --no-use
-    nvm use --silent "$(cat "$SCRIPT_DIR/../.nvmrc")" >/dev/null 2>&1 || true
+    nvm use --silent "$minimum_node" >/dev/null 2>&1 || true
   fi
   if ! node_is_compatible; then
-    echo 'Worktree setup: Node 22.23.4+ with patched CA roots is required. Install the .nvmrc version with nvm install, then retry.' >&2
+    echo "Worktree setup: Node $minimum_node+ (stable) with patched CA roots is required. Install the .nvmrc version with nvm install, then retry." >&2
     exit 1
   fi
 fi

@@ -6,6 +6,7 @@ from datetime import datetime
 import logfire
 import pytz
 import requests
+from sernia_mcp.clients.tls import observe_tls
 
 from api.src.apscheduler_service.tracing import scheduled_job
 from api.src.contact.service import get_contact_by_slug
@@ -30,7 +31,8 @@ async def get_peppino_view_tasks():
     peppino_view_id = "2ky3xg85-573"
     url = f"https://api.clickup.com/api/v2/view/{peppino_view_id}/task"
 
-    response = await asyncio.to_thread(requests.get, url, headers=headers, timeout=20)
+    with observe_tls("clickup"):
+        response = await asyncio.to_thread(requests.get, url, headers=headers, timeout=20)
     tasks = response.json()["tasks"]
     # filter for tasks due today OR overdue
     today_et = datetime.now(pytz.timezone("US/Eastern"))

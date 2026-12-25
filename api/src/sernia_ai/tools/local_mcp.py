@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, TypeVar, get_type_hints
+from typing import Any, get_type_hints
 
 import logfire
 from fastmcp import FastMCP
@@ -25,7 +25,6 @@ from pydantic_ai import RunContext
 
 from api.src.sernia_ai.deps import SerniaDeps
 
-T = TypeVar("T")
 _arguments = TypeAdapter(dict[str, Any])
 
 # Names on the MCP side. Only code may opt a tool into this list.
@@ -170,7 +169,7 @@ def _result_adapter(definition: Callable[..., Awaitable[Any]]) -> TypeAdapter:
     return TypeAdapter(get_type_hints(definition, include_extras=True)["return"])
 
 
-async def call_tool(
+async def call_tool[T](
     ctx: RunContext[SerniaDeps],
     tool: Callable[..., Awaitable[T]],
     **arguments: Any,

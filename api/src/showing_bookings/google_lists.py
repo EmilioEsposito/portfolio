@@ -173,7 +173,7 @@ class GoogleLists:
                 )
             except GrantLost:
                 raise
-            except (OAuthError, httpx.HTTPError):
+            except OAuthError, httpx.HTTPError:
                 return CalendarList("failed", tuple(entries))
             if response.status_code != 200:
                 return CalendarList(_refusal(response), tuple(entries))

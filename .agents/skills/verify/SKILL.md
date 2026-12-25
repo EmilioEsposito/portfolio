@@ -13,7 +13,8 @@ including one input that should be refused, and report what you saw.
 | Checkout | Command | Address |
 | --- | --- | --- |
 | Linked worktree | `./scripts/worktree-run.sh pnpm dev-with-fastapi` | `web_port` and `api_port` in `portfolio-worktree.json`, inside `git rev-parse --git-dir` |
-| Primary or cloud checkout | `pnpm dev-with-fastapi` | web 5173, API 8000 (8100 in Codex Cloud) |
+| Cloud checkout | `./scripts/worktree-run.sh pnpm dev-with-fastapi` | web 5173, API 8100 in Codex Cloud or 8000 in Claude Code |
+| Primary checkout | `pnpm dev-with-fastapi` | web 5173, API 8000 |
 
 Run it in the background and wait until `/api/health` on the web address returns 200,
 which proves the web app, its proxy, and the API together. Startup takes about 20 seconds.

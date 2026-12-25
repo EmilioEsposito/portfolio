@@ -20,6 +20,14 @@ SPEC.loader.exec_module(trust)
 
 
 class PythonTrustTests(unittest.TestCase):
+    def test_image_rejects_an_old_linked_openssl_before_checking_packages(self) -> None:
+        with (
+            patch("sys.argv", ["check_python_trust.py", "--require-openssl-35"]),
+            patch.object(ssl, "OPENSSL_VERSION_INFO", (3, 0, 22)),
+            self.assertRaisesRegex(ValueError, "OpenSSL 3.5"),
+        ):
+            trust.main()
+
     def test_imported_package_version_wins_over_stale_distribution_metadata(self) -> None:
         for imported, recorded, safe in (("26.2.2", "24.0", True), ("24.0", "26.2.2", False)):
             with self.subTest(imported=imported, recorded=recorded):

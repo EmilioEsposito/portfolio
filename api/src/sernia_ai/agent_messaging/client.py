@@ -93,7 +93,7 @@ def configured() -> Config | None:
         if not owner or server == site:
             return None
         return Config(server, site, owner, env, Fernet(key))
-    except (KeyError, ValueError, TypeError):
+    except KeyError, ValueError, TypeError:
         return None
 
 
@@ -118,7 +118,7 @@ class Client:
             if content["scope"] != self.config.key:
                 raise Unavailable()
             return content["data"]
-        except (InvalidToken, KeyError, TypeError, ValueError):
+        except InvalidToken, KeyError, TypeError, ValueError:
             raise Unavailable() from None
 
     async def read(self) -> dict[str, Any]:
@@ -156,7 +156,7 @@ class Client:
                 result = response.json()
                 if isinstance(result, dict):
                     return result
-        except (httpx.HTTPError, ValueError):
+        except httpx.HTTPError, ValueError:
             pass
         raise Unavailable("Sernia Relay did not accept the request.") from None
 
@@ -386,5 +386,5 @@ def verified_event(data: dict[str, Any], body: bytes, headers: dict[str, str]) -
         ):
             raise Unavailable()
         return {"wake": wake}
-    except (WebhookVerificationError, ValueError, KeyError, TypeError, AttributeError):
+    except WebhookVerificationError, ValueError, KeyError, TypeError, AttributeError:
         raise Unavailable() from None

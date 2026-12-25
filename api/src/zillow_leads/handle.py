@@ -510,7 +510,7 @@ def send_result(error: BaseException) -> Literal["failed", "uncertain"]:
             status = current.status_code
         try:
             code = int(status) if status is not None else None
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             code = None
         if code is not None and 400 <= code < 500 and code != 408:
             return "failed"

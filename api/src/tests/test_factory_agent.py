@@ -1149,8 +1149,15 @@ def test_the_agents_are_told_what_the_program_expects():
     images = tests["jobs"]["images"]
     assert images["if"] == "github.event_name == 'pull_request'"  # also when a bot opened it
     assert "continue-on-error" not in images
-    paths = ("api/Dockerfile", "apps/web-react-router/Dockerfile")
-    assert images["steps"][1:] == [{"run": f"docker build -f {path} ."} for path in paths]
+    # All four steps must be unconditional, including for automated updates.
+    assert images["steps"][1:] == [
+        {"run": "docker build -t portfolio-api -f api/Dockerfile ."},
+        {
+            "run": "docker run --rm -i --network none portfolio-api python - < scripts/check_runtime_tls.py"
+        },
+        {"run": "scripts/check_api_startup.sh portfolio-api"},
+        {"run": "docker build -f apps/web-react-router/Dockerfile ."},
+    ]
     assert all("both production images" in " ".join(p.split()) for p in (worker, reviewer))
 
 

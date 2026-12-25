@@ -4,6 +4,7 @@ import os
 
 import httpx
 import logfire
+from sernia_mcp.clients.tls import report_certificate_failure
 
 _RAILWAY_ENV = os.getenv("RAILWAY_ENVIRONMENT_NAME", "")
 
@@ -44,8 +45,9 @@ async def _get_shared_team_phone() -> str | None:
             logfire.error(
                 "shared team contact has no phone numbers", contact_id=QUO_SHARED_TEAM_CONTACT_ID
             )
-    except Exception:
-        logfire.exception("failed to look up shared team phone number")
+    except Exception as exc:
+        if not report_certificate_failure("quo", exc):
+            logfire.exception("failed to look up shared team phone number")
     return None
 
 

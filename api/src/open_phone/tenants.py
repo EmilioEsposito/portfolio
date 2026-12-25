@@ -34,7 +34,7 @@ def parse_lease_date(value) -> date | None:
         return None
     try:
         return date.fromisoformat(str(value)[:10])
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
 
 

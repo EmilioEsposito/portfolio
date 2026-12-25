@@ -61,7 +61,7 @@ def _should_skip_summarization(tool_name: str) -> bool:
 # different string each iteration, invalidating Anthropic's message-prefix cache and
 # also re-billing for Haiku. FIFO-evicted to bound memory.
 _SUMMARY_CACHE_MAX = 2_000
-_summary_cache: "OrderedDict[str, str]" = OrderedDict()
+_summary_cache: OrderedDict[str, str] = OrderedDict()
 
 
 def _get_cached_summary(tool_call_id: str) -> str | None:

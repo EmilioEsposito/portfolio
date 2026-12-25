@@ -1,5 +1,5 @@
 # /// script
-# requires-python = "==3.11.*"
+# requires-python = "==3.13.*"
 # dependencies = ["onepassword-sdk==0.5.0"]
 # ///
 """Service configuration for macOS and Codex Cloud. Never persist or log credentials."""

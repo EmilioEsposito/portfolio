@@ -88,7 +88,7 @@ def _category(body: bytearray, oversized: bool) -> dict[str, str]:
         return {"error": "unknown", "reason": "oversized_response"}
     try:
         payload = json.loads(body)
-    except (ValueError, UnicodeError, RecursionError):
+    except ValueError, UnicodeError, RecursionError:
         return {"error": "unknown", "reason": "malformed_response"}
     if not isinstance(payload, dict):
         return {"error": "unknown", "reason": "malformed_response"}

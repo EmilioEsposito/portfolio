@@ -74,7 +74,7 @@ def get_service_credentials(scopes: list[str] | None = None) -> service_account.
                     status_code=500, detail="Invalid credentials type. Must be 'service_account'"
                 )
 
-        except (json.JSONDecodeError, base64.binascii.Error, UnicodeDecodeError):
+        except json.JSONDecodeError, base64.binascii.Error, UnicodeDecodeError:
             raise HTTPException(
                 status_code=500,
                 detail="Invalid credentials format. Expected base64-encoded service account JSON.",

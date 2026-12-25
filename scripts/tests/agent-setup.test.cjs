@@ -87,6 +87,60 @@ test('the formatter reads both harnesses\' edit payloads', { skip: !fs.existsSyn
   assert.equal(text('notes.md'), ugly);
 });
 
+test('Cloud setup rejects a substituted Node archive before extraction', { skip: process.platform !== 'linux' }, t => {
+  const dir = tempRepo(t);
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  for (const file of ['.nvmrc', 'scripts/setup-remote-node.sh', 'scripts/node-linux.sha256']) {
+    fs.copyFileSync(path.join(root, file), path.join(dir, file));
+  }
+  const fake = (name, body) =>
+    fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake('node', 'echo v20.0.0');
+  fake('uname', 'echo "$ARCH"');
+  fake('curl', 'echo "unexpected data" > "${2##*/}"');
+  fake('tar', 'touch "$HOME/extracted"');
+  for (const arch of ['x86_64', 'aarch64']) {
+    const result = spawnSync('bash', ['scripts/setup-remote-node.sh'], {
+      cwd: dir, encoding: 'utf8', env: { HOME: dir, LC_ALL: 'C', ARCH: arch, PATH: `${dir}:${process.env.PATH}` },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /\.tar\.xz: FAILED/, result.stderr);
+    assert.ok(!fs.existsSync(path.join(dir, 'extracted')));
+  }
+});
+
+test('a new Cloud shell runs checks with the Node and pnpm selected during setup', t => {
+  const dir = tempRepo(t);
+  const version = read('.nvmrc').trim();
+  const bin = path.join(dir, '.local/share/portfolio', `node-${version}`, 'bin');
+  const old = path.join(dir, 'old');
+  for (const folder of [bin, old, path.join(dir, 'scripts')]) fs.mkdirSync(folder, { recursive: true });
+  for (const file of ['.nvmrc', 'scripts/setup-remote-node.sh', 'scripts/worktree-run.sh', 'scripts/check.sh']) {
+    fs.copyFileSync(path.join(root, file), path.join(dir, file));
+  }
+  // Only the agent setup check should run in this fixture.
+  execFileSync('git', ['add', 'scripts/check.sh'], { cwd: dir });
+  const executable = (dir, name, body) =>
+    fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  for (const name of ['node', 'pnpm', 'curl', 'npm']) executable(old, name, 'exit 99');
+  executable(bin, 'node', `case "$1" in
+    --version) echo v${version} ;;
+    -p) echo 1.2.3 ;;
+    -e|*check-node-trust.cjs) exit 0 ;;
+    *) exit 1 ;;
+  esac`);
+  executable(bin, 'pnpm', 'if [ "$1" = --version ]; then echo 1.2.3; else echo "$1 with $(node --version)"; fi');
+  const env = { HOME: dir, PATH: `${old}:${process.env.PATH}` };
+  // Setup exits before the checks run. Its PATH cannot reach the new shells.
+  execFileSync('bash', ['scripts/setup-remote-node.sh'], { cwd: dir, env });
+  for (const marker of [{ CODEX_CLOUD: '1' }, { CODEX_ENVIRONMENT_ID: 'fixture' }, { CLAUDE_CODE_REMOTE: 'true' }]) {
+    const output = execFileSync('bash', ['scripts/check.sh'], {
+      cwd: dir, env: { ...env, ...marker }, encoding: 'utf8',
+    });
+    assert.ok(output.includes(`test:security with v${version}`), output);
+  }
+});
+
 test('the Stop hook retries three times in the cloud and never blocks locally', t => {
   const dir = tempRepo(t);
   fs.mkdirSync(path.join(dir, 'scripts'));

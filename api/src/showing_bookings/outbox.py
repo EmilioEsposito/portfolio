@@ -987,7 +987,7 @@ async def _send(item: _Claimed, senders: _Senders) -> _Outcome:
         if refused.retryable and item.attempts < MAX_ATTEMPTS:
             return _Outcome("retry", error=refused.detail)
         return _Outcome("failed", provider_status=refused.reason, error=refused.detail)
-    except (google_http.LiveGoogleInTests, LiveGmailInTests):
+    except google_http.LiveGoogleInTests, LiveGmailInTests:
         # A test without its stand-in fails instead of saving a status.
         raise
     except Exception as exc:

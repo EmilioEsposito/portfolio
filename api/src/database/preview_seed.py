@@ -43,7 +43,7 @@ def check_target(env: Mapping[str, str]) -> None:
         raise ValueError("Preview mode does not match the Railway environment and branch")
 
 
-async def _seed(session: "AsyncSession") -> None:
+async def _seed(session: AsyncSession) -> None:
     from sqlalchemy import text
 
     from api.src.database.app_settings import AppSetting

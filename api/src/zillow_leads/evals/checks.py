@@ -66,7 +66,7 @@ class Booking(BaseModel):
     unit: str | None = None
     start: AwareDatetime | None = None
 
-    def matches(self, other: "Booking") -> bool:
+    def matches(self, other: Booking) -> bool:
         return (
             self.action == other.action
             and (self.unit or "").casefold() == (other.unit or "").casefold()

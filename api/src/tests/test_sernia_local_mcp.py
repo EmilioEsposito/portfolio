@@ -225,7 +225,7 @@ async def test_full_agent_read_catalog_and_deferred_deletion_match(deps, monkeyp
 
     monkeypatch.setattr(
         quo,
-        "_fetch_and_patch_spec",
+        "_load_quo_schema",
         lambda: {"openapi": "3.1.0", "info": {"title": "test", "version": "1"}, "paths": {}},
     )
     operations = {
@@ -587,7 +587,7 @@ async def test_internal_contact_waits_for_explicit_approval(
     monkeypatch.setattr(quo, "invalidate_contact_cache", lambda: invalidations.append(True))
     monkeypatch.setattr(
         quo,
-        "_fetch_and_patch_spec",
+        "_load_quo_schema",
         lambda: {"openapi": "3.1.0", "info": {"title": "test", "version": "1"}, "paths": {}},
     )
     fields = {
@@ -817,7 +817,7 @@ async def test_sms_gate_and_context_follow_confirmed_delivery(
     monkeypatch.setattr(quo, "find_contact_by_phone", lookup)
     monkeypatch.setattr(
         quo,
-        "_fetch_and_patch_spec",
+        "_load_quo_schema",
         lambda: {"openapi": "3.1.0", "info": {"title": "test", "version": "1"}, "paths": {}},
     )
 

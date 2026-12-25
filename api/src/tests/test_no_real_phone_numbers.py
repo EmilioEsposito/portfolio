@@ -64,7 +64,7 @@ def tracked_files() -> list[Path]:
         listing = subprocess.run(
             ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
         ).stdout
-    except (OSError, subprocess.CalledProcessError):
+    except OSError, subprocess.CalledProcessError:
         pytest.skip("Not a git checkout")
     names = [name for name in listing.decode().split("\0") if name]
     return [ROOT / name for name in names if Path(name).name not in SKIPPED_FILES]
@@ -77,7 +77,7 @@ def test_tracked_files_have_no_real_phone_numbers():
             continue  # the examples below are unassignable, but they look real
         try:
             data = path.read_bytes()
-        except (FileNotFoundError, IsADirectoryError):
+        except FileNotFoundError, IsADirectoryError:
             continue  # deleted in the working tree, or a submodule
         if b"\0" in data[:8000]:
             continue  # binary

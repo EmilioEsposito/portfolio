@@ -152,7 +152,7 @@ class FakeGoogle:
 
     # -- Set-up ---------------------------------------------------------------
 
-    def install(self, monkeypatch) -> "FakeGoogle":
+    def install(self, monkeypatch) -> FakeGoogle:
         monkeypatch.setattr(google_http, "client", self.client)
         return self
 

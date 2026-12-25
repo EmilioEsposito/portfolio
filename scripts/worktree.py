@@ -416,14 +416,19 @@ def provision(path: Path, *, once: bool = False) -> None:
         for executable in ("uv", "pnpm", "node", "psql", "pg_dump", "pg_restore"):
             if not shutil.which(executable):
                 raise WorktreeError(f"Missing {executable}; see docs/WORKTREES.md prerequisites.")
-        version = (
-            subprocess.run(["node", "--version"], capture_output=True, text=True)
-            .stdout.strip()
-            .lstrip("v")
-            .split(".")
-        )
-        if tuple(map(int, version[:2])) < (22, 22):
-            raise WorktreeError("Node 22.22+ is required by React Router 8. Activate it and retry.")
+        minimum = (checkout.root / ".nvmrc").read_text().strip()
+        result = subprocess.run(["node", "--version"], capture_output=True, text=True)
+        version = result.stdout.strip()
+        stable = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
+        if (
+            result.returncode
+            or not stable
+            or tuple(map(int, stable.groups())) < tuple(map(int, minimum.split(".")))
+        ):
+            raise WorktreeError(
+                f"Node {minimum}+ (stable) is required. Found {version or 'no version'}. "
+                "Activate the .nvmrc version and retry."
+            )
         state = allocate(checkout)
         print(
             f"Provisioning {checkout.root}\nAPI: http://localhost:{state['api_port']}\nWeb: http://localhost:{state['web_port']}",
@@ -434,11 +439,9 @@ def provision(path: Path, *, once: bool = False) -> None:
         print("Checking Python and uv trust…", flush=True)
         run_logged(checkout, [sys.executable, *trust_check])
         print("Installing Python and Node dependencies…", flush=True)
-        run_logged(checkout, ["uv", "sync", "--frozen", "-p", "3.11"])
+        run_logged(checkout, ["uv", "sync", "--locked"])
         if managed:
-            run_logged(
-                checkout, ["uv", "sync", "--project", "apps/sernia_mcp", "--locked", "-p", "3.11"]
-            )
+            run_logged(checkout, ["uv", "sync", "--project", "apps/sernia_mcp", "--locked"])
         run_logged(checkout, [".venv/bin/python", *trust_check, "--require-certifi"])
         run_logged(
             checkout, ["pnpm", "install", "--frozen-lockfile"], env=dict(os.environ, CI="true")

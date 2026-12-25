@@ -1,5 +1,5 @@
 # Base image for the fastapi
-FROM python:3.11-slim-bookworm
+FROM python:3.14-slim-trixie
 
 RUN echo ">>> Building BACKEND..."
 
@@ -12,8 +12,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 
 # https://docs.astral.sh/uv/guides/integration/docker/
 # Install uv by copying the binary
-COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /uvx /bin/
-RUN python /opt/python-trust/check_python_trust.py --require-uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /bin/
+RUN python /opt/python-trust/check_python_trust.py --require-openssl-35 --require-uv
 
 WORKDIR /app
 
@@ -38,8 +38,8 @@ COPY alembic.ini ./
 # VIRTUAL_ENV is set to .venv, uv sync should install here
 # Exclude dev dependencies for production builds
 RUN uv sync --locked --no-dev \
-    && python /opt/python-trust/check_python_trust.py --require-certifi --require-uv \
-    && /usr/local/bin/python /opt/python-trust/check_python_trust.py --require-uv
+    && python /opt/python-trust/check_python_trust.py --require-openssl-35 --require-certifi --require-uv \
+    && /usr/local/bin/python /opt/python-trust/check_python_trust.py --require-openssl-35 --require-uv
 
 # Copy and make startup script executable
 COPY api/start.sh /app/start.sh

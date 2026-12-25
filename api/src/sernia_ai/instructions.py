@@ -222,7 +222,7 @@ async def refresh_from_remote(ctx: RunContext[SerniaDeps]) -> str:
                     ctx, Knowledge(ctx.deps.workspace_path).read_resource, uri=MEMORY_URI
                 )
                 snapshots["inject_memory"] = _memory_section(content)
-            except (OSError, UnicodeError, ResourceError):
+            except OSError, UnicodeError, ResourceError:
                 logfire.warn("Could not read the memory snapshot")
                 snapshots["inject_memory"] = ""
     return ""
@@ -301,7 +301,7 @@ def long_term_memory(workspace: Path) -> str:
     """Read the same on-disk memory for chat and eligible, tool-free Relay drafts."""
     try:
         return _memory_section(read_memory(root=workspace))
-    except (OSError, UnicodeError, ResourceError):
+    except OSError, UnicodeError, ResourceError:
         logfire.warn("Could not read the memory snapshot")
         return ""
 

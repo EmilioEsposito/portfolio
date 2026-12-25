@@ -244,7 +244,7 @@ class _Names:
         self.people = people
 
     @classmethod
-    async def read(cls, session: AsyncSession, attendee_ids: set[int]) -> "_Names":
+    async def read(cls, session: AsyncSession, attendee_ids: set[int]) -> _Names:
         hosts = await session.execute(select(ShowingAgentRecord.id, ShowingAgentRecord.name))
         people = await session.execute(
             select(ShowingAttendee.id, ShowingAttendee.name).where(

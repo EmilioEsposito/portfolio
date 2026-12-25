@@ -59,7 +59,7 @@ async def test_task_lifecycle(monkeypatch, tmp_path, enabled):
         monkeypatch.setattr(quo_tools, "_build_quo_client", lambda: client)
         monkeypatch.setattr(
             quo_tools,
-            "_fetch_and_patch_spec",
+            "_load_quo_schema",
             lambda: {
                 "openapi": "3.1.0",
                 "info": {"title": "test", "version": "1"},
@@ -87,3 +87,58 @@ async def test_task_lifecycle(monkeypatch, tmp_path, enabled):
         assert result.output == "Done"
         assert len(calls) == 3
         assert calls[-1] == ("DELETE", "/v1/tasks/TK1", None)
+
+
+def test_quo_snapshot_is_self_contained_and_keeps_only_reviewed_operations():
+    from scripts.quo_schema import ROUTES, project
+
+    spec = quo_tools._load_quo_schema()
+    assert project(spec) == spec
+    assert {name for _, name in ROUTES.values()} == quo_tools._KEEP_TOOLS
+    assert (
+        {name for verb, name in ROUTES.values() if verb != "get"}
+        == (quo_tools._MCP_WRITE_TOOLS)
+        == {"deleteContact_v1"}
+    )
+    assert list(spec["paths"]["/v1/contacts/{id}"]) == ["delete"]
+    assert set(spec["paths"]) == set(ROUTES)
+
+
+@pytest.mark.asyncio
+async def test_snapshot_contact_delete_still_requires_approval(monkeypatch, tmp_path):
+    calls = []
+
+    def provider(request):
+        calls.append(request.method)
+        return httpx.Response(204)
+
+    def model(messages, info):
+        names = {tool.name for tool in info.function_tools}
+        assert quo_tools._KEEP_TOOLS <= names
+        return ModelResponse(parts=[ToolCallPart("deleteContact_v1", {"id": "synthetic"}, "del")])
+
+    async with httpx.AsyncClient(
+        base_url="https://quo.test", transport=httpx.MockTransport(provider)
+    ) as client:
+        monkeypatch.setattr(quo_tools, "_build_quo_client", lambda: client)
+        agent = Agent(
+            FunctionModel(model),
+            deps_type=SerniaDeps,
+            toolsets=[quo_tools._build_quo_toolset()],
+            output_type=[str, DeferredToolRequests],
+        )
+        run = await agent.run(
+            "Delete the synthetic contact.",
+            deps=SerniaDeps(
+                db_session=None,  # type: ignore[arg-type]
+                conversation_id="synthetic",
+                user_identifier="user_test",
+                user_name="Pat",
+                user_email="pat@serniacapital.com",
+                modality="web_chat",
+                workspace_path=tmp_path,
+            ),
+        )
+        assert isinstance(run.output, DeferredToolRequests)
+        assert [call.tool_name for call in run.output.approvals] == ["deleteContact_v1"]
+        assert not calls

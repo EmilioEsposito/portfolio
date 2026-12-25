@@ -129,7 +129,7 @@ def _get_int_attr(attrs: Any, key: str) -> int:
         return 0
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0
 
 

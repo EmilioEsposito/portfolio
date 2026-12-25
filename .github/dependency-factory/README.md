@@ -108,9 +108,11 @@ the owner can still merge and push without anybody's approval.
   assigned to the repository owner, or comments on the open one. The issue has the reason
   and a link to the run.
 
-To include mobile packages in a change you will check yourself:
+To include mobile packages in a change you will check yourself, run these commands
+from the repository root. Like CI, the local factory requires Python 3.14. The
+[development setup](../../docs/DEVELOPMENT.md) uses uv to select it from `.python-version`.
 
 ```bash
-python3 .github/dependency-factory/factory.py plan --work /tmp/factory --include-mobile
-python3 .github/dependency-factory/factory.py resolve --work /tmp/factory
+uv run --locked python .github/dependency-factory/factory.py plan --work /tmp/factory --include-mobile
+uv run --locked python .github/dependency-factory/factory.py resolve --work /tmp/factory
 ```

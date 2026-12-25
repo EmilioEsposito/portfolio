@@ -97,7 +97,7 @@ def _policy_commit() -> str:
             check=True,
         ).stdout.strip()
         return f"{commit}+dirty" if dirty else commit
-    except (OSError, subprocess.CalledProcessError):
+    except OSError, subprocess.CalledProcessError:
         return "unknown"
 
 

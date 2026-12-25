@@ -38,7 +38,6 @@ text goes too is held again, and waits for it by the same rules.
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
-from typing import TypeVar
 
 import logfire
 from sqlalchemy import event, exists, or_, select, update
@@ -61,7 +60,6 @@ from api.src.showing_bookings.schema import DrainReport, HoldReport
 from api.src.utils.background_tasks import create_logged_task
 
 JOB_ID = "showing-notices"
-T = TypeVar("T")
 REPORT_WAIT = timedelta(minutes=5)
 DELIVERED = {"delivered"}
 UNDELIVERED = {"undelivered", "failed"}
@@ -295,7 +293,7 @@ async def anything_to_do(now: datetime) -> bool:
         )
 
 
-async def _step(
+async def _step[T](
     name: str, run: Callable[[], Awaitable[T]], fallback: T, failed: list[str] | None = None
 ) -> T:
     """Run one step of the job. A step that raises is logged at error level, naming
