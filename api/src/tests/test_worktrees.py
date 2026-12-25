@@ -188,22 +188,25 @@ class WorktreeTests(unittest.TestCase):
             wt.provision(checkout.root, once=True)
         run.assert_not_called()
 
-    def test_provision_rejects_node_below_project_minimum(self) -> None:
+    def test_provision_rejects_old_prerelease_and_unreadable_node_versions(self) -> None:
         checkout = self.checkout()
         original = subprocess.run
 
         def command(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
             if args[0] == ["node", "--version"]:
-                return subprocess.CompletedProcess(args[0], 0, stdout="v26.15.0\n")
+                return subprocess.CompletedProcess(args[0], 0, stdout=f"{version}\n")
             return original(*args, **kwargs)
 
         with (
             patch.object(wt.shutil, "which", return_value="present"),
             patch.object(wt.subprocess, "run", side_effect=command),
             patch.object(wt, "allocate") as allocate,
-            self.assertRaisesRegex(wt.WorktreeError, f"Node {NODE_VERSION}"),
         ):
-            wt.provision(checkout.root)
+            for version in ("v26.15.0", "v27.0.0-rc.1", "v26.16.0-nightly20261201", ""):
+                with self.subTest(version=version), self.assertRaises(wt.WorktreeError) as error:
+                    wt.provision(checkout.root)
+                self.assertIn(f"Node {NODE_VERSION}+", str(error.exception))
+                self.assertIn(version or "no version", str(error.exception))
         allocate.assert_not_called()
 
     def test_failed_dependency_install_does_not_mark_ready(self) -> None:

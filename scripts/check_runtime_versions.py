@@ -13,7 +13,7 @@ SUPPORT_END = {
     "Python 3.14": date(2030, 10, 1),
     "Python 3.13": date(2029, 10, 1),
     "Node 26": date(2029, 4, 30),
-    "Debian trixie": date(2030, 6, 30),
+    "Debian trixie": date(2028, 8, 9),  # End of full support, before LTS.
 }
 
 
@@ -47,6 +47,12 @@ def check_versions(root: Path = ROOT) -> set[str]:
         text = docker.read_text()
         check(docker, re.search(r"^FROM (\S+)", text, re.M)[1], f"python:{python}-slim-{distro}")
         check(docker, re.search(r"--from=ghcr.io/astral-sh/uv:(\S+)", text)[1], uv)
+    checksums = root / "scripts/node-linux.sha256"
+    archives = re.findall(r"^[0-9a-f]{64}  (\S+)$", checksums.read_text(), re.M)
+    for arch in ("arm64", "x64"):
+        archive = f"node-v{node}-linux-{arch}.tar.xz"
+        if archive not in archives:
+            raise ValueError(f"Missing SHA-256 for {archive} in {checksums.name}")
     for app in ("web-react-router", "my-expo-app"):
         docker = root / "apps" / app / "Dockerfile"
         check(docker, re.search(r"^FROM (\S+)", docker.read_text(), re.M)[1], f"node:{node}-alpine")

@@ -416,15 +416,19 @@ def provision(path: Path, *, once: bool = False) -> None:
         for executable in ("uv", "pnpm", "node", "psql", "pg_dump", "pg_restore"):
             if not shutil.which(executable):
                 raise WorktreeError(f"Missing {executable}; see docs/WORKTREES.md prerequisites.")
-        version = (
-            subprocess.run(["node", "--version"], capture_output=True, text=True)
-            .stdout.strip()
-            .lstrip("v")
-            .split(".")
-        )
         minimum = (checkout.root / ".nvmrc").read_text().strip()
-        if tuple(map(int, version)) < tuple(map(int, minimum.split("."))):
-            raise WorktreeError(f"Node {minimum}+ is required. Activate it and retry.")
+        result = subprocess.run(["node", "--version"], capture_output=True, text=True)
+        version = result.stdout.strip()
+        stable = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
+        if (
+            result.returncode
+            or not stable
+            or tuple(map(int, stable.groups())) < tuple(map(int, minimum.split(".")))
+        ):
+            raise WorktreeError(
+                f"Node {minimum}+ (stable) is required. Found {version or 'no version'}. "
+                "Activate the .nvmrc version and retry."
+            )
         state = allocate(checkout)
         print(
             f"Provisioning {checkout.root}\nAPI: http://localhost:{state['api_port']}\nWeb: http://localhost:{state['web_port']}",

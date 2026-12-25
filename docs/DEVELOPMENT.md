@@ -15,6 +15,11 @@ pnpm install --frozen-lockfile
 uv sync --locked
 ```
 
+For an existing checkout, deactivate the old virtual environment and run
+`uv sync --locked` again. uv rebuilds an incompatible `.venv` with Python 3.14.
+Run `uv sync --project apps/sernia_mcp --locked` for the standalone MCP environment.
+Confirm the local interpreter with `uv run --locked python --version`.
+
 For macOS, set up [1Password startup](../scripts/README.md#local-1password-startup)
 once in your primary checkout. New worktrees inherit that preference. Other
 clones accept explicitly injected process variables. The [launcher](../scripts/dev_config.py)

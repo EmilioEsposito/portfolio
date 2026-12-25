@@ -3,7 +3,7 @@ set -euo pipefail
 # Run from the repository root in disposable Linux development environments.
 # Use the configured version if available. No changes to the system Node install.
 setup_remote_node() {
-  local version prefix arch archive base wanted
+  local version prefix arch archive base wanted checksums
   version="$(<.nvmrc)"
   prefix="$HOME/.local/share/portfolio/node-$version"
   export PATH="$prefix/bin:$PATH"
@@ -15,14 +15,14 @@ setup_remote_node() {
     esac
     archive="node-v$version-linux-$arch.tar.xz"
     base="https://nodejs.org/dist/v$version"
+    checksums="$PWD/scripts/node-linux.sha256"
     (
       set -e
       dir="$(mktemp -d)"
       trap 'rm -rf "$dir"' EXIT
       cd "$dir"
       curl -fsSLO "$base/$archive"
-      curl -fsSLo sums "$base/SHASUMS256.txt"
-      awk -v file="$archive" '$2 == file' sums | sha256sum --check -
+      awk -v file="$archive" '$2 == file' "$checksums" | sha256sum --check -
       mkdir -p "$prefix"
       tar -xJf "$archive" -C "$prefix" --strip-components=1
     )

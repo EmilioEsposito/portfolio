@@ -38,7 +38,8 @@ if [[ "${CODEX_CLOUD:-}" == 1 || -n "${CODEX_ENVIRONMENT_ID:-}" || "${CLAUDE_COD
 fi
 
 node_is_compatible() {
-  node -e 'const got = process.versions.node.split(".").map(Number);
+  node -e 'if (!/^\d+\.\d+\.\d+$/.test(process.versions.node)) process.exit(1);
+    const got = process.versions.node.split(".").map(Number);
     const need = process.argv[1].split(".").map(Number);
     process.exit((got.map((value, i) => value - need[i]).find(Boolean) || 0) < 0 ? 1 : 0)' \
     "$minimum_node" >/dev/null 2>&1 &&
@@ -53,7 +54,7 @@ if ! node_is_compatible; then
     nvm use --silent "$minimum_node" >/dev/null 2>&1 || true
   fi
   if ! node_is_compatible; then
-    echo "Worktree setup: Node $minimum_node+ with patched CA roots is required. Install the .nvmrc version with nvm install, then retry." >&2
+    echo "Worktree setup: Node $minimum_node+ (stable) with patched CA roots is required. Install the .nvmrc version with nvm install, then retry." >&2
     exit 1
   fi
 fi

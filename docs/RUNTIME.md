@@ -18,19 +18,25 @@ cover local tooling and the emSign safeguards.
   lock lets `uv` select the right interpreter. The weekly check resolves wheels for
   Linux x86-64 and both Mac architectures without fetching a secret.
 - Change `.nvmrc`, the root and web engine minimums and both Node Dockerfiles together.
-  Node 26 omits Corepack. The installer checks the pnpm archive against the SHA-512
-  in the root `packageManager` field before invoking npm offline.
-- Run `python3 scripts/check_runtime_versions.py --support` with Python 3.11 or newer.
+  Verify the release's `SHASUMS256.txt.asc` with the
+  [Node release keys](https://github.com/nodejs/release-keys). Copy the Linux x64
+  and arm64 `.tar.xz` entries into [the checksum file](../scripts/node-linux.sha256).
+  Cloud setup checks the archive against those pins before extraction. Node 26
+  omits Corepack. The pnpm installer verifies the SHA-512 in the root
+  `packageManager` field before invoking npm offline.
+- Run `uv run --locked python scripts/check_runtime_versions.py --support`.
   Update the support calendar from [CPython](https://devguide.python.org/versions/),
   [Node](https://github.com/nodejs/Release/blob/main/schedule.json) and
   [Debian](https://www.debian.org/releases/trixie/). The weekly check fails
-  183 days before support ends. PRs check version alignment without the date gate.
+  183 days before support ends. For Trixie, use the end of full support on
+  August 9, 2028. Debian narrows coverage during LTS, which ends June 30, 2030.
+  PRs check version alignment without the date gate.
 
 [Runtime readiness](../.github/workflows/runtime-readiness.yml) rebuilds all four images
 with fresh bases each Monday and on demand. The plain build log includes the resolved
 base digests. Inspect the final image ID, architecture, installer and TLS inventories,
 including the API database wheel's own OpenSSL. A weekly build never deploys.
-On a Quo contract change, run `python3 scripts/quo_schema.py --write` and review the
+On a Quo contract change, run `uv run --locked python scripts/quo_schema.py --write` and review the
 diff, tool descriptions and approvals. The job only compares the four allowed
 operations. Neither startup nor request handling downloads the schema.
 

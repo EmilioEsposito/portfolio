@@ -40,7 +40,7 @@ check() {
 
 mcp_tests() { (cd apps/sernia_mcp && uv run pytest -q -m 'not live'); }
 
-if changed '(^|/)(Dockerfile|pyproject\.toml|package\.json|\.python-version|\.nvmrc)$|^\.github/workflows/|^scripts/(check_runtime_versions|onepassword_dev)\.py$'; then
+if changed '(^|/)(Dockerfile|pyproject\.toml|package\.json|\.python-version|\.nvmrc)$|^\.github/workflows/|^scripts/((check_runtime_versions|onepassword_dev)\.py|node-linux\.sha256)$'; then
   check "runtime versions" uv run python scripts/check_runtime_versions.py
 fi
 if changed '\.py$|(^|/)(pyproject\.toml|ruff\.toml|uv\.lock)$'; then
@@ -51,7 +51,7 @@ if changed '^(apps/web-react-router|packages|patches)/|^(package\.json|pnpm-.*\.
   check "web typecheck" ./scripts/worktree-run.sh pnpm --filter web-react-router typecheck
   check "web tests" ./scripts/worktree-run.sh pnpm --filter web-react-router test
 fi
-if changed '^(\.claude|\.codex|\.agents|apps/my-expo-app|packages|patches|scripts/tests)/|^scripts/(check|worktree-run|setup-remote-node)\.sh$|^(\.nvmrc|package\.json|pnpm-.*\.yaml)$'; then
+if changed '^(\.claude|\.codex|\.agents|apps/my-expo-app|packages|patches|scripts/tests)/|^scripts/((check|worktree-run|setup-remote-node)\.sh|node-linux\.sha256)$|^(\.nvmrc|package\.json|pnpm-.*\.yaml)$'; then
   check "security and agent setup tests" ./scripts/worktree-run.sh pnpm test:security
 fi
 if changed '^apps/sernia_mcp/'; then

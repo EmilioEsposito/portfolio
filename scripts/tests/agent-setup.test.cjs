@@ -87,6 +87,28 @@ test('the formatter reads both harnesses\' edit payloads', { skip: !fs.existsSyn
   assert.equal(text('notes.md'), ugly);
 });
 
+test('Cloud setup rejects a substituted Node archive before extraction', { skip: process.platform !== 'linux' }, t => {
+  const dir = tempRepo(t);
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  for (const file of ['.nvmrc', 'scripts/setup-remote-node.sh', 'scripts/node-linux.sha256']) {
+    fs.copyFileSync(path.join(root, file), path.join(dir, file));
+  }
+  const fake = (name, body) =>
+    fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake('node', 'echo v20.0.0');
+  fake('uname', 'echo "$ARCH"');
+  fake('curl', 'echo "unexpected data" > "${2##*/}"');
+  fake('tar', 'touch "$HOME/extracted"');
+  for (const arch of ['x86_64', 'aarch64']) {
+    const result = spawnSync('bash', ['scripts/setup-remote-node.sh'], {
+      cwd: dir, encoding: 'utf8', env: { HOME: dir, LC_ALL: 'C', ARCH: arch, PATH: `${dir}:${process.env.PATH}` },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /\.tar\.xz: FAILED/, result.stderr);
+    assert.ok(!fs.existsSync(path.join(dir, 'extracted')));
+  }
+});
+
 test('a new Cloud shell runs checks with the Node and pnpm selected during setup', t => {
   const dir = tempRepo(t);
   const version = read('.nvmrc').trim();

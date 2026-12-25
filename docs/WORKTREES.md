@@ -32,7 +32,7 @@ No editor is launched and no workspace file is modified.
 Run the offline trust checks in [PYTHON_TRUST.md](PYTHON_TRUST.md) before provisioning.
 Old installers or custom CA bundles fail closed before dependency downloads.
 
-- macOS or Linux, Git, Python 3.14, `uv` **0.13.9+**, Node from [`.nvmrc`](../.nvmrc) or newer, and the pnpm version pinned in `package.json`.
+- macOS or Linux, Git, Python 3.14, `uv` **0.13.9+**, Node from [`.nvmrc`](../.nvmrc) or a newer stable release, and the pnpm version pinned in `package.json`.
   The create/provision/test wrappers automatically select the installed `.nvmrc` Node version
   through nvm when the inherited Node is too old. They change only the child process environment,
   never the global nvm default. If the pinned Node version is absent, run `nvm install` from the checkout first.
