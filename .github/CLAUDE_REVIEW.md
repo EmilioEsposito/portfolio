@@ -1,8 +1,9 @@
 # Reviews by Claude
 
 Comment `@claude review` on an open pull request, and Claude Opus reviews it. Problems appear as
-comments on the lines they are about, followed by one comment with the result, even if there is
-nothing to report. Words after the command narrow the review: `@claude review only the migrations`.
+comments on the lines they are about, followed by one comment with the heading "Claude review" and
+the result, even if there is nothing to report. GitHub shows `github-actions` as the author of them
+all. Words after the command narrow the review: `@claude review only the migrations`.
 
 [The workflow](workflows/claude_review.yml) runs the `code-review` skill that comes with Claude Code,
 with the "Code Review Rules" in [AGENTS.md](../AGENTS.md).
