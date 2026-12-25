@@ -102,7 +102,7 @@ def _diff(previous: KnowledgeRevision | None, r: KnowledgeRevision) -> str:
             return []
         return [
             f"Title: {item.title}\n",
-            f"Description: {item.description}\n",
+            f"Description: {item.description!r}\n",
             f"Type: {item.kind}\n",
             f"Access: {item.visibility}\n",
             "\n",
@@ -112,7 +112,12 @@ def _diff(previous: KnowledgeRevision | None, r: KnowledgeRevision) -> str:
     before, after = lines(previous), lines(r)
     if len(before) + len(after) > 10_000:
         return "Open the Markdown to review this large document in full."
-    return "".join(unified_diff(before, after, fromfile="Previous", tofile="Selected"))
+    # Editors commonly omit a final newline. Keep the removed and added
+    # lines separate and make the missing newline visible in that case.
+    delta = unified_diff(before, after, fromfile="Previous", tofile="Selected")
+    return "".join(
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in delta
+    )
 
 
 @router.get("/revisions/{revision_id}")

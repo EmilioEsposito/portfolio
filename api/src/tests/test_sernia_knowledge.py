@@ -107,7 +107,8 @@ async def test_protected_publish_history_cas_restore(client, db):
     a = (await client.post("/drafts", json=edits)).json()["id"]
     b = (await client.post("/drafts", json={**edits, "content": "Other proposal."})).json()["id"]
     preview = (await client.get(f"/revisions/{a}")).json()
-    assert "+Review all open requests." in preview["diff"]
+    assert "-Review open requests daily." in preview["diff"].splitlines()
+    assert "+Review all open requests." in preview["diff"].splitlines()
     assert (await client.post(f"/drafts/{a}/publish")).status_code == 200
     assert (await client.post(f"/drafts/{b}/publish")).status_code == 409
     assert (await client.post(f"/drafts/{b}/discard")).status_code == 200

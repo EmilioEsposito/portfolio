@@ -48,6 +48,7 @@ from api.src.sernia_ai.instructions import (
     STATIC_INSTRUCTIONS,
     refresh_from_remote,
 )
+from api.src.sernia_ai.knowledge import database_knowledge, knowledge_tools, playbooks
 from api.src.sernia_ai.lead_policy import SKILL_NAME as LEAD_POLICY_SKILL_NAME
 from api.src.sernia_ai.lead_policy import lead_policy_skill
 from api.src.sernia_ai.scheduled_state import scheduled_tools
@@ -83,25 +84,18 @@ workspace_capability = SerniaWorkspace(
     ErrorLoggingToolset(build_workspace_toolset().prefixed("workspace"), name="workspace")
 )
 
-# Workspace skills — the harness `Skills` capability reads each SKILL.md under
+# Hosted runs load published playbooks. The offline fixture still supports
+# workspace skills — the harness `Skills` capability reads each SKILL.md under
 # .workspace/.claude/skills/ and offers it as a deferred capability: the skill
 # catalog (name + description) is injected into the instructions, and the model
 # loads a skill's body with the `load_capability` tool. The path mirrors Claude
 # Code's `.claude/skills/` convention so the same knowledge repo is
 # interoperable with `cd workspace && claude` runs.
 #
-# The libraries are read at the start of every run, after the workspace's git
-# pull, so edits made on GitHub or by `apps/sernia_mcp` against the shared
-# sernia-knowledge repo show up without a server restart. A skill the agent
-# edits during a run is read again from the next run on.
-#
-# `workspace=` reads them from the host path. The agent has no pydantic-ai
-# workspace of its own; its file tools work in the sandbox mounted at
-# /workspace, so a loaded skill does not name a host directory.
-#
-# The knowledge repo must never fail a run: a missing skills directory is
-# skipped, a SKILL.md that does not parse is skipped with a warning, and
-# `WorkspaceSkills` covers the rest.
+# Railway uses the team's published Postgres playbooks, read per run.
+# Local development may use a filesystem fixture in Claude skill format.
+# A document cannot add tools, replace a built-in capability or publish itself.
+# Fail a scheduled check if its required procedure is missing.
 
 # Workspace skill names that are never offered. A skill shares one id space
 # with the agent's other capabilities, and a clash fails the run.
@@ -155,9 +149,11 @@ class AfterCapabilityLoad(AbstractCapability[SerniaDeps]):
 
 
 class WorkspaceSkills(Skills[SerniaDeps]):
-    """Harness `Skills` that never fails a run over what is in the knowledge repo."""
+    """Use the published catalog in the hosted agent and fixtures locally."""
 
     async def for_run(self, ctx: RunContext[SerniaDeps]) -> AbstractCapability[SerniaDeps]:
+        if database_knowledge() and ctx.deps is not None:
+            return await playbooks(ctx.deps, RESERVED_SKILL_NAMES)
         # Pull the workspace before the skills are read. The pull also runs as
         # the first dynamic instruction, but capabilities are set up before
         # instructions, so without this a run would read the skills as they
@@ -269,6 +265,7 @@ sernia_agent = Agent(
         ErrorLoggingToolset(scheduling_toolset, name="scheduling"),
         ErrorLoggingToolset(templated_message_toolset, name="templated_messages"),
         ErrorLoggingToolset(escalation_toolset.prefixed("emergency"), name="emergency"),
+        ErrorLoggingToolset(knowledge_tools, name="knowledge"),
         ErrorLoggingToolset(scheduled_tools, name="scheduled_check"),
         ErrorLoggingToolset(code_toolset, name="code"),
         ErrorLoggingToolset(duckdb_toolset, name="duckdb"),

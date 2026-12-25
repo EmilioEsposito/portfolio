@@ -43,9 +43,11 @@ from api.src.agent_conversations.push.service import notify_chat_response, notif
 from api.src.agent_conversations.relay import add_relay_preview
 from api.src.database.database import AsyncSessionFactory
 from api.src.open_phone.service import send_message
+from api.src.sernia_ai.checkpoints import checkpoint
 from api.src.sernia_ai.config import QUO_SERNIA_AI_PHONE_ID
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.general_agent import NoAction, sernia_agent
+from api.src.sernia_ai.knowledge import database_knowledge
 from api.src.sernia_ai.memory.git_sync import commit_and_push
 from api.src.sernia_ai.model_config import resolve_active_run_kwargs
 from api.src.sernia_ai.sms_approvals import STATE_KEY, approval_prompt, new_sms_approval
@@ -107,6 +109,11 @@ async def run_agent(
     cost-by-source dashboard groups on).
     """
     run_kwargs = await resolve_active_run_kwargs()
+    if deps.scheduled_inbox and database_knowledge():
+        run_kwargs = {
+            **run_kwargs,
+            "capabilities": [*run_kwargs.get("capabilities", ()), checkpoint(deps.conversation_id)],
+        }
     return await sernia_agent.run(
         prompt,
         message_history=message_history,
@@ -144,7 +151,7 @@ async def finalize_run(
     """
     conversation_id = deps.conversation_id
     # Memory and notes the agent wrote during the run.
-    if not deps.scheduled_inbox or deps.inbox_workspace_changed:
+    if not database_knowledge() and (not deps.scheduled_inbox or deps.inbox_workspace_changed):
         create_logged_task(commit_and_push(deps.workspace_path), name="git_sync")
 
     pending = extract_pending_approvals(result)
