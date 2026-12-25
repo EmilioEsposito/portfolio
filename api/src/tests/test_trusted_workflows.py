@@ -250,4 +250,5 @@ def test_a_review_always_ends_with_a_comment(tmp_path, conclusion, messages, com
     assert result.returncode == 0, result.stderr
     command, body = (tmp_path / "state").read_text().split("--body\n")
     assert command.split() == ["pr", "comment", "17"]
+    assert body.startswith("## Claude review\n\n")
     assert comment in body
