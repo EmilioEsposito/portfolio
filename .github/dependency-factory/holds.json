@@ -1,6 +1,0 @@
-{
-  "minimatch": {
-    "until": "2027-03-31",
-    "reason": "glob 10, which the Expo tools use, finds no files with minimatch 11"
-  }
-}

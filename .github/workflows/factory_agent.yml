@@ -1,8 +1,8 @@
 name: Factory agent
 
 # Takes one task to a merged pull request. One AI agent does the work and another one reviews it.
-# It stays off until the ANTHROPIC_FEDERATION_RULE_ID variable is set.
-# How it works, what it costs and how to stop it: .github/factory-agent/README.md
+# How it works, what it costs and how to stop it:
+# https://github.com/EmilioEsposito/software-factory/blob/main/docs/factory_agent.md
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +15,7 @@ on:
         type: string
         required: true
 
-# The dependency factory reads these names to see which tasks the agents have had.
+# The factory reads these names, and the name of this file, to see which tasks the agents have had.
 run-name: ${{ inputs.title }}
 
 concurrency:
@@ -29,61 +29,18 @@ permissions: {}
 cache-mode: none
 
 jobs:
-  # Holds the keys of both bots, so it never runs what an agent wrote. The agents work in
-  # Anthropic's cloud, and this job tells them what to do and waits.
-  task:
-    if: >-
-      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
-      && vars.ANTHROPIC_FEDERATION_RULE_ID != '' && vars.FACTORY_APP_CLIENT_ID != ''
-      && vars.REVIEWER_APP_CLIENT_ID != ''
-    environment: factory # holds the keys, and only main can use it
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
+  factory:
     permissions:
-      actions: read # read the Tests run and its log
+      actions: read
       contents: read
-      id-token: write # prove to Anthropic which workflow this is, instead of an API key
-      issues: write # ask for help when something breaks
+      id-token: write
+      issues: write
       pull-requests: read
-      statuses: read # read Railway's deploy result
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: "0.13.9"
-          enable-cache: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Bootstrap trusted tooling
-        run: |
-          sudo apt-get update && sudo apt-get install -y ca-certificates
-          sudo sh apps/sernia_mcp/trust/distrust-emsign.sh
-          sh apps/sernia_mcp/trust/bootstrap-pip.sh python
-          python apps/sernia_mcp/trust/check_python_trust.py --require-uv
-      - run: uv sync --locked --only-group factory-agent # before the step that has the keys
-      - id: task
-        timeout-minutes: 330 # below the job's limit, so that the last step can still run
-        env:
-          TITLE: ${{ inputs.title }}
-          TASK: ${{ inputs.task }}
-          GH_TOKEN: ${{ github.token }}
-          FACTORY_APP_CLIENT_ID: ${{ vars.FACTORY_APP_CLIENT_ID }}
-          FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
-          REVIEWER_APP_CLIENT_ID: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-          REVIEWER_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
-          FACTORY_AGENT_MERGES: ${{ vars.FACTORY_AGENT_MERGES }}
-        run: uv run --no-sync python .github/factory-agent/run.py
-      # Nobody watches these runs, so a failure opens an issue.
-      - if: ${{ failure() }}
-        env:
-          TITLE: ${{ inputs.title }}
-          REASON: ${{ steps.task.outputs.reason || 'the run stopped early' }}
-          GH_TOKEN: ${{ github.token }}
-        run: python .github/factory-agent/run.py --failed
+      statuses: read
+    uses: EmilioEsposito/software-factory/.github/workflows/factory_agent.yml@b13c54a32728ab3dec0d89883e3d972cf6bf47d5
+    with:
+      title: ${{ inputs.title }}
+      task: ${{ inputs.task }}
+    secrets:
+      FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+      REVIEWER_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}

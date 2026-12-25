@@ -69,6 +69,8 @@ def check_versions(root: Path = ROOT) -> set[str]:
             for step in text.split(f"/{action}@")[1:]:
                 if setting not in step.split("- uses:", 1)[0]:
                     raise ValueError(f"{workflow.name}: {action} must use {setting}")
+        for given in re.findall(r"uv_version: (\S+)", text):  # for a workflow of another repository
+            check(workflow, given, f'"{uv}"')
     return {
         f"Python {python}",
         f"Python {sdk[1]}",
