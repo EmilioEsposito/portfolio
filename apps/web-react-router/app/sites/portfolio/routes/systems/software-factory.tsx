@@ -8,6 +8,7 @@ import SoftwareFactoryDiagram, {
 import { buildUrl, generateCanonicalLink, generatePageMeta } from "~/sites/portfolio/lib/seo";
 
 const REPOSITORY = "https://github.com/EmilioEsposito/portfolio";
+const FACTORY = "https://github.com/EmilioEsposito/software-factory";
 
 const page = {
   path: "/systems/software-factory",
@@ -342,23 +343,23 @@ export default function SoftwareFactoryPage() {
 
       <footer className="mt-12 flex flex-wrap items-center gap-x-6 gap-y-3 border-t pt-7 text-sm">
         <a
-          href={`${REPOSITORY}/tree/main/.github/factory-agent`}
+          href={FACTORY}
           target="_blank"
           rel="noopener noreferrer"
           className={`inline-flex items-center gap-2 ${link}`}
         >
-          Read the code of the agents <ExternalLink aria-hidden="true" className="size-4" />
+          Read the code <ExternalLink aria-hidden="true" className="size-4" />
         </a>
         <a
-          href={`${REPOSITORY}/tree/main/.github/dependency-factory`}
+          href={`${FACTORY}/blob/main/docs/dependency_factory.md`}
           target="_blank"
           rel="noopener noreferrer"
           className={`inline-flex items-center gap-2 ${link}`}
         >
-          Read the code of the script <ExternalLink aria-hidden="true" className="size-4" />
+          Read the rules for routine updates <ExternalLink aria-hidden="true" className="size-4" />
         </a>
         <a
-          href={`${REPOSITORY}/tree/main/.github/logfire-investigate`}
+          href={`${FACTORY}/blob/main/docs/logfire_investigate.md`}
           target="_blank"
           rel="noopener noreferrer"
           className={`inline-flex items-center gap-2 ${link}`}
