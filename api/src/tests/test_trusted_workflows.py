@@ -23,6 +23,7 @@ def workflow(name: str) -> dict:
         ("neon_workflow.yml", "preview-provisioning"),
         ("automation-policy.yml", "preview-provisioning"),
         ("logfire_investigate.yml", "logfire-routine"),
+        ("claude_review.yml", "claude-review"),
     ],
 )
 def test_protected_jobs_run_only_main(name, environment):
@@ -184,3 +185,69 @@ def test_integration_has_one_manual_entry_and_always_releases_resources():
         (verify, deploy, hold, clean), ("verify", "start", "hold", "stop"), strict=True
     ):
         assert step["run"] == f"python3 scripts/integration_preview.py {action}"
+
+
+def test_only_the_owner_starts_a_review_and_it_can_only_comment():
+    config = workflow("claude_review.yml")
+    assert config["on"] == {"issue_comment": {"types": ["created"]}}
+    assert config["permissions"] == {} and config["cache-mode"] == "none"
+    (job,) = config["jobs"].values()
+    # Anybody can comment on a public pull request.
+    conditions = job["if"].split(" && ")
+    assert "github.event.comment.author_association == 'OWNER'" in conditions
+    assert "startsWith(github.event.comment.body, '@claude review')" in conditions
+    assert "github.event.issue.pull_request" in conditions and "||" not in job["if"]
+    assert job["permissions"] == {"contents": "read", "pull-requests": "write"}
+
+    _, fetch, review, post = job["steps"]
+    assert all("${{" not in step.get("run", "") for step in job["steps"])
+    assert all("secrets." not in str(step) for step in (fetch, post))
+    options = review["with"]
+    # Without this token the action uses the Claude app's, which can push code.
+    assert options["github_token"] == "${{ github.token }}"
+    # Options that let other people start a review or bring their code into it.
+    assert not {"allowed_non_write_users", "allowed_bots", "allow_fork_prs"} & set(options)
+    assert options["claude_args"].splitlines() == [
+        "--model opus",
+        "--permission-mode dontAsk",
+        "--strict-mcp-config",
+        # `gh pr comment` could post any file, such as the one with the job's secrets.
+        '--allowedTools "mcp__github_inline_comment__create_inline_comment,'
+        'Bash(gh pr view:*),Bash(gh pr diff:*)"',
+    ]
+    # The last step still has to run when the time is over.
+    assert int(review["timeout-minutes"]) < int(job["timeout-minutes"])
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "messages", "comment"),
+    [
+        (
+            "success",
+            [{"type": "result", "result": "Nothing `blocks` $(this)."}],
+            "Nothing `blocks`",
+        ),
+        ("success", [{"type": "system"}], "did not finish"),
+        ("success", None, "did not finish"),
+        ("failure", [{"type": "result", "result": "Half a review"}], "did not finish"),
+        ("", None, "did not finish"),
+    ],
+)
+def test_a_review_always_ends_with_a_comment(tmp_path, conclusion, messages, comment):
+    post = workflow("claude_review.yml")["jobs"]["review"]["steps"][-1]
+    assert post["if"] == "${{ !cancelled() }}"
+    if messages is not None:
+        (tmp_path / "messages.json").write_text(json.dumps(messages))
+    result = shell(
+        tmp_path,
+        post["run"],
+        'printf "%s\\n" "$@" > "$STATE"',
+        PR="17",
+        CONCLUSION=conclusion,
+        MESSAGES=str(tmp_path / "messages.json"),
+        RUN="https://example.com/run",
+    )
+    assert result.returncode == 0, result.stderr
+    command, body = (tmp_path / "state").read_text().split("--body\n")
+    assert command.split() == ["pr", "comment", "17"]
+    assert comment in body
