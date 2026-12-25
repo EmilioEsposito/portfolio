@@ -1,0 +1,96 @@
+# Runtime upgrades and Twilio readiness
+
+The API and standalone MCP use Python 3.14 on Debian 13 (Trixie). The deployed Python
+interpreters must load OpenSSL 3.5 or later. The base image supplies this library.
+The web and Expo images use the Node 26 LTS patch in [`.nvmrc`](../.nvmrc).
+[Development setup](DEVELOPMENT.md) and [the previous trust audit](PYTHON_TRUST.md)
+cover local tooling and the emSign safeguards.
+
+## Keep versions together
+
+- Change both `.python-version` files, both Python manifests and Ruff targets,
+  both Dockerfiles and both locks together. Update uv in those files, the trust
+  guard and the setup actions. Run `uv sync --locked --no-dev && uv pip check`
+  in each Python project, then restore dev dependencies with `uv sync --locked`.
+  The dependency factory uses this interpreter for wheel checks.
+- Keep the isolated 1Password development reader on Python 3.13 until the pinned
+  SDK ships suitable wheels for the application interpreter. Its separate script
+  lock lets `uv` select the right interpreter. The weekly check resolves wheels for
+  Linux x86-64 and both Mac architectures without fetching a secret.
+- Change `.nvmrc`, the root and web engine minimums and both Node Dockerfiles together.
+  Node 26 omits Corepack. The installer checks the pnpm archive against the SHA-512
+  in the root `packageManager` field before invoking npm offline.
+- Run `python3 scripts/check_runtime_versions.py --support` with Python 3.11 or newer.
+  Update the support calendar from [CPython](https://devguide.python.org/versions/),
+  [Node](https://github.com/nodejs/Release/blob/main/schedule.json) and
+  [Debian](https://www.debian.org/releases/trixie/). The weekly check fails
+  183 days before support ends. PRs check version alignment without the date gate.
+
+[Runtime readiness](../.github/workflows/runtime-readiness.yml) rebuilds all four images
+with fresh bases each Monday and on demand. The plain build log includes the resolved
+base digests. Inspect the final image ID, architecture, installer and TLS inventories,
+including the API database wheel's own OpenSSL. A weekly build never deploys.
+On a Quo contract change, run `python3 scripts/quo_schema.py --write` and review the
+diff, tool descriptions and approvals. The job only compares the four allowed
+operations. Neither startup nor request handling downloads the schema.
+
+## Verify a candidate
+
+Run from the checkout root with Docker and synthetic fixtures only.
+
+```sh
+docker build --pull -t portfolio-api -f api/Dockerfile .
+docker build --pull -t portfolio-mcp apps/sernia_mcp
+for image in portfolio-api portfolio-mcp; do
+  docker run --rm -i --network none "$image" python - < scripts/check_runtime_tls.py
+done
+scripts/check_api_startup.sh portfolio-api
+```
+
+The TLS check uses HTTPX with an ephemeral local test certificate and reads
+the group selected in ServerHello for both a default server and an X25519-only
+server. It leaves the client group list and system trust unchanged.
+The startup check gives the actual entrypoint an empty Postgres 16 on a Docker
+internal network and checks both host routes after migrations.
+
+## One-time Twilio verification
+
+Follow [Twilio's rotation notice](https://www.twilio.com/docs/usage/security/amazon-trust-services-certificate-change)
+for [#566](https://github.com/EmilioEsposito/portfolio/issues/566).
+Use the manual **Runtime readiness** workflow or run the following in the deployment
+network with the candidate image and the actual CA settings. Supply no application
+credentials. The tool opens TLS with SNI and hostname verification using HTTPX's
+trust selection. It sends no HTTP requests to Twilio.
+
+```sh
+docker run --rm -i portfolio-api python - --phase before-february < scripts/check_twilio_tls.py
+```
+
+| Phase | Additional chain checks |
+| --- | --- |
+| `before-february` | Until the February 2027 rotation, verify Amazon on `acm.tls-test.twilio.com` and DigiCert on `tls-test.twilio.com`. |
+| `after-february` | After that rotation and before March 17, verify Amazon on `tls-test.twilio.com` and DigiCert on `api.twilio.com`. |
+| `endpoints` | Check only the two service hosts. Repeat after March 31 to record the final rollout. |
+
+Every phase reports the group on `api.twilio.com` and `studio.twilio.com` separately.
+The escalation client uses Studio. A verified classical group is a valid fallback
+during rollout. Only a selected hybrid group confirms hybrid use. Keep both chains
+trusted and allow the client to negotiate normally. An intercepting proxy can
+obscure the upstream result. Never bypass verification or pin a leaf to get a pass.
+The temporary Amazon test host is for one-time verification only. Before the February
+rotation an internal PR can opt in on opening with the checked item
+`[x] Check Twilio TLS before the February 2027 rotation`. Retire that step at rotation.
+
+## Release checks
+
+Verify the [preview](../.github/PR_ENVIRONMENTS.md) and normal independent review
+before merging. On rollout confirm the served revision, image digest, both health
+paths and the one-time TLS results from the deployed network. In Logfire, look for
+`Outbound TLS certificate verification failed` with provider `twilio_studio`, `quo`
+or `clickup`. The existing non-local error alert picks up these records. Inspect
+the chain, date, hostname, trust overrides and provider status. Preserve the
+outbox's reconciliation rules. Never manually replay an ambiguous send.
+
+If a release fails, roll back the affected Railway service to its last healthy
+deployment. Revert the affected runtime commits together with their version
+checks before the next deploy. There is no application schema migration in this change.

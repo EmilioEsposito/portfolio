@@ -1,5 +1,7 @@
 # October 2026 eMudhra/emSign trust audit
 
+See [runtime maintenance](RUNTIME.md) for the current images and upgrade checks.
+
 Audited 2026-10-22 from freshly fetched `origin/main` at
 `58bd239e6ec4280f0db6e1cb6bee541429e84611`. **This is a source/build remediation,
 not a claim that production or existing developer/cloud environments are fixed.**

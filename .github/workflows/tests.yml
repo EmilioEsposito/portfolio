@@ -242,6 +242,7 @@ jobs:
       - name: Verify application trust
         run: .venv/bin/python apps/sernia_mcp/trust/check_python_trust.py --require-certifi --require-uv
 
+      - run: python scripts/check_runtime_versions.py
       - name: Lint (ruff)
         run: |
           uv run ruff check .
@@ -280,5 +281,14 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: docker build -f api/Dockerfile .
+      - run: docker build -t portfolio-api -f api/Dockerfile .
+      - run: docker run --rm -i --network none portfolio-api python - < scripts/check_runtime_tls.py
+      - run: scripts/check_api_startup.sh portfolio-api
       - run: docker build -f apps/web-react-router/Dockerfile .
+      # Opt in once on opening an internal PR. No scheduled probe of temporary domains.
+      - name: One-time Twilio verification before the February 2027 rotation
+        if: >-
+          github.event.action == 'opened' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          contains(github.event.pull_request.body, '[x] Check Twilio TLS before the February 2027 rotation')
+        run: docker run --rm -i portfolio-api python - --phase before-february < scripts/check_twilio_tls.py

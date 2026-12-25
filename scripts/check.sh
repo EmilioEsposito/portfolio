@@ -49,6 +49,9 @@ check() {
 
 mcp_tests() { (cd apps/sernia_mcp && uv run pytest -q -m 'not live'); }
 
+if changed '(^|/)(Dockerfile|pyproject\.toml|package\.json|\.python-version|\.nvmrc)$|^\.github/workflows/|^scripts/(check_runtime_versions|onepassword_dev)\.py$'; then
+  check "runtime versions" uv run python scripts/check_runtime_versions.py
+fi
 if changed '\.py$|(^|/)(pyproject\.toml|ruff\.toml|uv\.lock)$'; then
   check "ruff check" uv run ruff check .
   check "ruff format" uv run ruff format --check .
