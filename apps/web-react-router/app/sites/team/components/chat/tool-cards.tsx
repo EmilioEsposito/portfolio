@@ -193,6 +193,7 @@ export function ToolApprovalCard({
 }) {
   const pendingList = allPending && allPending.length > 0 ? allPending : [pending];
   const hasMultiple = pendingList.length > 1;
+  const hasRetired = pendingList.some((item) => item.toolName.startsWith("workspace_"));
   const agentReview = !hasMultiple && pending.toolName === "agent_share";
   const createContact = !hasMultiple && pending.toolName === "quo_create_contact";
   const updateContact = !hasMultiple && pending.toolName === "quo_update_contact";
@@ -298,6 +299,29 @@ export function ToolApprovalCard({
 
   const isDisabled = processing || isProcessing;
 
+  if (pendingList.every((item) => item.toolName.startsWith("workspace_"))) {
+    return (
+      <Card>
+        <CardHeader><CardTitle className="text-sm">Earlier file request</CardTitle></CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <p>File edits have been retired. Dismissing this request closes it without running any tools. Use Team Knowledge to make changes.</p>
+          {pendingList.map((item) => (
+            <details key={item.toolCallId}>
+              <summary className="cursor-pointer">View requested change</summary>
+              <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(item.args, null, 2)}</pre>
+            </details>
+          ))}
+          <Button size="sm" variant="outline" disabled={isDisabled} onClick={() => submitDecisions(
+            pendingList.map((item) => ({
+              tool_call_id: item.toolCallId, approved: false, reason: "Dismissed retired file request",
+            })),
+          )}>Dismiss {hasMultiple ? "file requests" : "file request"}</Button>
+          {reviewError && <p role="alert">{reviewError}</p>}
+        </CardContent>
+      </Card>
+    );
+  }
+
   // A lead escalation asks for a person. Nothing on it can be approved or
   // denied, so it gets one button, and that button saves at once.
   if (pendingList.every((p) => p.toolName === LEAD_NEEDS_A_PERSON)) {
@@ -340,6 +364,7 @@ export function ToolApprovalCard({
         </div>
       </CardHeader>
       <CardContent className={cn("space-y-3", agentReview && "px-3 pb-3")}>
+        {hasRetired && <p className="text-sm">File edits have been retired. Deny them before submitting your other decisions.</p>}
         {/* Individual approval items */}
         {pendingList.map((p, idx) => (
           <ApprovalItem
@@ -365,7 +390,7 @@ export function ToolApprovalCard({
                 size="sm"
                 variant="outline"
                 onClick={handleQuickApproveAll}
-                disabled={isDisabled}
+                disabled={isDisabled || hasRetired}
                 className="gap-1 text-xs"
               >
                 <CheckCircle2 className="w-3 h-3" />
@@ -696,7 +721,7 @@ function ApprovalItem({
               size="sm"
               variant={decision.approved === true ? "default" : "outline"}
               onClick={() => onSetDecision(true)}
-              disabled={disabled}
+              disabled={disabled || item.toolName.startsWith("workspace_")}
               className="gap-1 flex-1"
             >
               <CheckCircle2 className="w-3 h-3" />

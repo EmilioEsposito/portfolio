@@ -67,15 +67,10 @@ function CardStatus({ url }: { url: string }) {
  * The conversations with something to approve: a message to send, a listing
  * or a job to change. Shown only while there is one.
  */
-function ApprovalsList({ approvals }: { approvals: Approvals }) {
+function ApprovalLinks({ conversations }: { conversations: Approvals["first"] }) {
   return (
-    <section aria-labelledby="approvals-title" className="space-y-2">
-      <h2 id="approvals-title" className="flex items-center gap-2 text-base font-semibold">
-        Approvals
-        <Pill tone="attention">{approvals.count}</Pill>
-      </h2>
       <ul className="divide-y rounded-lg border">
-        {approvals.first.map((conversation) => {
+        {conversations.map((conversation) => {
           const card = approvalCard(conversation);
           const when = conversation.updated_at ?? conversation.created_at;
           return (
@@ -101,14 +96,22 @@ function ApprovalsList({ approvals }: { approvals: Approvals }) {
           );
         })}
       </ul>
-      {approvals.count > approvals.first.length && (
-        <p className="text-xs text-muted-foreground">
-          {approvals.count - approvals.first.length} more in{" "}
-          <Link to="/team/chat" className="underline underline-offset-4">
-            Sernia AI
-          </Link>
-          .
-        </p>
+  );
+}
+
+function ApprovalsList({ approvals }: { approvals: Approvals }) {
+  return (
+    <section aria-labelledby="approvals-title" className="space-y-2">
+      <h2 id="approvals-title" className="flex items-center gap-2 text-base font-semibold">
+        Approvals
+        <Pill tone="attention">{approvals.count}</Pill>
+      </h2>
+      <ApprovalLinks conversations={approvals.first} />
+      {approvals.remaining && (
+        <details className="space-y-2">
+          <summary className="cursor-pointer text-sm text-muted-foreground">Show {approvals.remaining.length} more</summary>
+          <ApprovalLinks conversations={approvals.remaining} />
+        </details>
       )}
     </section>
   );
@@ -154,6 +157,17 @@ export default function TeamHome() {
           <span className="text-muted-foreground">: how leads become replies and showings, and who is told what.</span>
         </p>
       </section>
+      {approvals.state === "loaded" && approvals.value.retired && (
+        <details className="space-y-2">
+          <summary className="cursor-pointer text-sm text-muted-foreground">
+            Earlier file requests ({approvals.value.retired.length})
+          </summary>
+          <p className="text-sm text-muted-foreground">
+            These edits can no longer run. Open a request to read or dismiss it. No action is needed.
+          </p>
+          <ApprovalLinks conversations={approvals.value.retired} />
+        </details>
+      )}
     </div>
   );
 }
