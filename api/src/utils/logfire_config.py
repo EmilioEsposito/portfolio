@@ -115,7 +115,7 @@ def ensure_logfire_configured(
     env_name = resolve_environment(environment)
 
     # Do not read a caller's `baggage` header. Logfire would copy it onto our records, and
-    # .github/logfire-investigate passes some attributes on to a public place. This has to come
+    # the software factory passes some attributes on to a public place. This has to come
     # before `logfire.configure`, which wraps it so that a caller's trace ID does not count.
     set_global_textmap(TraceContextTextMapPropagator())
 
@@ -130,7 +130,7 @@ def ensure_logfire_configured(
             service_name=service_name,
             environment=env_name,
             # Railway's image has no Git history, which Logfire would read this from. With it,
-            # .github/logfire-investigate knows if an error still happens after its fix.
+            # the software factory knows if an error still happens after its fix.
             service_version=os.getenv("RAILWAY_GIT_COMMIT_SHA") or None,
             # "if-token-present": identical to True wherever LOGFIRE_TOKEN is
             # set (Railway, local dev), but doesn't raise in tokenless

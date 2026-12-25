@@ -1,12 +1,12 @@
-name: logfire-investigate
+name: Logfire investigate
 
-# Twice a day, gives a new error from production to the factory's agents.
-# What they get to see, and why no more: .github/logfire-investigate/README.md
+# Twice a day, gives a new error from production to the factory's agents. What they get to see:
+# https://github.com/EmilioEsposito/software-factory/blob/main/docs/logfire_investigate.md
 on:
   schedule:
-    # Times are UTC; ET equivalents assume EDT (UTC-4) and will shift by an hour during EST.
-    - cron: "0 13 * * *"   # ~09:00 ET
-    - cron: "30 22 * * *"  # ~18:30 ET (6:30pm)
+    # GitHub reads these as UTC. In summer, the same times are an hour later in New York.
+    - cron: "0 13 * * *" # 8:00 AM in New York
+    - cron: "30 22 * * *" # 5:30 PM in New York
   workflow_dispatch:
     inputs:
       dry_run:
@@ -24,30 +24,14 @@ permissions: {}
 cache-mode: none
 
 jobs:
-  investigate:
-    if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
-    environment: logfire-routine # holds the key for Logfire, and only main can use it
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  factory:
     permissions:
-      actions: write # start the agents, and see which errors they have had
+      actions: write
       contents: read
-      issues: write # list the errors that have to wait for the owner
-      pull-requests: read # see which pull requests of the agents are open
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: refs/heads/main
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Remove a compromised certificate authority
-        run: |
-          sudo apt-get update && sudo apt-get install -y ca-certificates
-          sudo sh apps/sernia_mcp/trust/distrust-emsign.sh
-      - run: python .github/logfire-investigate/investigate.py
-        env:
-          LOGFIRE_GHA_TOKEN: ${{ secrets.LOGFIRE_GHA_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-          AGENT_IS_ON: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID != '' && !inputs.dry_run }}
+      issues: write
+      pull-requests: read
+    uses: EmilioEsposito/software-factory/.github/workflows/logfire_investigate.yml@b13c54a32728ab3dec0d89883e3d972cf6bf47d5
+    with:
+      dry_run: ${{ inputs.dry_run || false }}
+    secrets:
+      LOGFIRE_GHA_TOKEN: ${{ secrets.LOGFIRE_GHA_TOKEN }}

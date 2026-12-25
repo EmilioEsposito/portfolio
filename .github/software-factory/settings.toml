@@ -1,0 +1,31 @@
+# What the software factory has to know about this repository. It needs every name below:
+# https://github.com/EmilioEsposito/software-factory/blob/main/docs/setup.md#settings
+
+owner = "EmilioEsposito"
+# Railway puts these on a commit of main once production has it.
+deploys = ["portfolio - fastapi", "portfolio - react-router"]
+
+[updates]
+python = [".", "apps/sernia_mcp"]
+tested_apps = ["apps/web-react-router"]
+
+[holds]
+minimatch = { until = 2027-03-31, reason = "glob 10, which the Expo tools use, finds no files with minimatch 11" }
+
+[agents]
+worker = "claude"
+reviewer = "claude"
+# The container has older versions of Node and Python than this repository needs. uv gets Python from
+# the second one.
+allowed_hosts = ["nodejs.org", "releases.astral.sh"]
+# These packages decide who gets in, what waits for an approval, or what is sent to people.
+owner_packages = [
+    "clerk", "auth(?!or)", "jose", "jwt", "cookie", "cryptography", "itsdangerous", "fastapi",
+    "starlette", "key-value", "svix", "standardwebhooks", "twilio", "web-?push", "vapid", "http-ece",
+    "google-api", "dompurify", "mcp", "modelcontextprotocol", "pydantic-ai", "^ai$", "^@ai-sdk/",
+]
+
+[errors]
+project = "espo412/portfolio"
+services = ["fastapi"]
+folders = ["api", "apps"]

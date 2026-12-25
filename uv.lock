@@ -2221,10 +2221,6 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
 ]
-factory-agent = [
-    { name = "anthropic" },
-    { name = "pyjwt", extra = ["crypto"] },
-]
 
 [package.metadata]
 requires-dist = [
@@ -2279,10 +2275,6 @@ dev = [
     { name = "ipython", specifier = ">=9.2.0" },
     { name = "pytest-xdist", specifier = "==3.8.0" },
     { name = "ruff", specifier = ">=0.15.20" },
-]
-factory-agent = [
-    { name = "anthropic", specifier = ">=2.8.0" },
-    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.0" },
 ]
 
 [[package]]

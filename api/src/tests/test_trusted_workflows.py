@@ -22,7 +22,6 @@ def workflow(name: str) -> dict:
     [
         ("neon_workflow.yml", "preview-provisioning"),
         ("automation-policy.yml", "preview-provisioning"),
-        ("logfire_investigate.yml", "logfire-routine"),
         ("claude_review.yml", "claude-review"),
     ],
 )

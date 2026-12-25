@@ -97,10 +97,10 @@ Follow [PR environments](.github/PR_ENVIRONMENTS.md) for provisioning and cleanu
 Merging to `main` deploys to production. Preserve service deploy configuration and
 unrelated staged provider changes.
 
-The [dependency factory](.github/dependency-factory/README.md) opens and merges routine
-security updates as a bot, without a human review. Leave those updates to it, and keep
-its rules strict: the tests are the only review its changes get. Updates that need a code
-change and [errors from production](.github/logfire-investigate/README.md) go to the
-[factory agent](.github/factory-agent/README.md), and a second agent reviews its work. A line
-without a name in `.github/CODEOWNERS` lets the bots change those files without the owner, so
-add one only when the owner asks for it.
+The [software factory](.github/software-factory/README.md) opens and merges routine security
+updates as a bot, without a human review. Leave those updates to it, and keep its settings
+strict: the tests are the only review its changes get. Updates that need a code change and
+errors from production go to an AI agent, and a second one reviews its work. Its code is in
+[a repository of its own](https://github.com/EmilioEsposito/software-factory), so a change to
+that code belongs there. A line without a name in `.github/CODEOWNERS` lets the bots change
+those files without the owner, so add one only when the owner asks for it.
