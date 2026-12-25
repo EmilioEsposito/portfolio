@@ -95,7 +95,11 @@ Verify the [preview](../.github/PR_ENVIRONMENTS.md) and normal independent revie
 before merging. On rollout confirm the served revision, image digest, both health
 paths and the one-time TLS results from the deployed network. In Logfire, look for
 `Outbound TLS certificate verification failed` with provider `twilio_studio`, `quo`
-or `clickup`. The existing non-local error alert picks up these records. Inspect
+or `clickup`. The existing non-local error alert picks up these records. Each
+process reports the first failure immediately and limits further certificate
+alerts to one per provider per hour across sends, retries and reconciliation.
+The Quo transport reports only after exhausting any safe retries. Direct Quo
+phone, history and contact requests report on failure without adding retries. Inspect
 the chain, date, hostname, trust overrides and provider status. Preserve the
 outbox's reconciliation rules. Never manually replay an ambiguous send.
 

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import logfire
 from pydantic import BaseModel, Field
+from sernia_mcp.clients.tls import report_certificate_failure
 
 HISTORY_DAYS = 3
 HISTORY_MESSAGES = 20
@@ -159,5 +160,6 @@ async def fetch_escalation_history(event: dict) -> EscalationHistory:
             omitted = True
         return EscalationHistory(status="partial" if omitted else "available", messages=retained)
     except Exception as exc:
-        logfire.warn("Escalation history unavailable", error_type=type(exc).__name__)
+        if not report_certificate_failure("quo", exc):
+            logfire.warn("Escalation history unavailable", error_type=type(exc).__name__)
         return EscalationHistory(status="unavailable")

@@ -12,6 +12,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import BackgroundTasks
+from sernia_mcp.clients import tls
 from sqlalchemy import delete, select, update
 
 from api.src.database.database import AsyncSessionFactory
@@ -68,6 +69,7 @@ def studio(handler):
 @pytest.mark.asyncio
 async def test_studio_certificate_failure_keeps_dispatch_and_reconciliation_semantics(monkeypatch):
     alert = Mock()
+    monkeypatch.setattr(tls, "_next_alert", {})
     monkeypatch.setattr(d.logfire, "error", alert)
     methods = []
 
@@ -85,13 +87,11 @@ async def test_studio_certificate_failure_keeps_dispatch_and_reconciliation_sema
         with pytest.raises(httpx.ConnectError):
             await client.execution(SID)
     assert methods == ["POST", "GET"]
-    assert alert.call_count == 2
-    for args, fields in alert.call_args_list:
-        assert args == ("Outbound TLS certificate verification failed",)
-        assert fields == {
-            "provider": "twilio_studio",
-            "failure_category": "certificate_verification",
-        }
+    alert.assert_called_once_with(
+        "Outbound TLS certificate verification failed",
+        provider="twilio_studio",
+        failure_category="certificate_verification",
+    )
 
 
 async def due(delivery_id, **values):

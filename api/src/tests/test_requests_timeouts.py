@@ -1,10 +1,12 @@
-"""A provider that accepts a `requests` call and never answers must not hold the API."""
+"""Direct provider requests have timeouts and surface failed certificate checks."""
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+import ssl
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import requests
+from sernia_mcp.clients import tls
 
 from api.src.clickup.service import get_peppino_view_tasks
 from api.src.contact.models import Contact
@@ -62,6 +64,7 @@ async def create_all():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [requests.exceptions.ReadTimeout, requests.exceptions.SSLError])
 @pytest.mark.parametrize(
     "call, answers, methods",
     [
@@ -79,15 +82,22 @@ async def create_all():
         ),
     ],
 )
-async def test_silent_provider_ends_the_call_once(monkeypatch, db, call, answers, methods):
-    """The first calls get ``answers``; the one after them is never answered."""
+async def test_provider_failure_ends_the_call_once(
+    monkeypatch, db, call, answers, methods, failure
+):
+    """The first calls get ``answers``; the one after them fails."""
     sent = []
+    alert = Mock()
+    monkeypatch.setattr(tls, "_next_alert", {})
+    monkeypatch.setattr(tls.logfire, "error", alert)
 
     def send(self, request, timeout=None, **kwargs):
         sent.append(request.method)
         assert timeout is not None, f"{request.method} {request.url} would wait forever"
         if len(sent) > len(answers):
-            raise requests.exceptions.ReadTimeout("synthetic", request=request)
+            if failure is requests.exceptions.SSLError:
+                raise failure(ssl.SSLCertVerificationError("private"), request=request)
+            raise failure("synthetic", request=request)
         response = requests.Response()
         response.status_code = 200
         response.url = request.url
@@ -99,9 +109,15 @@ async def test_silent_provider_ends_the_call_once(monkeypatch, db, call, answers
     monkeypatch.setattr(routes, "get_contacts_sheet_as_json", lambda: [dict(SHEET_ROW)] * 36)
     monkeypatch.setattr(routes.time, "sleep", lambda seconds: None)
 
-    with pytest.raises(requests.exceptions.ReadTimeout):
+    with pytest.raises(failure):
         await call()
 
     # The call may have taken effect at the provider, so it is not sent again.
     assert sent == methods
     db.commit.assert_not_awaited()
+    if failure is requests.exceptions.SSLError:
+        alert.assert_called_once_with(
+            "Outbound TLS certificate verification failed",
+            provider="clickup" if call is get_peppino_view_tasks else "quo",
+            failure_category="certificate_verification",
+        )
