@@ -149,23 +149,6 @@ function groupConversationsByDate(
   return Array.from(map.values()).sort((a, b) => (a.key < b.key ? 1 : -1));
 }
 
-// ---- Cache for page 1 ----
-let cachedConversations: ConversationSummary[] | null = null;
-let cacheTimestamp = 0;
-const CACHE_TTL = 30_000; // 30 seconds
-
-function getCachedConversations(): ConversationSummary[] | null {
-  if (cachedConversations && Date.now() - cacheTimestamp < CACHE_TTL) {
-    return cachedConversations;
-  }
-  return null;
-}
-
-function setCachedConversations(convos: ConversationSummary[]) {
-  cachedConversations = convos;
-  cacheTimestamp = Date.now();
-}
-
 // ---- Whether the team's pages are open ----
 
 // Open at first, on a phone too; the person's choice is kept in this browser.
@@ -226,16 +209,17 @@ export function ConversationSidebar({
     () => true,
   );
 
-  const [conversations, setConversations] = useState<ConversationSummary[]>(
-    () => getCachedConversations() || [],
-  );
-  const [isLoading, setIsLoading] = useState(!getCachedConversations());
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [collapsedGroups, setCollapsedGroups] = useState<
     Record<string, boolean>
   >({});
   const fetchRef = useRef(0);
+  const query = searchQuery.trim();
+  const filtering = Boolean(query) || sourceFilter !== "all";
   // The history list does not say which conversations wait for an approval;
   // the pending list behind the navigation's badge does.
   const { approvals } = useTeamCounts();
@@ -251,44 +235,51 @@ export function ConversationSidebar({
 
       try {
         const token = await getToken();
-        const res = await fetch(`${API_BASE}/conversations/history?limit=50`, {
-          headers: { Authorization: `Bearer ${token}` },
+        const res = await fetch(`${API_BASE}/conversations/search`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            query,
+            modality: sourceFilter === "all" ? null : sourceFilter,
+          }),
         });
-        if (res.ok && fetchId === fetchRef.current) {
-          const data = await res.json();
-          if (fetchId !== fetchRef.current) return;
-          const convos = acceptConversationSummaries(data.conversations || []);
-          setConversations(convos);
-          setCachedConversations(convos);
-        }
+        if (!res.ok) throw new Error("Could not load conversations");
+        const { conversations: rows } = await res.json();
+        if (fetchId !== fetchRef.current) return;
+        setLoadFailed(false);
+        setConversations(filtering ? rows : acceptConversationSummaries(rows));
       } catch {
-        // keep existing data on error
+        if (fetchId === fetchRef.current) setLoadFailed(true);
       } finally {
         if (fetchId === fetchRef.current) setIsLoading(false);
       }
     },
-    [isSignedIn, getToken],
+    [isSignedIn, getToken, query, sourceFilter, filtering],
   );
 
-  // Initial load: use cache or wait for prefetch, then fetch fresh
+  // Search all current conversations on the server. Invalidate responses
+  // as soon as the input changes, including during the debounce interval.
   useEffect(() => {
+    setConversations([]);
+    setIsLoading(true);
+    setCollapsedGroups({});
+    setLoadFailed(false);
     if (!isSignedIn) return;
-
-    const cached = getCachedConversations();
-    if (cached) {
-      setConversations(cached);
-      setIsLoading(false);
-      // Still refresh in background
-      fetchConversations({ silent: true });
-    } else {
-      fetchConversations();
-    }
-  }, [isSignedIn, fetchConversations]);
+    const timer = setTimeout(() => void fetchConversations(), query ? 240 : 0);
+    return () => {
+      clearTimeout(timer);
+      fetchRef.current += 1;
+    };
+  }, [isSignedIn, query, fetchConversations]);
 
   // Local submissions appear synchronously; receipt/completion refresh the DB copy.
   useEffect(() => {
     const refresh = () => {
-      setConversations((previous) => mergeConversationSummaries(previous));
+      if (!filtering)
+        setConversations((previous) => mergeConversationSummaries(previous));
       void fetchConversations({ silent: true });
     };
     const push = (event: MessageEvent) => {
@@ -298,11 +289,10 @@ export function ConversationSidebar({
     window.addEventListener(CONVERSATIONS_CHANGED, refresh);
     navigator.serviceWorker?.addEventListener("message", push);
     return () => {
-      fetchRef.current += 1;
       window.removeEventListener(CONVERSATIONS_CHANGED, refresh);
       navigator.serviceWorker?.removeEventListener("message", push);
     };
-  }, [fetchConversations]);
+  }, [fetchConversations, filtering]);
 
   // Keep detached runs current while the user is reading another conversation.
   useEffect(() => {
@@ -331,27 +321,6 @@ export function ConversationSidebar({
       document.removeEventListener("visibilitychange", handleVisibility);
   }, [isSignedIn, fetchConversations]);
 
-  // Filter conversations
-  const filtered = conversations.filter((conv) => {
-    if (sourceFilter !== "all") {
-      const matchesModality = conv.modality === sourceFilter;
-      const matchesTrigger =
-        sourceFilter === "sms" ? conv.trigger_source === "sms" : false;
-      if (!matchesModality && !matchesTrigger) return false;
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchesPreview = conv.preview?.toLowerCase().includes(q);
-      const matchesContact = conv.trigger_contact_name
-        ?.toLowerCase()
-        .includes(q);
-      const matchesParticipant = conv.participant?.toLowerCase().includes(q);
-      if (!matchesPreview && !matchesContact && !matchesParticipant)
-        return false;
-    }
-    return true;
-  });
-
   const handleDelete = async (convId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!confirm("Delete this conversation?")) return;
@@ -363,11 +332,8 @@ export function ConversationSidebar({
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
-        setConversations((prev) => {
-          const next = prev.filter((c) => c.conversation_id !== convId);
-          setCachedConversations(next);
-          return next;
-        });
+        fetchRef.current += 1;
+        setConversations((prev) => prev.filter((c) => c.conversation_id !== convId));
         onDeleteConversation?.(convId);
       } else {
         alert(
@@ -384,7 +350,7 @@ export function ConversationSidebar({
     if (isMobile) toggleSidebar();
   };
 
-  const groupedConversations = groupConversationsByDate(filtered);
+  const groupedConversations = groupConversationsByDate(conversations);
   const todayKey = localDateKey(new Date());
   const yesterdayDate = new Date();
   yesterdayDate.setDate(yesterdayDate.getDate() - 1);
@@ -395,7 +361,7 @@ export function ConversationSidebar({
     if (collapsedGroups[key] !== undefined) return collapsedGroups[key];
     // Default expansion: today, yesterday, and any group containing the
     // active conversation (so deep-linking to an older convo shows it).
-    if (key === todayKey || key === yesterdayKey) return false;
+    if (query || key === todayKey || key === yesterdayKey) return false;
     const containsActive = groupedConversations
       .find((g) => g.key === key)
       ?.items.some((c) => c.conversation_id === activeConversationId);
@@ -484,12 +450,15 @@ export function ConversationSidebar({
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
               <Input
                 value={searchQuery}
+                aria-label="Search conversations"
+                maxLength={200}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search conversations..."
                 className="h-8 pl-8 pr-8 text-sm"
               />
               {searchQuery && (
                 <button
+                  aria-label="Clear search"
                   onClick={() => setSearchQuery("")}
                   className="absolute right-2 top-1/2 -translate-y-1/2"
                 >
@@ -530,15 +499,22 @@ export function ConversationSidebar({
             <div className="flex justify-center py-8">
               <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
             </div>
-          ) : filtered.length === 0 ? (
+          ) : loadFailed && conversations.length === 0 ? (
+            <div className="text-center text-sm text-muted-foreground py-8" role="alert">
+              Could not load conversations.
+              <Button variant="link" size="sm" onClick={() => void fetchConversations()}>
+                Try again
+              </Button>
+            </div>
+          ) : conversations.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-8">
-              {searchQuery || sourceFilter !== "all"
+              {filtering
                 ? "No matching conversations"
                 : "No conversations yet"}
             </p>
           ) : isCollapsed ? (
             <div className="space-y-0.5 pb-2">
-              {filtered.map((conv) => {
+              {conversations.map((conv) => {
                 const isActive = conv.conversation_id === activeConversationId;
                 return (
                   <SidebarMenu key={conv.conversation_id}>
@@ -612,7 +588,13 @@ export function ConversationSidebar({
                               </div>
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-1">
-                                  <span className="text-sm truncate flex-1">
+                                  <span
+                                    title={conv.preview}
+                                    className={cn(
+                                      "text-sm flex-1",
+                                      query ? "line-clamp-3 break-words" : "truncate",
+                                    )}
+                                  >
                                     {conv.preview || "Empty conversation"}
                                   </span>
                                   {(conv.has_pending ||

@@ -5,8 +5,11 @@ uses the persisted conversation metadata, never the request's claimed agent.
 Reading or listing conversations does not construct the general agent.
 """
 
+from typing import Literal
+
 import logfire
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 
 from api.src.agent_conversations.auth import (
@@ -26,6 +29,7 @@ from api.src.agent_conversations.models import (
     get_conversation_with_pending,
     list_pending_conversations,
     list_user_conversations,
+    remove_conversation,
 )
 from api.src.agent_conversations.relay import add_relay_preview, hide_answered_receipts
 from api.src.agent_conversations.run_state import (
@@ -85,6 +89,8 @@ async def approve_conversation(
         ]
 
         conv = await get_agent_conversation(session, conversation_id, clerk_user_id=None)
+        if conv and conv.agent_name != AGENT_NAME:
+            raise HTTPException(404, "Conversation not found")
         if conv:
             require_idle(conv.metadata_)
         if conv and is_lead_conversation(conv.metadata_):
@@ -157,7 +163,7 @@ async def get_conversation(
 ):
     """Get conversation details including pending approval info."""
     conv = await get_conversation_with_pending(conversation_id, clerk_user_id=None, session=session)
-    if not conv:
+    if not conv or conv["agent_name"] != AGENT_NAME:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     return {
@@ -179,6 +185,8 @@ async def get_conversation_messages_endpoint(
 ):
     """Get saved progress and authoritative run status in Vercel AI SDK format."""
     conversation = await get_agent_conversation(session, conversation_id, retries=1)
+    if conversation and conversation.agent_name != AGENT_NAME:
+        raise HTTPException(404, "Conversation not found")
     run = public_run(conversation.metadata_ if conversation else None)
     if run and conversation:
         run["can_steer"] = bool(
@@ -284,6 +292,32 @@ async def get_conversation_history(
         offset=offset,
         modality=modality,
     )
+    return _history_response(conversations)
+
+
+class ConversationSearch(BaseModel):
+    query: str = Field(default="", max_length=200)
+    modality: Literal["web_chat", "sms"] | None = None
+
+
+@router.post("/conversations/search")
+async def search_conversations(
+    body: ConversationSearch,
+    user: SerniaUser = Depends(_get_sernia_user),
+):
+    """Search current team chats. Keep personal search terms out of access URLs."""
+    conversations = await list_user_conversations(
+        clerk_user_id=None,
+        agent_name=AGENT_NAME,
+        limit=50,
+        modality=body.modality,
+        query_text=body.query.replace("\x00", "").strip(),
+        native_only=True,
+    )
+    return _history_response(conversations)
+
+
+def _history_response(conversations: list[dict]) -> dict:
     for conversation in conversations:
         conversation["run"] = public_run({"web_chat_run": conversation.get("run")})
     return {
@@ -304,6 +338,6 @@ async def delete_conversation_endpoint(
     if not conversation or conversation.agent_name != AGENT_NAME:
         raise HTTPException(status_code=404, detail="Conversation not found")
     require_idle(conversation.metadata_)
-    await session.delete(conversation)
+    await remove_conversation(session, conversation)
     await session.commit()
     return {"success": True, "conversation_id": conversation_id}
