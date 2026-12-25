@@ -18,6 +18,10 @@ export type Approvals = {
   first: ConversationSummary[];
   /** Every one of them, for the chat's conversation list to mark. */
   ids: string[];
+  /** Earlier file-only requests are still readable, but have no executable action. */
+  retired?: ConversationSummary[];
+  /** Older decisions can predate the searchable sidebar. Keep direct links. */
+  remaining?: ConversationSummary[];
 };
 
 /**
@@ -26,10 +30,19 @@ export type Approvals = {
  * again in case an older API answers with others.
  */
 export function approvalsFrom(conversations: ConversationSummary[], shown = APPROVALS_SHOWN): Approvals {
-  const waiting = conversations
+  const pending = conversations
     .filter((conversation) => conversation.has_pending !== false)
     .sort((a, b) => stamp(b) - stamp(a));
+  const retired: ConversationSummary[] = [];
+  const waiting: ConversationSummary[] = [];
+  for (const conversation of pending) {
+    const calls = conversation.pending;
+    const fileOnly = calls?.length && calls.every((call) => call.tool_name.startsWith("workspace_"));
+    (fileOnly ? retired : waiting).push(conversation);
+  }
   return {
+    ...(retired.length ? { retired } : {}),
+    ...(waiting.length > shown ? { remaining: waiting.slice(shown) } : {}),
     count: waiting.length,
     first: waiting.slice(0, shown),
     ids: waiting.map((conversation) => conversation.conversation_id),

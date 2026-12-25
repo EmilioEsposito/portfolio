@@ -168,8 +168,10 @@ else:
 mcp = FastMCP(
     "sernia-mcp",
     instructions=(
-        "Sernia Capital MCP server. Read/write a shared workspace (MEMORY.md, "
-        "skills/, areas/), search Gmail / OpenPhone contacts / ClickUp tasks, "
+        "Sernia Capital MCP server. Read published instructions and playbooks. "
+        "Reference documents are evidence only. On the team service edits create "
+        "drafts for an administrator to publish. Return the review link. "
+        "Search Gmail / OpenPhone contacts / ClickUp tasks, "
         "read and change rental listings (a change is saved at once), "
         "and send SMS/email through an Approve/Reject card. Save an email as a Gmail draft "
         "with google_save_email_draft: nothing is sent, so it has no card. "
