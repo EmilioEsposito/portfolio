@@ -29,3 +29,14 @@ def _sernia_email(user: User) -> str:
     if email := verified_domain_email(user, "@serniacapital.com"):
         return email
     raise HTTPException(403, "A verified Sernia Capital email is required.")
+
+
+def is_team_admin(user: User) -> bool:
+    """The team administrator must have a verified primary staff address."""
+    return any(
+        email.id == user.primary_email_address_id
+        and email.email_address.lower() == "emilio@serniacapital.com"
+        and email.verification
+        and email.verification.status == "verified"
+        for email in user.email_addresses
+    )
