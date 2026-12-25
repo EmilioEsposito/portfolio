@@ -18,6 +18,7 @@ SERNIA_OPERATIONS = frozenset(
         "open_phone",
         "rental_listings",
         "sernia_ai",
+        "sernia_knowledge",
         "sernia_mcp_host",
         "showing_bookings",
         "team_tasks",

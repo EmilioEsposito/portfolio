@@ -10,6 +10,7 @@ from clerk_backend_api import User
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from api.src.agent_conversations.auth import is_team_admin
 from api.src.agent_conversations.push import presence
 from api.src.agent_conversations.push.inventory import MemberRegistrations, team_registrations
 from api.src.agent_conversations.push.service import (
@@ -134,13 +135,7 @@ async def get_team_registrations(
     session: DBSession = None,
 ) -> list[MemberRegistrations]:
     """Only the verified team administrator can inspect other users' registrations."""
-    if not any(
-        email.id == user.primary_email_address_id
-        and email.email_address.lower() == "emilio@serniacapital.com"
-        and email.verification
-        and email.verification.status == "verified"
-        for email in user.email_addresses
-    ):
+    if not is_team_admin(user):
         raise HTTPException(status_code=403, detail="Administrator access required")
     response.headers["Cache-Control"] = "private, no-store"
     return await team_registrations(session)

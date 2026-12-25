@@ -54,6 +54,7 @@ URL prefix of each package's routes; "none" means it serves no routes.
 | `rental_listings/` | Sernia | `/api/rental-listings` |
 | `sernia_mcp_host/` | Sernia operations | [Dedicated MCP hostname](src/sernia_mcp_host/README.md) at `/mcp` when enabled |
 | `sernia_ai/` | Sernia | `/api/sernia-ai` |
+| `sernia_knowledge/` | Sernia | `/api/sernia-knowledge` |
 | `showing_bookings/` | Sernia | `/api/showing-bookings` |
 | `team_tasks/` | Sernia | `/api/team-tasks` (the team's Tasks page: open ClickUp and Quo tasks) |
 | `zillow_leads/` | Sernia | `/api/zillow-leads` (settings, and the lead inbox's `/threads`), `/api/sernia-ai/zillow-leads` (the settings' old address) |
