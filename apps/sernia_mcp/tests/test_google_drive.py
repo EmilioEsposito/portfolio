@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import zlib
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -424,3 +425,32 @@ async def test_valid_blank_pdf_through_stream_and_real_parser(monkeypatch):
     response.raw = data
     out = await drive.DriveReads("test@example.org", MagicMock()).google_read_pdf("fake")
     assert "no extractable text" in out and f"{size} bytes" in out
+
+
+async def test_pdf_with_a_short_filter_name_gets_a_clear_message(monkeypatch):
+    # pypdf 7 raises DeprecationError, which is not a PyPdfError, for `/Filter /Fl`.
+    from pypdf import PdfWriter
+    from pypdf.generic import DictionaryObject, EncodedStreamObject, NameObject
+
+    from sernia_mcp.core.google import drive
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject()})
+    content = EncodedStreamObject()
+    content._data = zlib.compress(b"BT (Hello) Tj ET")
+    content[NameObject("/Filter")] = NameObject("/Fl")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    output = io.BytesIO()
+    writer.write(output)
+    data = output.getvalue()
+    assert b"/Filter /Fl\n" in data
+    service = MagicMock()
+    service.files().get().execute.return_value = {
+        "mimeType": "application/pdf",
+        "size": str(len(data)),
+    }
+    monkeypatch.setattr(drive, "build", lambda *a, **kw: service)
+    monkeypatch.setattr(drive, "_read_limited", lambda *args: data)
+    out = await drive.DriveReads("test@example.org", MagicMock()).google_read_pdf("fake")
+    assert out == "The PDF could not be parsed. Check the file in Drive."
