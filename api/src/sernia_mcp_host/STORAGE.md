@@ -32,9 +32,10 @@ issuer prunes expired rows.
 
 [PR #521](https://github.com/EmilioEsposito/portfolio/pull/521) moved the
 canonical issuer's encrypted state to Postgres. We retired the original
-production service, its DNS alias and its Clerk callback. Keep the detached
-volume protected as an archive. Restoring its grants can invalidate active
-sessions or revive revoked ones.
+production service, its DNS alias and its Clerk callback. We deleted the
+detached Railway volume on December 25, 2026. Never restore grants from the
+standalone service. Doing so can invalidate active sessions or revive revoked
+ones.
 
 Roll back to an integrated API image that understands the current database
 revision, including `0057_merge_mcp_and_relay`. Keep the current Postgres
