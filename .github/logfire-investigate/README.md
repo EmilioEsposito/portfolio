@@ -16,6 +16,7 @@ It gets facts about an error, and never its text:
 | What went wrong | `sqlalchemy.exc.OperationalError`, status `400` from `api.openphone.com`, or an argument that a tool refused, without its value |
 | Where | The line of code, and the route, the scheduled job or the AI tool |
 | When and how often | The last time, the number of times, and the longest that it took |
+| In which code | The commit that production ran the last time |
 
 The text of an error can hold private data, such as a tenant's message. It can also hold words that a
 stranger wrote to steer an AI (prompt injection). The agent can push to this repository, which is
@@ -45,14 +46,33 @@ that it links to has the link to the error.
   next run, up to 7 days.
 - While five pull requests of the agent are open, a run starts nothing. It lists the errors that wait
   in the issue "Software factory needs help".
-- Each task is given once in 30 days. If the error is still there after that, it comes up again.
+- Each task is given once in 30 days, unless the error comes back.
 - Only production counts. An error without a route, a job, a tool or a line of code is left out,
   because there is nothing to look at.
+
+## When an error comes back
+
+A fix can miss the cause, and "nothing to do" can be wrong. So an error that happens again gets one
+more try, as a task whose title starts with `Again:`. It counts only if production already ran the
+code that should have stopped it:
+
+| What the agent did | What production has to run |
+| --- | --- |
+| Opened a pull request | That pull request, merged |
+| Said that there is nothing to do | The code that it looked at, and what was merged of the agents' pull requests that were open then, because one of those can be the reason |
+
+If a second merged fix does not stop the error either, the issue "Software factory needs help" gives
+it to the owner.
+
+Nothing watches production right after a deploy. The alert in Slack already looks every 5 minutes,
+and errors here are too rare to show up again that soon. The commit of the error says if the fix was
+live, however long that takes. The API sends it to Logfire as `service_version`, which
+[logfire_config.py](../../api/src/utils/logfire_config.py) sets. Without it, no error counts as back.
 
 ## Operating it
 
 - **See what it would do:** `gh workflow run logfire_investigate.yml -f dry_run=true`. The run's
-  summary lists the tasks, and the agent gets none.
+  summary lists the tasks and the errors that the agents have had, and the agent gets none.
 - **Turn it off:** `gh workflow disable logfire_investigate.yml`.
 - **Its key:** `LOGFIRE_GHA_TOKEN`, a Logfire read token, in the GitHub environment
   `logfire-routine`, which only `main` can use. The key can read all text in Logfire, so the agents
