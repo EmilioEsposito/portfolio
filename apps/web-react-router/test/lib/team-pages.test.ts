@@ -4,6 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { ToolApprovalCard } from "~/sites/team/components/chat/tool-cards";
 import { retireRootServiceWorker } from "~/lib/retire-root-service-worker";
 import { TeamChecking, TeamSignIn, TeamWrongAccount } from "~/sites/team/components/team-gate";
 import { TEAM_SERVICE_WORKER_SCOPE, TEAM_SERVICE_WORKER_URL } from "~/sites/team/lib/push-subscription";
@@ -154,6 +155,7 @@ test("the team home lists the conversations with something to approve, most rece
   ];
   const approvals = approvalsFrom(conversations, 3);
   assert.equal(approvals.count, 4);
+  assert.deepEqual(approvals.remaining?.map(c => c.conversation_id), ["d"]);
   assert.deepEqual(approvals.first.map((item) => item.conversation_id), ["c", "e", "a"]);
   // Every one is marked in the chat's list, not only those the home shows.
   assert.deepEqual(approvals.ids, ["c", "e", "a", "d"]);
@@ -372,4 +374,32 @@ test("a browser's notifications end once no team member is signed in, and never 
   assert.equal(endsPush("wrong-account"), true);
   assert.equal(endsPush("loading"), false);
   assert.equal(endsPush("allowed"), false);
+});
+
+test("retired file changes remain readable without burying real decisions", () => {
+  const file = { tool_name: "workspace_edit_file", tool_call_id: "a", args: {} };
+  const sms = { tool_name: "quo_send_sms", tool_call_id: "b", args: {} };
+  const requests = approvalsFrom([
+    { ...conversation("old", true, null), pending: [file] },
+    { ...conversation("mixed", true, null), pending: [file, sms] },
+    { ...conversation("message", true, null), pending: [sms] },
+    conversation("unknown", true, null),
+  ]);
+  assert.equal(requests.count, 3);
+  assert.deepEqual(requests.ids, ["mixed", "message", "unknown"]);
+  assert.deepEqual(requests.retired?.map(c => c.conversation_id), ["old"]);
+});
+
+test("a retired request offers dismissal without any approval action", () => {
+  const html = renderToStaticMarkup(createElement(ToolApprovalCard, {
+    pending: { toolName: "workspace_edit_file", toolCallId: "old", args: { path: "areas/old.md" } },
+    conversationId: "old-request",
+    onApprovalComplete: () => {},
+    isProcessing: false,
+    getToken: async () => null,
+    apiBase: "/api/sernia-ai",
+  }));
+  assert.match(html, /Dismiss file request/);
+  assert.match(html, /areas\/old.md/);
+  assert.doesNotMatch(html, /Approval Required|Approve/);
 });
