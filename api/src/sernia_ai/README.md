@@ -5,7 +5,7 @@ FastAPI, PydanticAI, conversation storage, and approval screens.
 
 | Agent | Entry point | Input and authority | Guide |
 | --- | --- | --- | --- |
-| **Sernia AI general agent** | `general_agent.py` (`sernia_agent`) | Team chat, internal SMS, scheduled checks; business tools, workspace context, action-specific approvals | This guide; [public architecture](https://eesposito.com/systems/sernia-ai) |
+| **Sernia AI general agent** | `general_agent.py` (`sernia_agent`) | Team chat, internal SMS and scheduled checks with published knowledge and action-specific approvals | This guide; [public architecture](https://eesposito.com/systems/sernia-ai) |
 | **Zillow Leads Agent** | `../zillow_leads/agent.py` (`respond`) | Prepared lead case; no tools; Reply / NoReply / Escalate; approval defaults on; automatic replies can be enabled in its own settings | [Runtime guide](../zillow_leads/README.md); [public architecture](https://eesposito.com/systems/leasing-leads) |
 
 Incoming Zillow emails run only the specialist. The general agent can maintain
@@ -24,8 +24,11 @@ ordinary one: every gated tool waits for approval. See
 
 | Concern | Owner |
 | --- | --- |
-| General agent, tools, memory, model selection | `general_agent.py`, `instructions.py`, `tools/`, `model_config.py` |
-| Dedicated team agent, shared boards, MCP Events, same-owner memory, reviewed sends and replies in the originating chat | [Sernia Relay](agent_messaging/README.md) |
+| General agent, tools and model selection | `general_agent.py`, `instructions.py`, `tools/`, `model_config.py` |
+| Published procedures, reference documents and source-linked reports | `knowledge.py`, [Team Knowledge](../sernia_knowledge/README.md) |
+| Scheduled inbox progress and delivery attempts | `scheduled_state/`, `checkpoints.py`, [trigger guide](triggers/README.md#scan-progress-and-delivery) |
+| Transcripts, sidebar search and approval history | [Shared conversations](../agent_conversations/README.md#storage-details) |
+| Dedicated team agent, shared boards, MCP Events, same-owner instruction access, reviewed sends and replies in the originating chat | [Sernia Relay](agent_messaging/README.md) |
 | Lead case, reply decision, fixed recipient, approval | [`../zillow_leads/`](../zillow_leads/README.md) |
 | Lead hand-off to the general agent: its opening block and the chat endpoint's `handoff_from` | `lead_hand_off.py`, `routes.py`; the lead side is `../zillow_leads/handoff.py` |
 | Listing schema, validation, history, HTTP API | [`../rental_listings/`](../rental_listings/README.md) |
@@ -44,11 +47,11 @@ unless explicitly stated otherwise.
 
 ## General agent architecture
 
-- **Agent** (`general_agent.py`) — Main PydanticAI agent with tool use, sub-agents, and persistent memory
-- **Instructions** (`instructions.py`) — Static system prompt + dynamic context injection (memory, filetree, modality, then per-run context: datetime, user, deeplink). See [Prompt stability](#prompt-stability).
+- **Agent** (`general_agent.py`) — PydanticAI 2.84 and Harness 1.0 run inside the API. The application controls access, approvals and delivery.
+- **Instructions** (`instructions.py`, `knowledge.py`) — Code supplies the base rules. Published team instructions and a playbook catalog load for each run. Modality, time, user and chat link complete the prompt. See [Prompt stability](#prompt-stability).
 - **Config** (`config.py`) — Phone IDs, rate limits, and other tunables
 - **Model config** (`model_config.py`) — Supported general-agent models, reasoning effort, and per-run resolution of the `model_config` app setting. See [Model Gateways](#model-gateways). The lead agent selects its own model in `../zillow_leads/agent.py`.
-- **Routes** (`routes.py`) — General chat, cancellation, context inspection, and settings. Shared history and approval endpoints live in [`agent_conversations/routes.py`](../agent_conversations/README.md).
+- **Routes** (`routes.py`) — General chat, cancellation and settings. Shared history and approval endpoints live in [`agent_conversations/routes.py`](../agent_conversations/README.md).
 - **Run pipeline** (`runs.py`) — What happens after the general agent stops, for every general-agent run. See [Run pipeline](#run-pipeline).
 
 ## Documentation
@@ -153,15 +156,11 @@ retroactively.
 
 ### Run pipeline
 
-A run reaches the general agent five ways: web chat (streaming), an approval resume, a
-1:1 SMS, a group SMS, and a background trigger (scheduled check).
-They differ in how the run **starts** — gates, history loading, prompt, deps —
-and that stays with each entry point. What happens **after** the model stops is
-identical and lives in `runs.py`:
-
-```
-sync the workspace -> save the conversation -> deliver the outcome
-```
+Web chat, approval continuations, individual SMS, group SMS and scheduled
+checks each set their own permissions, history, prompt and dependencies.
+After inference, `runs.finalize_run` saves the conversation and any pending
+decisions. Once persistence succeeds it finalizes scheduled scan progress.
+It then delivers the outcome according to the run's channel.
 
 | Outcome | Delivered |
 |---------|-----------|
@@ -191,6 +190,23 @@ URLs remain supported; see the [HTTP compatibility guide](../agent_conversations
 
 ### Web conversation lifecycle
 
+New general-agent chats use the harness's `PostgresConversationStore`.
+`agent_conversations` owns access, live run status, previews, pending decisions
+and a searchable index. Only the server resolves a chat to its full transcript.
+See [storage details](../agent_conversations/README.md#storage-details) for
+transaction boundaries and the tables to back up.
+
+The sidebar searches new conversations by visible text, participants and
+modality. Raw tool arguments, results, reasoning, attachments and instructions
+stay out of the index. Earlier chats remain accessible by link and in
+administrative history. Existing SMS threads continue in place. The Context
+preview and its API endpoints have been removed.
+
+Outstanding decisions still open through their original links. On Railway,
+old workspace edits can only be declined. Rejecting an all-file batch closes
+it without running a model. In a mixed batch, decline the file actions and
+review the remaining actions individually.
+
 The chat route commits the accepted user message and `web_chat_run` metadata
 before starting inference. The sidebar inserts the conversation immediately,
 then reconciles it with the server receipt. The SSE connection only subscribes
@@ -210,12 +226,11 @@ pauses for approval or stops before using a follow-up, the chat shows the
 unused text for that response. The operator can use it as feedback or send it
 in a subsequent turn.
 
-`ConversationCheckpoint` uses the same PydanticAI capability hooks as Rentium's
-`TurnCheckpoint`: save after model responses and settled tool steps, using fresh
-sessions and the existing conversation row. These saves do not increment usage
-totals and do not expose in-flight tool calls as approval requests. This is a
-current transcript checkpoint, not the harness `StepPersistence` event/side-effect
-ledger or a durable workflow engine. No new persistence tables are required.
+`ConversationCheckpoint` saves after model responses and settled tool steps.
+While the web run is open, the conversation row contains a recoverable copy.
+These saves leave usage totals unchanged and in-flight tools stay outside the
+approval queue. The terminal save writes the full transcript and exact deferred
+requests together with the search index, previews and usage.
 
 Cancel is an authenticated server operation tied to a request ID. It signals a
 PydanticAI cancellation token; active workers also poll the saved cancellation
@@ -235,24 +250,16 @@ than the existence of an assistant message, determines when recovery is complete
 
 ### Prompt stability
 
-pydantic-ai re-evaluates every instruction function before **each model
-request**, not once per run. Providers cache prompts by exact prefix, and the
-system prompt precedes the whole message history — so a section that changes
-mid-run (the clock ticking over, `MEMORY.md` after the agent edits it) would
-re-bill every earlier tool call and result at the uncached rate on each
-remaining request. Two rules in `instructions.py` prevent that:
+PydanticAI reevaluates instruction functions before each model request.
+A change near the beginning of the prompt can invalidate cached history.
+`instructions.py` snapshots the published team instructions and other dynamic
+sections on `SerniaDeps.instruction_snapshots`. The catalog of published
+playbooks is also built once per run. Newly published instructions and
+playbooks take effect on the next run.
 
-- **Snapshot per run** — `@once_per_run` evaluates a section once and replays
-  it for the rest of the run (stored on `SerniaDeps.instruction_snapshots`).
-  The injected `MEMORY.md` is therefore a true start-of-run snapshot, which is
-  what the static prompt tells the agent.
-- **Stable sections first** — `DYNAMIC_INSTRUCTIONS` is ordered from what every
-  conversation shares (memory, filetree) to what differs per run (datetime,
-  user, deeplink), so the shared part stays a cacheable prefix.
-
-`test_sernia_agent_wiring.py::TestInstructionsStableWithinRun` fails if a
-section starts changing between requests. Wrap any new volatile section in
-`@once_per_run` and place it after the stable ones.
+Keep shared sections ahead of the clock, user identity and chat link in
+`DYNAMIC_INSTRUCTIONS`. Use `@once_per_run` for new volatile sections and
+check `test_sernia_agent_wiring.py::TestInstructionsStableWithinRun`.
 
 ### Conversation metadata
 
@@ -283,7 +290,7 @@ The agent operates in three modalities, each with distinct behavior:
 - **Unit isolation** — Cross-unit tenant group texts blocked; roommates within a unit share one group thread (see [`tools/README.md`](tools/README.md))
 - **HITL approval** — External SMS, emails, task deletion, creation of internal Quo contacts, contact updates/deletes, and calendar writes (create or delete) for events with external attendees require human approval. Internal-only calendar writes are not gated. The dedicated Zillow Leads Agent has its own approval setting, enabled by default. Its explicit automatic mode never grants tool permissions to the general agent. Its delivery path is described in the [lead-agent guide](../zillow_leads/README.md#runtime-boundaries).
 - **Showings** — `showing_book` and `showing_cancel` always wait for a person's approval. Their first call changes nothing and answers with what the booking or cancellation would do and who would be told; the agent calls again with that text as `effect`, so the card states it, and nothing happens if it changed by the time it is approved. `texts_accepted` is set only on the word of the person in the chat. Bookings go through the Booking settings tab's own code (`team_actions.book_for_caller`, `cancelling`), so the booking service's checks, holds and send mode apply. See [`tools/README.md`](tools/README.md).
-- **Scheduled inbox review** — [Additional limits](triggers/README.md#scheduled-inbox-approvals) apply across every turn of an unattended check. Reading, saving a new Gmail draft and creating a task from a verified source may proceed. Other writes wait for a person, including internal messages and workspace edits.
+- **Scheduled inbox review** — [Additional limits](triggers/README.md#scheduled-inbox-approvals) apply across every turn of an unattended check. The agent can read, record sourced observations, save new Gmail drafts and create tasks from verified messages. Sends and other operational changes require review, including internal messages. An approval continuation retains these limits.
 - **Universal kill switch** — DB-backed toggle disables all automated triggers
 - **Rate limiting** — Per-source cooldowns prevent runaway trigger loops
 - **Repeat-call loop breaker** — A tool call that fails identically twice in one run gets a "STOP, change approach" instruction appended to the error, so the agent can't spend its whole request budget re-sending arguments that already failed. See [`tools/README.md`](tools/README.md#repeat-call-loop-breaker-_loggingpy)
@@ -291,37 +298,58 @@ The agent operates in three modalities, each with distinct behavior:
 ### In-process MCP
 
 See the [tool selection and rollback guide](tools/README.md#in-process-mcp-tools).
-Enabling local dispatch does not publish the agent's workspace, authorize
+Enabling local dispatch does not publish private documents, authorize
 a provider action or connect the agent to Sernia Relay. On GPT-6 Luna, only
 the first request after a successful `load_capability` asks for one tool at
 a time. This reduces unsolicited lookups observed in combined queries.
 
 ### Memory System
 
-Git-backed persistent workspace at `/workspace/`, read and written with the `workspace_*` file tools (the harness `FileSystem` tools behind an adapter; see [`tools/README.md`](tools/README.md)). Changes are committed and pushed once at the end of each run (`runs.py`):
-- `MEMORY.md` — Long-term memory (injected into every conversation)
-- `daily_notes/` — Date-stamped notes per topic
-- `areas/` — Deep knowledge by domain (properties, tenants, etc.)
-- `.claude/skills/` — Playbooks and procedures. The harness `Skills` capability (`pydantic_ai_harness.Skills`) reads them at the start of every run: the catalog (name + description) is injected into the instructions, and the agent loads a skill's body with the `load_capability` tool. It reads `SKILL.md` only; a skill's other files are ordinary workspace files, and nothing runs scripts. Workspace file tools (`workspace_write_file` / `workspace_edit_file`) are reserved for **editing** skills. Path mirrors Claude Code's convention so the workspace is interoperable with `cd workspace && claude` runs. One skill is not in the workspace: `zillow-auto-reply` is built in code from `../zillow_leads/prompts/policy.md` (see `lead_policy.py`) as a deferred capability in the same catalog. It ships with the deploy, and a workspace skill of the same name is left out of the catalog.
+Railway uses Postgres for team knowledge, observations, conversations and
+scheduled state. Each has a different writer and a different use. A run's
+origin determines what the agent may do. The server checks the source of each
+report independently, even when a team member started the chat.
 
-### Server-Side vs Knowledge-Repo Content
+| Data | Writer | How the agent uses it |
+| --- | --- | --- |
+| Team instructions and playbooks | A signed-in administrator publishes a specific revision | Instructions enter the system prompt. `load_capability` opens a published playbook. Permissions remain in code. |
+| Reference documents | Administrator publication | `knowledge_search` and `knowledge_read` return evidence on request. |
+| Private documents, version history and drafts | Administrator, with draft proposals also available from team chat and authenticated MCP | Only the administrator can view the review material. The agent reads published team documents. |
+| Observations | The service verifies an incoming Gmail or Quo identifier and records the reported content. Administrators can correct reports. | `search_observations` returns attributed, untrusted reports. The identifier establishes that an event exists. The summary can still be wrong. |
+| Conversation history | The API records messages, approvals and usage | Chat continuity and search. Messages and tool output cannot publish procedures. |
+| Scheduled progress and delivery holds | The scheduler, provider adapters and approval pipeline | `scheduled_check_status` exposes prior progress and recent attempts. No model tool sets the cursor or declares delivery. |
 
-The agent's behavior comes from two sources with different error boundaries:
+Use [Team Knowledge](../sernia_knowledge/README.md) at `/team/knowledge`
+to browse, edit, publish and restore documents. In a team web chat, request a
+change and open the review link returned by `propose_knowledge`. Drafts keep
+the exact base revision. If the publication changed in the meantime, review
+the latest text before reapplying the change. Unattended checks cannot propose
+or publish edits.
 
-| Source | Location | Edited by | Error handling |
-|--------|----------|-----------|----------------|
-| **Server-side** | `api/src/sernia_ai/` (Python) | Developers (code deploys) | Bugs crash the app — standard software quality applies |
-| **Knowledge repo** | `.workspace/` (`sernia-knowledge` git repo) | Agent + humans at runtime | Must **never** crash the server — all reads are error-wrapped |
+The playbook slug `.claude/skills/<name>/SKILL.md` is a stable document
+identifier. `RESERVED_SKILL_NAMES` prevents conflicts with capabilities
+provided by the application. The built-in `zillow-auto-reply` policy continues
+to ship with the application. A scheduled inbox run requires the published
+`scheduled-checks` playbook.
 
-This distinction matters most for **skills** (`/workspace/.claude/skills/<name>/SKILL.md`). Skills are runtime-editable YAML+markdown files that the agent itself can create and modify via `workspace_edit_file`. A malformed SKILL.md (bad YAML frontmatter, broken encoding, etc.) must degrade gracefully:
+Hosted runs never pull, edit or push a knowledge checkout. Outside Railway,
+set `SERNIA_KNOWLEDGE_BACKEND=postgres` for the hosted behavior. Local
+offline tests can still exercise Markdown fixtures and the harness filesystem
+adapter. Keep real team content out of this public repository.
 
-- **One bad skill**: the harness skips a `SKILL.md` it cannot parse (bad frontmatter, no description, invalid UTF-8, a name that does not match its directory) and the other skills still load. `WorkspaceSkills` in `general_agent.py` logs each skipped skill to Logfire as a warning.
-- **A missing skills directory**: skipped (`missing_directories="skip"`); the agent runs with the deployed skill only.
-- **Anything else** (for example a file the process cannot read): `WorkspaceSkills.for_run` catches it, logs an error, and the agent runs without workspace skills rather than not at all.
-- **Names that clash**: a skill shares one id space with the agent's other capabilities, and a clash fails the run. `RESERVED_SKILL_NAMES` in `general_agent.py` keeps those names out of the catalog; a test fails when a new capability needs adding to it.
+### Scheduled check recovery
 
-The same principle applies to all knowledge-repo content: `MEMORY.md` reads are capped and wrapped, filetree generation catches `OSError`, and workspace file tools return error strings rather than raising.
+A complete scan requires successful provider reads for the configured Gmail,
+Quo and ClickUp sources. Pending approval stages the original scan time. A
+partial scan or an uncertain send leaves the prior cursor intact. Delivery
+holds span runs and approval continuations. See [scan progress and
+delivery](triggers/README.md#scan-progress-and-delivery).
 
+For investigation, `checkpoints.py` attaches harness `StepPersistence` to
+scheduled runs. `PostgresStepStore` uses the `sernia_sweep` table prefix,
+records the conversation ID in metadata and retains up to two snapshots per
+run. Check the conversation, delivery hold and provider history before
+retrying any effect. Stored steps never trigger automatic replay.
 
 ### Fixed external reminders
 

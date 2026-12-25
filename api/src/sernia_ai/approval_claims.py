@@ -9,14 +9,15 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi import HTTPException
+from pydantic_ai import DeferredToolRequests
 from pydantic_ai.messages import ModelMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.agent_conversations.identity import AGENT_NAME
 from api.src.agent_conversations.models import (
     AgentConversation,
+    conversation_snapshot,
     extract_pending_approval_from_messages,
-    get_conversation_messages,
 )
 from api.src.agent_conversations.run_state import (
     SMS_APPROVAL_KEY,
@@ -26,6 +27,7 @@ from api.src.agent_conversations.run_state import (
     public_run,
     require_idle,
 )
+from api.src.sernia_ai.knowledge import database_knowledge
 
 RESUME_TIMEOUT_SECONDS = 15 * 60
 
@@ -36,6 +38,8 @@ class Decision:
     messages: list[ModelMessage]
     # None for a human run. A scheduled review can have zero or more SMS calls.
     inbox_sms_internal: dict[str, bool] | None = None
+    deferred: DeferredToolRequests | None = None
+    retired_files_only: bool = False
 
 
 async def claim_conversation_decision(
@@ -46,6 +50,7 @@ async def claim_conversation_decision(
     sms: bool,
     expected_ref: str | None = None,
     deny_all: bool = False,
+    denied_ids: set[str] | None = None,
     edits: dict[str, dict] | None = None,
 ) -> Decision:
     """Web and SMS compete for the same stored call set before either can execute it."""
@@ -68,7 +73,7 @@ async def claim_conversation_decision(
             raise HTTPException(409, "This run did not finish with an approval request.")
         key = SMS_APPROVAL_KEY if sms else WEB_APPROVAL_KEY
         state = meta.get(key) or {}
-        messages = await get_conversation_messages(conversation_id, session=session, retries=1)
+        messages, deferred = await conversation_snapshot(session, conv)
         pending = extract_pending_approval_from_messages(messages)
         current = [p["tool_call_id"] for p in pending]
         already_claimed = state.get("claimed") and sorted(state["call_ids"]) == sorted(ids)
@@ -84,11 +89,26 @@ async def claim_conversation_decision(
             not ids
             or len(ids) != len(set(ids))
             or sorted(ids) != sorted(current)
+            or (
+                deferred and sorted(ids) != sorted(call.tool_call_id for call in deferred.approvals)
+            )
             or (expected_ref and (state.get("ref") != expected_ref or state.get("call_ids") != ids))
         ):
             raise HTTPException(
                 409,
                 "This approval has changed or has already been submitted. Reload the conversation.",
+            )
+        # Old reviews can still be closed, but never authorize a retired file
+        # writer. Validate the actual call names under lock, before claiming.
+        retired = {
+            item["tool_call_id"]
+            for item in pending
+            if item["tool_name"].startswith("workspace_") and database_knowledge()
+        }
+        if retired and not deny_all and not retired.issubset(denied_ids or set()):
+            raise HTTPException(
+                409,
+                "Workspace files are retired. Deny those changes and use Knowledge to edit documents.",
             )
         # Only message text is editable on a review card. Reject any change to
         # identity, recipients, contact fields, task IDs or approved side effects.
@@ -124,7 +144,7 @@ async def claim_conversation_decision(
             for item in pending
             if item["tool_name"] in {"quo_send_sms", "schedule_sms"}
         }
-    return Decision(decision_id, messages, inbox_sms)
+    return Decision(decision_id, messages, inbox_sms, deferred, retired == set(ids))
 
 
 def _valid_message_edit(item: dict, changed: dict) -> bool:

@@ -13,6 +13,7 @@ import logfire
 from pydantic_ai import (
     Agent,
     AgentRunResult,
+    Conversation,
     DeferredToolRequests,
     DeferredToolResults,
     ToolApproved,
@@ -47,6 +48,10 @@ def extract_tool_results(result: AgentRunResult) -> dict[str, str]:
         if isinstance(msg, ModelRequest):
             for part in msg.parts:
                 if isinstance(part, ToolReturnPart):
+                    # This JSON endpoint bypasses the streaming UI adapter.
+                    # Respect the same tool-result visibility here.
+                    if part.ui_visibility in {"private", "redacted"}:
+                        continue
                     content = part.content
                     if not isinstance(content, str):
                         try:
@@ -113,6 +118,7 @@ async def resume_with_approvals(
     user_message: str | None = None,
     model: Model | KnownModelName | str | None = None,
     model_settings: ModelSettings | None = None,
+    deferred: DeferredToolRequests | None = None,
 ) -> AgentRunResult:
     """
     Resume a paused agent with approval decisions. Agent-agnostic.
@@ -164,7 +170,11 @@ async def resume_with_approvals(
     if overrides_by_id:
         messages = _apply_arg_overrides(messages, overrides_by_id)
 
-    deferred_results = DeferredToolResults(approvals=approvals_dict)
+    deferred_results = (
+        deferred.build_results(approvals=approvals_dict)
+        if deferred
+        else DeferredToolResults(approvals=approvals_dict)
+    )
 
     run_overrides: dict = {}
     if model is not None:
@@ -174,7 +184,13 @@ async def resume_with_approvals(
 
     result = await agent.run(
         user_prompt=user_message,
-        message_history=messages,
+        # Each run starts with a fresh usage budget. Persisted usage is
+        # cumulative and must never be charged again on approval.
+        conversation=Conversation(
+            messages=messages,
+            conversation_id=conversation_id,
+            deferred_tool_requests=deferred,
+        ),
         deferred_tool_results=deferred_results,
         deps=deps,
         metadata=metadata,

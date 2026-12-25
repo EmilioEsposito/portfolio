@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { Link, useLocation, useSearchParams, useNavigate } from "react-router";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
-import { useAuth, useUser } from "@clerk/react-router";
+import { useAuth } from "@clerk/react-router";
 import { Button } from "~/components/ui/button";
 import { Textarea } from "~/components/ui/textarea";
 import { useScrollToBottom } from "~/sites/team/hooks/use-scroll-to-bottom";
@@ -24,7 +24,6 @@ import {
   type PendingRequestMarker,
 } from "~/sites/team/lib/sernia-chat-recovery";
 import { Markdown } from "~/components/markdown";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/components/ui/tabs";
 import {
   AlertCircle,
   Building,
@@ -37,7 +36,6 @@ import {
   Upload,
   Menu,
 } from "lucide-react";
-import { Badge } from "~/components/ui/badge";
 import {
   ToolApprovalCard,
   ToolResultCard,
@@ -60,7 +58,6 @@ import {
   useSidebar,
 } from "~/components/ui/sidebar";
 import { ConversationSidebar } from "~/sites/team/components/conversation-sidebar";
-import { isTeamAdmin } from "~/sites/team/lib/team-access";
 import { teamTitle } from "~/sites/team/lib/team-meta";
 import type { TeamPageHandle } from "./layout";
 
@@ -139,12 +136,12 @@ export function meta({}: Route.MetaArgs) {
 
 const suggestedPrompts = [
   {
-    title: "What's in your memory?",
-    prompt: "What's in your memory?",
+    title: "Browse team knowledge",
+    prompt: "What documents and playbooks are in our team knowledge?",
   },
   {
-    title: "What are today's notes?",
-    prompt: "What are today's notes?",
+    title: "Review recent observations",
+    prompt: "Summarize recent observations and include the source of each report.",
   },
   {
     title: "Search for recent property info",
@@ -284,6 +281,7 @@ function LeadContext({
 function ChatView({
   conversationId,
   initialMessages,
+  initialDraft = "",
   initialRun,
   initialPending,
   initialAllPending,
@@ -300,6 +298,7 @@ function ChatView({
 }: {
   conversationId: string;
   initialMessages: any[];
+  initialDraft?: string;
   initialRun: ChatRunStatus | null;
   initialPending: PendingApproval | null;
   initialAllPending?: PendingApproval[];
@@ -351,7 +350,7 @@ function ChatView({
   const draftKey = `sernia-draft-${conversationId}`;
   const [input, setInput] = useState(
     () =>
-      (typeof window !== "undefined" && sessionStorage.getItem(draftKey)) || "",
+      (typeof window !== "undefined" && sessionStorage.getItem(draftKey)) || initialDraft,
   );
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
@@ -1935,296 +1934,16 @@ function ChatView({
 }
 
 // ---------------------------------------------------------------------------
-// System Instructions admin view
-// ---------------------------------------------------------------------------
-
-interface InstructionSection {
-  label: string;
-  content: string;
-}
-
-interface ToolEntry {
-  name: string;
-  description: string;
-  parameters_json_schema: unknown;
-  kind?: string | null;
-  metadata?: Record<string, unknown> | null;
-}
-
-interface ToolsetEntry {
-  name: string;
-  tools: ToolEntry[];
-  error?: string;
-}
-
-interface BuiltinToolEntry {
-  name: string;
-  type: string;
-  config: Record<string, unknown>;
-}
-
-const MODALITIES = ["web_chat", "sms", "email"] as const;
-
-function SystemInstructionsView({
-  getToken,
-}: {
-  getToken: () => Promise<string | null>;
-}) {
-  const [sections, setSections] = useState<InstructionSection[] | null>(null);
-  const [toolsets, setToolsets] = useState<ToolsetEntry[]>([]);
-  const [builtinTools, setBuiltinTools] = useState<BuiltinToolEntry[]>([]);
-  const [totalTools, setTotalTools] = useState<number>(0);
-  const [model, setModel] = useState<string>("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // Mock overrides
-  const [modality, setModality] = useState<string>("web_chat");
-  const [userName, setUserName] = useState<string>("");
-
-  const fetchInstructions = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = await getToken();
-      const params = new URLSearchParams({ modality });
-      if (userName.trim()) params.set("user_name", userName.trim());
-      const res = await fetch(`${API_BASE}/admin/context?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-      const data = await res.json();
-      setSections(data.sections);
-      setToolsets(data.toolsets || []);
-      setBuiltinTools(data.builtin_tools || []);
-      setTotalTools(data.total_tools || 0);
-      setModel(data.model || "");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load");
-    } finally {
-      setLoading(false);
-    }
-  }, [getToken, modality, userName]);
-
-  useEffect(() => {
-    fetchInstructions();
-  }, [fetchInstructions]);
-
-  return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-3xl px-4 py-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-semibold">Context</h2>
-            <p className="text-sm text-muted-foreground">
-              Resolved system prompt + tools as the model sees them.
-              {model && (
-                <>
-                  {" "}
-                  Model:{" "}
-                  <code className="text-xs bg-muted px-1 rounded">{model}</code>
-                </>
-              )}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={fetchInstructions}
-            disabled={loading}
-            className="gap-1.5"
-          >
-            <RefreshCw
-              className={cn("w-3.5 h-3.5", loading && "animate-spin")}
-            />
-            Refresh
-          </Button>
-        </div>
-
-        {/* Mock context controls */}
-        <div className="flex flex-wrap items-end gap-4 rounded-lg border bg-muted/30 p-4">
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-muted-foreground">
-              Modality
-            </label>
-            <div className="flex gap-1">
-              {MODALITIES.map((m) => (
-                <Button
-                  key={m}
-                  variant={modality === m ? "default" : "outline"}
-                  size="sm"
-                  className="text-xs h-8"
-                  onClick={() => setModality(m)}
-                >
-                  {m}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-1.5 flex-1 min-w-[200px]">
-            <label className="text-xs font-medium text-muted-foreground">
-              User name override
-            </label>
-            <input
-              value={userName}
-              onChange={(e) => setUserName(e.target.value)}
-              placeholder="(uses your Clerk name)"
-              className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-xs shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            />
-          </div>
-        </div>
-
-        {error && (
-          <div className="rounded-lg border border-red-300 bg-red-50 dark:bg-red-950/20 p-4 text-sm text-red-700 dark:text-red-400">
-            {error}
-          </div>
-        )}
-
-        {loading && !sections && (
-          <div className="flex justify-center py-12">
-            <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
-          </div>
-        )}
-
-        {sections?.map((section, idx) => (
-          <details
-            key={idx}
-            className="rounded-lg border bg-muted/30"
-            open={idx === 0}
-          >
-            <summary className="cursor-pointer px-4 py-2 text-sm font-medium select-none flex items-center gap-2">
-              <Badge variant="outline" className="text-xs font-mono">
-                {section.label}
-              </Badge>
-              <span className="text-xs text-muted-foreground">
-                {section.content.length.toLocaleString()} chars
-              </span>
-            </summary>
-            <div className="prose prose-sm dark:prose-invert max-w-none px-4 pb-4 pt-1 overflow-x-auto">
-              <Markdown>{section.content}</Markdown>
-            </div>
-          </details>
-        ))}
-
-        {(toolsets.length > 0 || builtinTools.length > 0) && (
-          <div className="space-y-3 pt-2">
-            <div className="flex items-baseline gap-2">
-              <h3 className="text-base font-semibold">Tools</h3>
-              <p className="text-xs text-muted-foreground">
-                {totalTools} custom + {builtinTools.length} builtin — exactly
-                what pydantic-ai packages for the model via{" "}
-                <code className="bg-muted px-1 rounded">
-                  Toolset.get_tools()
-                </code>
-                .
-              </p>
-            </div>
-
-            {builtinTools.length > 0 && (
-              <details className="rounded-lg border bg-muted/30">
-                <summary className="cursor-pointer px-4 py-2 text-sm font-medium select-none">
-                  Builtin tools ({builtinTools.length})
-                </summary>
-                <div className="px-4 pb-3 space-y-2">
-                  {builtinTools.map((bt) => (
-                    <div key={bt.name} className="text-xs space-y-1">
-                      <div>
-                        <code className="font-mono text-sm">{bt.name}</code>{" "}
-                        <span className="text-muted-foreground">
-                          ({bt.type})
-                        </span>
-                      </div>
-                      {Object.keys(bt.config).length > 0 && (
-                        <pre className="text-xs bg-muted/50 rounded p-2 overflow-x-auto">
-                          {JSON.stringify(bt.config, null, 2)}
-                        </pre>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </details>
-            )}
-
-            {toolsets.map((ts, tsIdx) => (
-              <details
-                key={tsIdx}
-                className="rounded-lg border bg-muted/30"
-                open={tsIdx === 0}
-              >
-                <summary className="cursor-pointer px-4 py-2 text-sm font-medium select-none flex items-center gap-2">
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {ts.name}
-                  </span>
-                  <Badge variant="secondary" className="text-xs">
-                    {ts.tools.length}
-                  </Badge>
-                  {ts.error && (
-                    <span className="text-xs text-red-500">{ts.error}</span>
-                  )}
-                </summary>
-                <div className="px-4 pb-3 space-y-3">
-                  {ts.tools.map((t) => (
-                    <div
-                      key={t.name}
-                      className="space-y-1 border-t pt-2 first:border-t-0 first:pt-0"
-                    >
-                      <div className="flex items-baseline gap-2 flex-wrap">
-                        <code className="font-mono text-sm">{t.name}</code>
-                        {t.kind && t.kind !== "function" && (
-                          <Badge variant="outline" className="text-xs">
-                            {t.kind}
-                          </Badge>
-                        )}
-                        {t.metadata &&
-                          (t.metadata as { requires_approval?: boolean })
-                            .requires_approval && (
-                            <Badge variant="destructive" className="text-xs">
-                              HITL approval
-                            </Badge>
-                          )}
-                      </div>
-                      {t.description && (
-                        <div className="prose prose-xs dark:prose-invert max-w-none text-xs text-muted-foreground">
-                          <Markdown>{t.description}</Markdown>
-                        </div>
-                      )}
-                      <details className="mt-1">
-                        <summary className="cursor-pointer text-xs text-muted-foreground select-none">
-                          parameters
-                        </summary>
-                        <pre className="text-xs bg-muted/50 rounded p-2 mt-1 overflow-x-auto">
-                          {JSON.stringify(t.parameters_json_schema, null, 2)}
-                        </pre>
-                      </details>
-                    </div>
-                  ))}
-                </div>
-              </details>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Admin Settings view
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Chat header: sidebar toggle, team home (phone), admin tabs, notifications
+// Chat header: sidebar toggle, team home (phone), notifications
 // (only when they need attention), new conversation
 // ---------------------------------------------------------------------------
 
 function ChatHeader({
-  isAdmin,
   onNewConversation,
 }: {
-  isAdmin: boolean;
   onNewConversation: () => void;
 }) {
-  const { toggleSidebar, isMobile } = useSidebar();
+  const { toggleSidebar } = useSidebar();
 
   return (
     <div className="flex items-center justify-between px-2 sm:px-4 py-2 border-b min-w-0">
@@ -2235,17 +1954,11 @@ function ChatHeader({
           size="icon"
           className="h-8 w-8 shrink-0 md:hidden"
           onClick={toggleSidebar}
+          aria-label="Conversations"
         >
           <Menu className="w-4 h-4" />
         </Button>
         <TeamHomeButton />
-
-        {isAdmin && (
-          <TabsList>
-            <TabsTrigger value="chat">Chat</TabsTrigger>
-            <TabsTrigger value="context">Context</TabsTrigger>
-          </TabsList>
-        )}
       </div>
       <div className="flex items-center gap-0.5 shrink-0">
         <NotificationsButton />
@@ -2285,12 +1998,10 @@ const NO_LEAD_LINKS: LeadLinks = {
 export default function SerniaChatPage() {
   useVisualViewportHeight();
   const { isSignedIn, getToken } = useAuth();
-  const { user } = useUser();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
 
-  const isAdmin = isTeamAdmin(user?.primaryEmailAddress?.emailAddress);
   const urlConversationId = searchParams.get("id");
   const [conversationId, setConversationId] = useState<string>(
     () => urlConversationId || crypto.randomUUID(),
@@ -2300,6 +2011,18 @@ export default function SerniaChatPage() {
   const [arrivingHandOff] = useState(() =>
     urlConversationId ? null : handOffFromState(location.state),
   );
+
+  // An editable suggestion only. Unlike a lead hand-off, opening this
+  // link never sends a prompt, proposes an edit or publishes anything.
+  const [knowledgeDraft] = useState(() => {
+    const slug = location.state?.knowledgeSlug;
+    if (urlConversationId || arrivingHandOff || typeof slug !== "string" || !slug || slug.length > 300)
+      return null;
+    return {
+      conversationId,
+      text: `Propose a draft update to the Knowledge document "${slug}". Here’s what I want to change: `,
+    };
+  });
 
   // Loaded messages for the current conversation (null = new conversation)
   const [loadedMessages, setLoadedMessages] = useState<any[] | null>(
@@ -2475,7 +2198,6 @@ export default function SerniaChatPage() {
   // reach the rendered chat.
 
   // Listen for service worker completion signals and notification clicks.
-  // This lives outside ChatView so it remains active on the admin Context tab.
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (!isSignedIn) return;
@@ -2494,8 +2216,7 @@ export default function SerniaChatPage() {
         convId === intendedConversationIdRef.current &&
         !chatViewMountedRef.current
       ) {
-        // ChatView may be unmounted on the admin Context tab. Refresh its next
-        // initial snapshot silently while preserving the active tab and UI.
+        // Refresh the snapshot if the conversation is still loading.
         loadConversation(convId, {
           updateUrl: false,
           silent: true,
@@ -2624,25 +2345,19 @@ export default function SerniaChatPage() {
             )}
           </div>
         ) : (
-          <Tabs
-            defaultValue="chat"
-            className="flex flex-col min-w-0 bg-background h-chat-viewport chat-shell"
-          >
-            <ChatHeader
-              isAdmin={isAdmin}
-              onNewConversation={() => startNewConversation()}
-            />
-
+          <div className="flex flex-col min-w-0 bg-background h-chat-viewport chat-shell">
+            <ChatHeader onNewConversation={() => startNewConversation()} />
             <TeamDeviceBanner />
-
-            <TabsContent
-              value="chat"
-              className="flex-1 flex flex-col min-h-0 mt-0"
-            >
+            <div className="flex-1 flex flex-col min-h-0">
               <ChatView
                 key={conversationId}
                 conversationId={conversationId}
                 initialMessages={loadedMessages}
+                initialDraft={
+                  knowledgeDraft?.conversationId === conversationId
+                    ? knowledgeDraft.text
+                    : undefined
+                }
                 initialRun={loadedRun}
                 initialPending={loadedPending}
                 initialAllPending={loadedAllPending}
@@ -2661,17 +2376,8 @@ export default function SerniaChatPage() {
                 }
                 onFirstSendTaken={() => setFirstSend(null)}
               />
-            </TabsContent>
-
-            {isAdmin && (
-              <TabsContent
-                value="context"
-                className="flex-1 flex flex-col min-h-0 mt-0"
-              >
-                <SystemInstructionsView getToken={getToken} />
-              </TabsContent>
-            )}
-          </Tabs>
+            </div>
+          </div>
         )}
       </SidebarInset>
     </SidebarProvider>

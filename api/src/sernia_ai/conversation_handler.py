@@ -9,6 +9,7 @@ import asyncio
 from clerk_backend_api import User
 from fastapi import HTTPException
 from pydantic_ai import capture_run_messages
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.agent_conversations.auth import _display_name, _sernia_email
@@ -18,7 +19,12 @@ from api.src.agent_conversations.hitl import (
     extract_tool_results,
     resume_with_approvals,
 )
-from api.src.agent_conversations.models import AgentConversation
+from api.src.agent_conversations.identity import AGENT_NAME
+from api.src.agent_conversations.models import (
+    AgentConversation,
+    extract_pending_approval_from_messages,
+    save_agent_conversation,
+)
 from api.src.agent_conversations.run_state import SMS_APPROVAL_KEY, WEB_APPROVAL_KEY
 from api.src.agent_conversations.schemas import ApprovalRequest
 from api.src.sernia_ai.agent_messaging.approval import receipt_model, reply_context
@@ -71,10 +77,47 @@ async def approve_general_conversation(
         [d.tool_call_id for d in decisions],
         sms=bool(reply_to),
         deny_all=all(not d.approved for d in decisions),
+        denied_ids={d.tool_call_id for d in decisions if not d.approved},
         edits={
             d.tool_call_id: d.override_args for d in decisions if d.approved and d.override_args
         },
     )
+    if claim.retired_files_only and not body.user_message:
+        # Nothing left to execute. Close the exact legacy batch without
+        # restarting the scheduled check, running a model or invoking tools.
+        output = "File changes denied. No changes were made."
+        denied = {d.tool_call_id: d.denial_reason or "Denied by user" for d in decisions}
+        returns = ModelRequest(
+            parts=[
+                ToolReturnPart(
+                    item["tool_name"],
+                    denied[item["tool_call_id"]],
+                    item["tool_call_id"],
+                    outcome="denied",
+                )
+                for item in extract_pending_approval_from_messages(claim.messages)
+            ]
+        )
+        await save_agent_conversation(
+            session,
+            conversation_id,
+            AGENT_NAME,
+            [*claim.messages, returns, ModelResponse(parts=[TextPart(output)])],
+            clerk_user_id=clerk_user_id,
+            metadata={
+                SMS_APPROVAL_KEY if reply_to else WEB_APPROVAL_KEY: None,
+                "scheduled_inbox_review": None,
+            },
+            expected_decision_id=claim.id,
+        )
+        return {
+            "conversation_id": conversation_id,
+            "output": output,
+            "pending": [],
+            "tool_results": denied,
+            "status": "completed",
+            "decisions": [{"tool_call_id": key, "approved": False} for key in denied],
+        }
     return await resume_general_decision(
         deps,
         decisions,
@@ -122,6 +165,7 @@ async def resume_general_decision(
                     decisions=decisions,
                     deps=deps,
                     messages=claim.messages,
+                    deferred=claim.deferred,
                     metadata={"trigger_source": trigger_source},
                     user_message=user_message,
                     **run_kwargs,
