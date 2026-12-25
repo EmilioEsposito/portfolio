@@ -412,7 +412,7 @@ def test_streamed_encrypted_reasoning_items_stay_distinct(indexes):
 
     model = resolve_model("openrouter:openai/gpt-6-luna")
     parts = _drain_thinking_deltas(
-        model._streamed_response_cls,
+        model.streamed_response_cls,
         [
             _encrypted_chunk_choice("rs_AAA", "ENCRYPTED_BLOB_OF_AAA", index=indexes[0]),
             _encrypted_chunk_choice("rs_BBB", "ENCRYPTED_BLOB_OF_BBB", index=indexes[1]),
@@ -430,7 +430,7 @@ def test_streamed_response_class_is_wired():
     from api.src.utils.openrouter_models import SerniaOpenRouterStreamedResponse, resolve_model
 
     model = resolve_model("openrouter:openai/gpt-5.6-luna")
-    assert model._streamed_response_cls is SerniaOpenRouterStreamedResponse
+    assert model.streamed_response_cls is SerniaOpenRouterStreamedResponse
 
 
 def test_upstream_still_merges_encrypted_reasoning_items_without_an_index():

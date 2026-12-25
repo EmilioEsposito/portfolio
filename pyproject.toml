@@ -27,10 +27,10 @@ dependencies = [
     "pydantic>=2.11.2",
     # v2 line. A bare `pydantic-ai` no longer bundles every integration, so the
     # extras are named: `openrouter` (Sernia AI's provider) and `ui` (the Vercel AI adapter).
-    "pydantic-ai[openrouter,ui]>=2.68.0,<3",
+    "pydantic-ai[openrouter,ui]>=2.84.0,<3",
     # First-party `Skills` capability for the Sernia AI workspace skills. Each
     # harness release pins one exact pydantic-ai-slim, so the two upgrade together.
-    "pydantic-ai-harness[skills]>=0.68.0,<1",
+    "pydantic-ai-harness[skills]>=1.0.0,<2",
     "pydantic-monty>=1.6.0,<2",
     # Same implementation for the private API host and the standalone rollback image.
     "sernia-mcp",

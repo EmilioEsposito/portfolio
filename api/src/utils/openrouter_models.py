@@ -148,7 +148,7 @@ class SerniaOpenRouterModel(OpenRouterModel):
     """
 
     @property
-    def _streamed_response_cls(self) -> type[OpenRouterStreamedResponse]:
+    def streamed_response_cls(self) -> type[OpenRouterStreamedResponse]:
         return SerniaOpenRouterStreamedResponse
 
     async def request(self, *args: Any, **kwargs: Any) -> ModelResponse:

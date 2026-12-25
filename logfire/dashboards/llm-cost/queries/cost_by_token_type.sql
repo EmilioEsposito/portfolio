@@ -73,10 +73,10 @@ priced as (
       when model like 'gpt-6-luna%' then 0.10
       when model like 'openai/gpt-5.6-luna%' then 0.20
       when model like 'openai/gpt-5.6-terra%' then 2.0
-      when model like 'openai/gpt-5.6-sol%' then 4.0
+      when model like 'openai/gpt-5.6-sol%' then 5.0
       when model like 'gpt-5.6-luna%' then 0.20
       when model like 'gpt-5.6-terra%' then 2.0
-      when model like 'gpt-5.6-sol%' then 4.0
+      when model like 'gpt-5.6-sol%' then 5.0
       when model like 'anthropic/claude-opus%' then 5.0
       when model like 'claude-opus%' then 5.0
       else 0
@@ -97,10 +97,10 @@ priced as (
       when model like 'gpt-6-luna%' then 0.01
       when model like 'openai/gpt-5.6-luna%' then 0.02
       when model like 'openai/gpt-5.6-terra%' then 0.20
-      when model like 'openai/gpt-5.6-sol%' then 0.40
+      when model like 'openai/gpt-5.6-sol%' then 0.50
       when model like 'gpt-5.6-luna%' then 0.02
       when model like 'gpt-5.6-terra%' then 0.20
-      when model like 'gpt-5.6-sol%' then 0.40
+      when model like 'gpt-5.6-sol%' then 0.50
       when model like 'anthropic/claude-opus%' then 0.50
       when model like 'claude-opus%' then 0.50
       else 0
@@ -116,10 +116,10 @@ priced as (
       when model like 'gpt-6-luna%' then 0.125
       when model like 'openai/gpt-5.6-luna%' then 0.25
       when model like 'openai/gpt-5.6-terra%' then 2.5
-      when model like 'openai/gpt-5.6-sol%' then 5.0
+      when model like 'openai/gpt-5.6-sol%' then 6.25
       when model like 'gpt-5.6-luna%' then 0.25
       when model like 'gpt-5.6-terra%' then 2.5
-      when model like 'gpt-5.6-sol%' then 5.0
+      when model like 'gpt-5.6-sol%' then 6.25
       else 0
     end) / 1e6 as cost_cache_write,
     output_tokens * (case
@@ -138,10 +138,10 @@ priced as (
       when model like 'gpt-6-luna%' then 0.50
       when model like 'openai/gpt-5.6-luna%' then 1.20
       when model like 'openai/gpt-5.6-terra%' then 12.0
-      when model like 'openai/gpt-5.6-sol%' then 20.0
+      when model like 'openai/gpt-5.6-sol%' then 30.0
       when model like 'gpt-5.6-luna%' then 1.20
       when model like 'gpt-5.6-terra%' then 12.0
-      when model like 'gpt-5.6-sol%' then 20.0
+      when model like 'gpt-5.6-sol%' then 30.0
       when model like 'anthropic/claude-opus%' then 25.0
       when model like 'claude-opus%' then 25.0
       else 0
