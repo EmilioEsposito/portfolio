@@ -31,6 +31,7 @@ class WorktreeTests(unittest.TestCase):
         runtime.start()
         self.addCleanup(runtime.stop)
         for key in (
+            "CLAUDE_CODE_REMOTE",
             "CODEX_CLOUD",
             "CODEX_ENVIRONMENT_ID",
             wt.dev_config.CLOUD_TOKEN,

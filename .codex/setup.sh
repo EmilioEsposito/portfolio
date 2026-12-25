@@ -2,8 +2,8 @@
 set -e
 echo "Step 1: Installing pnpm dependencies"
 bash scripts/setup-remote-node.sh || exit 1
-export PATH="$HOME/.local/share/portfolio/node-$(<.nvmrc)/bin:$PATH"
-pnpm install --frozen-lockfile
+# Use the same selector as later command shells, which do not inherit this PATH.
+CODEX_CLOUD=1 ./scripts/worktree-run.sh pnpm install --frozen-lockfile
 
 # Refuse stale installers/custom CA bundles; see docs/PYTHON_TRUST.md.
 bootstrap="$(uv python find --no-python-downloads --system "$(cat .python-version)" 2>/dev/null || command -v python3)"
