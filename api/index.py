@@ -183,9 +183,10 @@ async def lifespan(app: FastAPI):
     # Startup logic
     with logfire.span("LIFESPAN: FastAPI index.py"):
         try:
-            await initialize_workspace(WORKSPACE_PATH)
-            # The harness `Skills` capability reads the workspace skills at the
-            # start of every agent run, so no explicit post-sync reload is needed.
+            from api.src.sernia_ai.knowledge import database_knowledge
+
+            if not database_knowledge():
+                await initialize_workspace(WORKSPACE_PATH)
 
             # Clean up stale DuckDB/CSV data from previous conversations
             from api.src.sernia_ai.tools.duckdb_tools import cleanup_stale_data

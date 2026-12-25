@@ -178,7 +178,9 @@ class WorkspaceFileToolset(WrapperToolset[SerniaDeps]):
     """The adapter described in this module's docstring."""
 
     async def get_tools(self, ctx: RunContext[SerniaDeps]) -> dict[str, Any]:
-        if _tools_disabled.get():
+        from api.src.sernia_ai.knowledge import database_knowledge
+
+        if database_knowledge() or _tools_disabled.get():
             return {}
         return await super().get_tools(ctx)
 
@@ -189,6 +191,10 @@ class WorkspaceFileToolset(WrapperToolset[SerniaDeps]):
         ctx: RunContext[SerniaDeps],
         tool: Any,
     ) -> Any:
+        from api.src.sernia_ai.knowledge import database_knowledge
+
+        if database_knowledge():
+            raise ModelRetry("This workspace has retired. Use the team knowledge tools.")
         if isinstance(tool_args.get("path"), str):
             tool_args = {**tool_args, "path": to_workspace_relative(tool_args["path"])}
         path = tool_args.get("path")

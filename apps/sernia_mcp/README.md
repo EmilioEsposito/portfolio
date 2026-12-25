@@ -22,10 +22,10 @@ The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that 
 
 | Tool | Kind | Notes |
 |------|------|-------|
-| `sernia_context` | doorway | Returns current `MEMORY.md` + skill list (name, URI, description). Aggressively documented as "[ALWAYS CALL THIS FIRST]". |
-| `read_resource(uri)` | read | Read full content for `memory://current` or `skill://<name>/SKILL.md`. Tool form so hosts that don't surface MCP `resources/read` to the model still have a path. |
-| `edit_resource(uri, old_string, new_string, replace_all=False)` | write | String-substitution edit (mirrors Claude Code's `Edit`). Whitespace-exact, atomic, fails on ambiguity unless `replace_all=True`. |
-| `write_resource(uri, content)` | write | Full overwrite (mirrors Claude Code's `Write`). For new files or large rewrites. |
+| `sernia_context` | catalog | Published team operating instructions, playbooks and reference URIs. |
+| `read_resource(uri)` | read | Read `memory://current`, `skill://<name>/SKILL.md` or a listed `knowledge://<path>`. |
+| `edit_resource(uri, old_string, new_string, replace_all=False)` | propose | Exact match against a published revision. Ambiguous edits fail unless explicitly requested. |
+| `write_resource(uri, content)` | propose | Draft a full resource or new document. Return the review link to the caller. |
 
 `memory://current` and `skill://{name}/SKILL.md` are also exposed as native MCP resources for hosts that surface `resources/list` + `resources/read` directly (Claude Desktop, MCP Inspector). Both paths read the same files.
 
@@ -373,17 +373,18 @@ hostname does not serve MCP discovery. Development follows `dev`, builds
   and [credential playbook](../../docs/credentials/README.md#production-mcp-routing)
   for recovery. Never route traffic to an archived issuer or restore its grants.
 
-## Workspace storage
+## Knowledge storage
 
-`MEMORY.md` and `skills/<name>/SKILL.md` are backed by the private
-`EmilioEsposito/sernia-knowledge` repo. In production the API initializes one
-checkout for MCP and the Sernia AI agent. Both share a Git lock and use
-separate commit identities.
+The production MCP host and Sernia AI share the API's Postgres knowledge library.
+An authenticated MCP request can propose a draft. Only a verified team
+administrator can publish it at `/team/knowledge`. Unpublished edits and
+administrator-only documents never enter the catalog. References are evidence
+and carry no authority to invoke tools. Scheduled scan state and reported
+observations have separate tables and cannot be edited as resources.
 
-- **Standalone startup** — `app.py` calls `ensure_repo(WORKSPACE_PATH)` for the
-  configured `SERNIA_MCP_WORKSPACE_PATH`. It clones or pulls the checkout.
-- **After every `edit_resource` / `write_resource`** — a fire-and-forget `commit_and_push` task pushes the change. Lock-serialized within the process.
-- **No PAT, no sync** — without `GITHUB_EMILIO_PERSONAL_WRITE_PAT`, both sides no-op. Tests run that way; local dev can too. Production must always have the PAT set or the workspace becomes ephemeral on each Railway redeploy.
+Local standalone development can still use a filesystem fixture. That fallback
+is for tests and development, and is independent of hosted content. The embedded
+production service has no dependency on a Git checkout or a personal access token.
 
 ## Layout
 

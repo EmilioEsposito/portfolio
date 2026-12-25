@@ -52,6 +52,18 @@ if config.config_file_name is not None:
 # for 'autogenerate' support
 target_metadata = Base.metadata
 
+
+def include_object(obj, name, type_, reflected, compare_to):
+    # The harness manages its own PostgreSQL schema on first use.
+    if type_ == "table" and reflected:
+        return name not in {
+            "sernia_sweep_runs", "sernia_sweep_events", "sernia_sweep_snapshots",
+            "sernia_sweep_snapshot_keys", "sernia_sweep_tool_effects",
+            "sernia_sweep_messages", "sernia_sweep_instructions",
+            "sernia_conv_records", "sernia_conv_entries", "sernia_conv_messages", "sernia_conv_branches",
+        }
+    return True
+
 def get_next_revision_id():
     """Get the next sequential revision ID."""
     import os
@@ -115,6 +127,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         process_revision_directives=process_revision_directives,
@@ -127,6 +140,7 @@ def do_run_migrations(connection: Connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
+        include_object=include_object,
         process_revision_directives=process_revision_directives,
     )
 
