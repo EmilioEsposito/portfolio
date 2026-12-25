@@ -1,20 +1,24 @@
+#!/usr/bin/env bash
 set -e
 echo "Step 1: Installing pnpm dependencies"
-pnpm install
+bash scripts/setup-remote-node.sh || exit 1
+# Use the same selector as later command shells, which do not inherit this PATH.
+CODEX_CLOUD=1 ./scripts/worktree-run.sh pnpm install --frozen-lockfile
 
 # Refuse stale installers/custom CA bundles; see docs/PYTHON_TRUST.md.
-python3 apps/sernia_mcp/trust/check_python_trust.py --require-uv || exit 1
+bootstrap="$(uv python find --no-python-downloads --system "$(cat .python-version)" 2>/dev/null || command -v python3)"
+"$bootstrap" apps/sernia_mcp/trust/check_python_trust.py --require-uv || exit 1
 
 echo "Step 2: Setting up Python environment"
-uv venv
+uv sync --locked || exit 1
 source .venv/bin/activate
-uv sync --locked -p python3.11
+python apps/sernia_mcp/trust/check_python_trust.py --require-uv --require-certifi || exit 1
 
 echo "Step 3: Preparing the locked development reader without fetching credentials"
-uv sync --no-config --locked --script scripts/onepassword_dev.py -p 3.11
+uv sync --no-config --locked --script scripts/onepassword_dev.py
 
 echo "Step 4: Installing standalone MCP dependencies"
-uv sync --project apps/sernia_mcp --locked -p 3.11
+uv sync --project apps/sernia_mcp --locked
 
 echo "Step 5: Installing and starting PostgreSQL"
 echo "Installing PostgreSQL 16..."

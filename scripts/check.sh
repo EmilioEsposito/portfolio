@@ -18,11 +18,6 @@ case "${1:-}" in
   *) echo "usage: scripts/check.sh [--full]" >&2; exit 64 ;;
 esac
 
-CLOUD=false
-if [[ "${CLAUDE_CODE_REMOTE:-}" == true || "${CODEX_CLOUD:-}" == 1 || -n "${CODEX_ENVIRONMENT_ID:-}" ]]; then
-  CLOUD=true
-fi
-
 # Committed, uncommitted and untracked files that differ from main. Without origin/main
 # (a shallow clone, say) every tracked file counts, so nothing is skipped by accident.
 if BASE=$(git merge-base origin/main HEAD 2>/dev/null); then
@@ -32,10 +27,6 @@ else
 fi
 
 changed() { $FULL || grep -qE "$1" <<<"$CHANGED"; }
-
-# Local shells can carry an old Node; the wrapper selects the pinned one. Cloud images
-# install their own toolchain.
-tool() { if $CLOUD; then "$@"; else ./scripts/worktree-run.sh "$@"; fi; }
 
 FAILED=()
 RAN=0
@@ -49,16 +40,19 @@ check() {
 
 mcp_tests() { (cd apps/sernia_mcp && uv run pytest -q -m 'not live'); }
 
+if changed '(^|/)(Dockerfile|pyproject\.toml|package\.json|\.python-version|\.nvmrc)$|^\.github/workflows/|^scripts/((check_runtime_versions|onepassword_dev)\.py|node-linux\.sha256)$'; then
+  check "runtime versions" uv run python scripts/check_runtime_versions.py
+fi
 if changed '\.py$|(^|/)(pyproject\.toml|ruff\.toml|uv\.lock)$'; then
   check "ruff check" uv run ruff check .
   check "ruff format" uv run ruff format --check .
 fi
 if changed '^(apps/web-react-router|packages|patches)/|^(package\.json|pnpm-.*\.yaml)$'; then
-  check "web typecheck" tool pnpm --filter web-react-router typecheck
-  check "web tests" tool pnpm --filter web-react-router test
+  check "web typecheck" ./scripts/worktree-run.sh pnpm --filter web-react-router typecheck
+  check "web tests" ./scripts/worktree-run.sh pnpm --filter web-react-router test
 fi
-if changed '^(\.claude|\.codex|\.agents|apps/my-expo-app|packages|patches|scripts/tests)/|^scripts/check\.sh$|^(package\.json|pnpm-.*\.yaml)$'; then
-  check "security and agent setup tests" tool pnpm test:security
+if changed '^(\.claude|\.codex|\.agents|apps/my-expo-app|packages|patches|scripts/tests)/|^scripts/((check|worktree-run|setup-remote-node)\.sh|node-linux\.sha256)$|^(\.nvmrc|package\.json|pnpm-.*\.yaml)$'; then
+  check "security and agent setup tests" ./scripts/worktree-run.sh pnpm test:security
 fi
 if changed '^apps/sernia_mcp/'; then
   check "connector tests" mcp_tests
@@ -74,7 +68,7 @@ if $FULL; then
   else
     check "backend tests" ./scripts/worktree-test.sh -q
   fi
-  check "web build" tool pnpm build
+  check "web build" ./scripts/worktree-run.sh pnpm build
 elif changed '^api/|^conftest\.py$|^pytest\.ini$'; then
   echo "Backend code changed: also run the tests that cover it, or scripts/check.sh --full."
 fi

@@ -34,7 +34,7 @@ def public_run(metadata: dict | None) -> dict | None:
         try:
             if datetime.fromisoformat(run["expires_at"]) < datetime.now(UTC):
                 run["status"] = "interrupted"
-        except (KeyError, TypeError, ValueError):
+        except KeyError, TypeError, ValueError:
             run["status"] = "interrupted"
     return run
 

@@ -236,7 +236,7 @@ async def lifespan(app: FastAPI):
             task.cancel()
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=0.5)
-            except (TimeoutError, asyncio.CancelledError):
+            except TimeoutError, asyncio.CancelledError:
                 pass
 
     # Stop the run_python sandbox's worker subprocesses

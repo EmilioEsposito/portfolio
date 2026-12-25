@@ -5,8 +5,8 @@ NOTE: This module was renamed from ``openphone_tools.py`` to ``quo_tools.py``
 to reflect Quo's rebrand.  The underlying ``api/src/open_phone/`` service
 module still uses the old name — that migration is tracked separately.
 
-Fetches the public Quo OpenAPI spec, patches known schema issues, trims
-verbose descriptions to save tokens, and exposes a curated set of MCP tools
+Loads a reviewed subset of the public Quo OpenAPI spec from disk and
+exposes a curated set of MCP tools
 (messages, contacts, calls, recordings, transcripts, conversations).
 
 The native ``sendMessage_v1`` and ``listContacts_v1`` are filtered out and
@@ -25,9 +25,11 @@ Core routing and sending logic (``SmsRouting``, ``resolve_sms_routing``,
 exposed at module level for reuse by scheduling tools.
 """
 
+import json
 import os
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -83,11 +85,6 @@ from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils import team_links
 from api.src.utils.fuzzy_json import fuzzy_filter_json
 
-OPENPHONE_SPEC_URL = (
-    "https://openphone-public-api-prod.s3.us-west-2.amazonaws.com"
-    "/public/openphone-public-api-v1-prod.json"
-)
-
 # MCP-generated tools that mutate data and require human approval.
 # createContact_v1 / updateContactById_v1 replaced by custom tools with
 # proper Pydantic types, first-class tags, and read-merge-write safety.
@@ -118,138 +115,9 @@ _KEEP_TOOLS = frozenset(
 # ---------------------------------------------------------------------------
 
 
-def _fetch_and_patch_spec() -> dict:
-    """Fetch the Quo (OpenPhone) OpenAPI spec, patch schema issues, and trim for tokens."""
-    resp = httpx.get(OPENPHONE_SPEC_URL, follow_redirects=True, timeout=30)
-    resp.raise_for_status()
-    spec = resp.json()
-
-    # Patch: the webhooks endpoint has `examples` as a bare string instead of a
-    # list, which fails Pydantic validation.  Fix it in-place before parsing.
-    for path_val in spec.get("paths", {}).values():
-        for method_val in path_val.values():
-            if not isinstance(method_val, dict):
-                continue
-            for param in method_val.get("parameters", []):
-                schema = param.get("schema", {})
-                if isinstance(schema.get("examples"), str):
-                    schema["examples"] = [schema["examples"]]
-
-    # Patch: OpenPhone message schema uses `from` as a field name, which is a
-    # Python keyword. Rename to `from_` so Pydantic can parse structured content.
-    _rename_keyword_fields(spec)
-
-    # Strip examples and verbose fields from the spec to reduce token usage.
-    # These are documentation-only and don't affect API behavior.
-    _strip_examples(spec)
-
-    # Simplify bloated schemas (customFields union, deprecated params) to save
-    # ~1,000+ tokens per LLM call.
-    _simplify_schemas(spec)
-
-    return spec
-
-
-_PYTHON_KEYWORDS = frozenset(
-    {"from", "import", "class", "return", "global", "pass", "raise", "yield", "del", "assert"}
-)
-
-
-def _rename_keyword_fields(obj: dict | list, _depth: int = 0) -> None:
-    """Rename schema property names that are Python keywords (e.g. 'from' → 'from_').
-
-    FastMCP's json_schema_to_type fails on Python keywords in property names.
-    This patches the OpenAPI spec in-place before it's parsed.
-    """
-    if _depth > 50:
-        return
-    if isinstance(obj, dict):
-        # Patch 'properties' dicts in JSON schemas
-        props = obj.get("properties")
-        if isinstance(props, dict):
-            for kw in _PYTHON_KEYWORDS:
-                if kw in props:
-                    props[f"{kw}_"] = props.pop(kw)
-            # Also fix 'required' list references
-            required = obj.get("required")
-            if isinstance(required, list):
-                obj["required"] = [f"{r}_" if r in _PYTHON_KEYWORDS else r for r in required]
-        for val in obj.values():
-            if isinstance(val, (dict, list)):
-                _rename_keyword_fields(val, _depth + 1)
-    elif isinstance(obj, list):
-        for item in obj:
-            if isinstance(item, (dict, list)):
-                _rename_keyword_fields(item, _depth + 1)
-
-
-def _simplify_schemas(spec: dict) -> None:
-    """Simplify bloated OpenAPI schemas to reduce token usage.
-
-    - customFields: Replace 5-variant anyOf union with a simple object schema.
-      The full union (string|string[]|bool|datetime|number × nullable) adds ~500
-      tokens per endpoint. The LLM doesn't need type-level detail — just key+value.
-    - listCalls: Remove deprecated ``since`` param (replaced by createdAfter/Before).
-    """
-    # --- Simplify customFields everywhere in the spec ---
-    _simplify_custom_fields(spec)
-
-    # --- Remove deprecated params from listCalls ---
-    calls_path = spec.get("paths", {}).get("/v1/calls", {})
-    for method_val in calls_path.values():
-        if not isinstance(method_val, dict):
-            continue
-        params = method_val.get("parameters", [])
-        method_val["parameters"] = [p for p in params if not p.get("deprecated")]
-
-
-def _simplify_custom_fields(obj, _depth: int = 0) -> None:
-    """Replace verbose customFields array schema with a compact version."""
-    if _depth > 50:
-        return
-    if isinstance(obj, dict):
-        props = obj.get("properties", {})
-        if "customFields" in props:
-            # Replace the bloated 5-variant anyOf union with a simple schema.
-            props["customFields"] = {
-                "type": "array",
-                "description": "Custom field values. Each item needs a 'key' (field key) and 'value' (string, number, boolean, ISO datetime, string[], or null to clear).",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "key": {"type": "string", "description": "The custom field key."},
-                        "value": {"description": "The field value."},
-                    },
-                    "required": ["key", "value"],
-                },
-            }
-        for val in obj.values():
-            if isinstance(val, (dict, list)):
-                _simplify_custom_fields(val, _depth + 1)
-    elif isinstance(obj, list):
-        for item in obj:
-            if isinstance(item, (dict, list)):
-                _simplify_custom_fields(item, _depth + 1)
-
-
-def _strip_examples(obj: dict | list | str, _depth: int = 0) -> None:
-    """Recursively remove 'examples', 'example', and 'deprecated' noise from a spec."""
-    if isinstance(obj, dict):
-        # Remove example values (they bulk up parameter schemas).
-        obj.pop("examples", None)
-        obj.pop("example", None)
-        # Trim long descriptions (keep first sentence only).
-        desc = obj.get("description")
-        if isinstance(desc, str) and len(desc) > 120:
-            # Keep first sentence.
-            period = desc.find(". ")
-            if 20 < period < 200:
-                obj["description"] = desc[: period + 1]
-        for val in obj.values():
-            _strip_examples(val, _depth + 1)
-    elif isinstance(obj, list):
-        for item in obj:
-            _strip_examples(item, _depth + 1)
+def _load_quo_schema() -> dict:
+    """Load a fresh copy per toolset. Refresh offline with scripts/quo_schema.py."""
+    return json.loads(Path(__file__).with_name("quo_openapi.json").read_bytes())
 
 
 # ---------------------------------------------------------------------------
@@ -679,7 +547,7 @@ class _AgentTask(tasks.NewTask):
 
 
 def _build_quo_toolset():
-    spec = _fetch_and_patch_spec()
+    spec = _load_quo_schema()
     client = _build_quo_client()
 
     # --- MCP toolset (read ops + contact writes) ---

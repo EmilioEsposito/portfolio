@@ -24,13 +24,9 @@ import it at the top without pulling in the scheduler.
 
 import functools
 from collections.abc import Awaitable, Callable
-from typing import ParamSpec, TypeVar
 
 import logfire
 from opentelemetry import context as otel_context
-
-P = ParamSpec("P")
-R = TypeVar("R")
 
 # Set on a function ``scheduled_job`` returns, so it is never wrapped twice.
 TRACED = "__scheduled_job_traced__"
@@ -43,7 +39,7 @@ def job_name(func: Callable) -> str:
     return f"{module.removeprefix('api.src.')}:{qualname}"
 
 
-def scheduled_job(func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+def scheduled_job[**P, R](func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """Run ``func`` in a new trace, under a span named for it.
 
     Without this a job run inherits the trace it was started from: the API's

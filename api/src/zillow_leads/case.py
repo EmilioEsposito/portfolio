@@ -194,7 +194,7 @@ def within_showing_rules(start: datetime, listing_data: ListingData, now: dateti
     )
 
 
-def allowed_tour_times(case: "LeadCase", unit: str | None = None) -> set[datetime]:
+def allowed_tour_times(case: LeadCase, unit: str | None = None) -> set[datetime]:
     """The tour times a reply may offer: the times the case offers.
 
     The one calculation behind both the automatic-send check
@@ -227,7 +227,7 @@ def allowed_tour_times(case: "LeadCase", unit: str | None = None) -> set[datetim
     }
 
 
-def times_allowed(case: "LeadCase", offered: list[datetime], unit: str | None = None) -> bool:
+def times_allowed(case: LeadCase, offered: list[datetime], unit: str | None = None) -> bool:
     """Whether every offered time is one the case offers. A time without a UTC offset fails."""
     allowed = allowed_tour_times(case, unit)
     return all(start.tzinfo is not None and start in allowed for start in offered)

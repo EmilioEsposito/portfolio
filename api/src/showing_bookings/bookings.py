@@ -274,7 +274,7 @@ async def unit_page(unit: str, *, now: datetime, for_a_place: bool = False) -> U
     if not for_a_place:
         try:
             found = await open_times.offers_for_unit(listing.unit, now=now)
-        except (LookupError, RentalDataInvalid):
+        except LookupError, RentalDataInvalid:
             raise Refused(404, "unknown_unit", UNIT_NOT_OPEN) from None
         offers = found.offers
     confirmations = wording.confirmations_for(listing)
@@ -381,7 +381,7 @@ class _Checked:
 def _parse_start(value: str) -> datetime | None:
     try:
         moment = datetime.fromisoformat(value.strip())
-    except (ValueError, AttributeError):
+    except ValueError, AttributeError:
         return None
     return moment if moment.tzinfo is not None else None
 

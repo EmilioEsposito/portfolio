@@ -1,16 +1,24 @@
 # Development guide
 
 Run commands from the repository root unless noted. Before installing dependencies
-in an older environment, follow [trust setup](PYTHON_TRUST.md). Use Node from [`.nvmrc`](../.nvmrc), the pnpm version pinned in `package.json`, Python **3.11**, [uv](https://docs.astral.sh/uv/), and a development PostgreSQL database. Docker Compose can provide PostgreSQL locally.
+in an older environment, follow [trust setup](PYTHON_TRUST.md). Use Node from [`.nvmrc`](../.nvmrc), the pnpm version pinned in `package.json`, Python **3.14**, [uv](https://docs.astral.sh/uv/), and a development PostgreSQL database. Docker Compose can provide PostgreSQL locally.
 
 ### Install and configure
 
 ```bash
 git clone https://github.com/EmilioEsposito/portfolio.git
 cd portfolio
+nvm install
+# With a user-managed Node install, install the verified pnpm pin if needed.
+node scripts/install-pnpm.cjs
 pnpm install --frozen-lockfile
-uv sync --frozen -p 3.11
+uv sync --locked
 ```
+
+For an existing checkout, deactivate the old virtual environment and run
+`uv sync --locked` again. uv rebuilds an incompatible `.venv` with Python 3.14.
+Run `uv sync --project apps/sernia_mcp --locked` for the standalone MCP environment.
+Confirm the local interpreter with `uv run --locked python --version`.
 
 For macOS, set up [1Password startup](../scripts/README.md#local-1password-startup)
 once in your primary checkout. New worktrees inherit that preference. Other

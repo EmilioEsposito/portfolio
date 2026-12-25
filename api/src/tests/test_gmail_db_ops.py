@@ -25,7 +25,7 @@ from api.src.google.pubsub.routes import process_gmail_notification
 # Test helper for creating database sessions
 # (moved with the tests from api/src/google/gmail/db_ops.py)
 @asynccontextmanager
-async def get_test_session() -> AsyncGenerator[AsyncSession, None]:
+async def get_test_session() -> AsyncGenerator[AsyncSession]:
     """Create a database session specifically for testing"""
     async with AsyncSessionFactory() as session:
         try:

@@ -248,11 +248,8 @@ async def _worker(previous):
 
     import conftest  # noqa: F401  # the root suite's dummy service credentials
 
-    # The general agent loads Quo's public schema at import. Keep the
-    # worker independent of the network even during application startup.
-    schema = {"openapi": "3.1.0", "info": {"title": "test", "version": "1"}, "paths": {}}
-    spec = httpx.Response(200, request=httpx.Request("GET", "https://spec.test"), json=schema)
-    with patch.object(httpx, "get", return_value=spec):
+    # A fresh worker must start without downloading a vendor schema.
+    with patch.object(httpx, "get", side_effect=AssertionError("Unexpected GET during startup")):
         from api.index import app
 
     from api.src.database.database import engine

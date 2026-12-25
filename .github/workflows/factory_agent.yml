@@ -52,11 +52,11 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
-          version: "0.13.4"
+          version: "0.13.9"
           enable-cache: false
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version-file: .python-version
       - name: Bootstrap trusted tooling
         run: |
           sudo apt-get update && sudo apt-get install -y ca-certificates

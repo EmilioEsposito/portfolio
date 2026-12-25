@@ -16,7 +16,7 @@ def main() -> int:
         return 1
     try:
         value = ast.literal_eval(data.decode())
-    except (SyntaxError, ValueError, TypeError):
+    except SyntaxError, ValueError, TypeError:
         result = data  # Preserve non-literal text.
     else:
         result = json.dumps(value, default=str).encode()

@@ -205,7 +205,7 @@ class GoogleCalendar:
             else:
                 try:
                     read[calendar_id] = _blocks(entry.get("busy"), start, end)
-                except (KeyError, TypeError, ValueError):
+                except KeyError, TypeError, ValueError:
                     unreadable[calendar_id] = "Google's answer for this calendar could not be read."
         return read, unreadable
 

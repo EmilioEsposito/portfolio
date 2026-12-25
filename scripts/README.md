@@ -1,7 +1,7 @@
 # Development configuration
 
 Run `pnpm dev` (web), `pnpm fastapi-dev` (API), or `pnpm dev-with-fastapi`
-(both) after `uv sync --frozen` and `pnpm install --frozen-lockfile`.
+(both) after `uv sync --locked` and `pnpm install --frozen-lockfile`.
 Use `config:check` to see required names and status without starting a server.
 
 ```sh
@@ -25,7 +25,12 @@ the service allowlist (`--source local`). Neither mode reads or copies dotenv fi
 per checkout. The React Router server can use private keys. Keep secrets out of
 `VITE_*` variables and data returned to the browser.
 
-**Cloud development.** [Configured Codex Cloud tasks](#codex-cloud-1password-startup)
+**Cloud development.** In fresh Cloud shells, use `./scripts/worktree-run.sh`
+for Node and pnpm commands, for example `./scripts/worktree-run.sh pnpm build`.
+The wrapper selects the tools installed by setup for that command and its
+children. `scripts/check.sh` does this automatically.
+
+[Configured Codex Cloud tasks](#codex-cloud-1password-startup)
 use the same development Environments as macOS. Unconfigured Codex Cloud and
 Claude remote sessions use Railway's **development** environment for the
 selected service. The launcher stops if it cannot resolve that target.
@@ -80,11 +85,17 @@ Railway or inherited application credentials. Use the existing checkout and the 
 Postgres database. Only `PORTFOLIO_DATABASE_URL` can override it, and only
 with a loopback URL. The API defaults to port 8100 in this mode.
 
+The locked reader uses its own Python 3.13 interpreter because its SDK publishes wheels
+through 3.13. The application runs on Python 3.14. Let uv select each interpreter.
 Prepare the dependencies in [Cloud setup](../.codex/setup.sh). Allow the SDK
-to reach 1Password on restricted networks. Save the configuration and verify
-in a fresh task with `pnpm config:check` and `pnpm config:check mcp`. Confirm
-each source reports `1password`, then run `pnpm dev-with-fastapi` or
-`pnpm mcp-dev`. Recheck both network policies before retiring legacy access.
+to reach 1Password on restricted networks.
+
+After saving the configuration, verify both sources report `1password` with
+`./scripts/worktree-run.sh pnpm config:check` and
+`./scripts/worktree-run.sh pnpm config:check mcp`. Launch with
+`./scripts/worktree-run.sh pnpm dev-with-fastapi` or
+`./scripts/worktree-run.sh pnpm mcp-dev`. Recheck both network policies before
+retiring legacy access.
 To roll back, remove both bindings from that configuration while its previous
 Railway access is still available.
 

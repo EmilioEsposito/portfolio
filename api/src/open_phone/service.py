@@ -8,6 +8,7 @@ import requests
 from fastapi import HTTPException
 from sernia_mcp.clients import quo as contacts
 from sernia_mcp.clients.quo import invalidate_contact_cache as invalidate_contact_cache
+from sernia_mcp.clients.tls import observe_tls, report_certificate_failure
 from sqlalchemy import select
 
 from api.src.contact.models import Contact
@@ -60,8 +61,9 @@ async def get_ai_phone_number() -> str | None:
                 "detection and the circular-trigger guard are degraded",
                 data_keys=sorted(data.keys()),
             )
-    except Exception:
-        logfire.exception("failed to look up AI phone number")
+    except Exception as exc:
+        if not report_certificate_failure("quo", exc):
+            logfire.exception("failed to look up AI phone number")
     return None
 
 
@@ -202,12 +204,13 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
 
         # Check if contact already exists in OpenPhone before creating
         external_id = data["externalId"]
-        lookup_response = requests.get(
-            "https://api.openphone.com/v1/contacts",
-            headers=headers,
-            params={"externalIds": [external_id]},
-            timeout=15,
-        )
+        with observe_tls("quo"):
+            lookup_response = requests.get(
+                "https://api.openphone.com/v1/contacts",
+                headers=headers,
+                params={"externalIds": [external_id]},
+                timeout=15,
+            )
         lookup_results = lookup_response.json().get("data", [])
 
         if lookup_results:
@@ -215,12 +218,13 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
             if len(lookup_results) > 1:
                 logfire.warn(f"Multiple contacts found for the same externalId: {external_id}")
             contact.openphone_contact_id = lookup_results[0]["id"]
-            patch_response = requests.patch(
-                f"https://api.openphone.com/v1/contacts/{contact.openphone_contact_id}",
-                headers=headers,
-                json=data,
-                timeout=15,
-            )
+            with observe_tls("quo"):
+                patch_response = requests.patch(
+                    f"https://api.openphone.com/v1/contacts/{contact.openphone_contact_id}",
+                    headers=headers,
+                    json=data,
+                    timeout=15,
+                )
             contact.openphone_json = patch_response.json()["data"]
             if patch_response.status_code == 200:
                 final_response = patch_response
@@ -229,9 +233,10 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
                 final_response = patch_response
         else:
             # Contact doesn't exist — create it
-            response = requests.post(
-                "https://api.openphone.com/v1/contacts", headers=headers, json=data, timeout=15
-            )
+            with observe_tls("quo"):
+                response = requests.post(
+                    "https://api.openphone.com/v1/contacts", headers=headers, json=data, timeout=15
+                )
             if response.status_code == 201:
                 contact.openphone_contact_id = response.json()["data"]["id"]
                 contact.openphone_json = response.json()["data"]
@@ -277,7 +282,8 @@ async def get_contacts_by_external_ids(
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
-        logfire.error(f"Error fetching contacts: {str(e)}")
+        if not report_certificate_failure("quo", e):
+            logfire.error(f"Error fetching contacts: {str(e)}")
         raise
 
 

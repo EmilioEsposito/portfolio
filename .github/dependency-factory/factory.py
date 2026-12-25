@@ -1023,7 +1023,7 @@ def stuck(plan: dict, update: Path) -> list[str]:
     """Packages the resolve job refused for a reason that waiting will not fix."""
     try:
         refused = json.loads((update / "result.json").read_text())["refused"]
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return []
     names = {entry["package"] for entry in refused if not entry["waiting"]}
     return [unit_id(unit) for unit in plan["routine"] if unit_id(unit) in names]

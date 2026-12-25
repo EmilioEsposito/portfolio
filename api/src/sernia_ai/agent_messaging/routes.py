@@ -60,7 +60,7 @@ async def status(user: SerniaUser = Depends(_get_sernia_user), refresh: bool = F
                 raise Unavailable()
             state["name"] = profile["agent_name"]
             active = active and profile["status"] == "ready"
-        except (Unavailable, KeyError):
+        except Unavailable, KeyError:
             active = False
             state["issue"] = (
                 "Could not verify access. Refresh to try again. If you unlinked this agent "
@@ -122,7 +122,7 @@ async def finish(request: Request) -> Response:
         )
         await worker.schedule()
         result = "linked"
-    except (Unavailable, ValueError, KeyError, SQLAlchemyError):
+    except Unavailable, ValueError, KeyError, SQLAlchemyError:
         pass
     response = RedirectResponse(
         api.config.site + "/team/settings?agent_messaging=" + result,
@@ -140,7 +140,7 @@ async def renew(api: Client = Depends(admin)) -> dict:
     try:
         await api.subscribe()
         await worker.schedule()
-    except (Unavailable, KeyError):
+    except Unavailable, KeyError:
         raise HTTPException(409, "Check the server callback or reconnect the service.") from None
     return {"ok": True}
 

@@ -108,7 +108,7 @@ async def create_task(body: CreateTask, user: SerniaUser):
         task = await sources.clickup_create(body.list_id, body.title, body.description)
     except sources.NotFound:
         raise HTTPException(422, "Choose a team ClickUp list.") from None
-    except (httpx.HTTPError, sources.Unavailable):
+    except httpx.HTTPError, sources.Unavailable:
         logfire.exception("team tasks: ClickUp creation failed", list_id=body.list_id)
         raise HTTPException(
             502, "Could not confirm creation. Check ClickUp before trying again."
@@ -133,7 +133,7 @@ async def set_status(source: Source, task_id: str, body: StatusChange, user: Ser
         task = await sources.WRITERS[source](task_id, body.completed, body.restore)
     except sources.NotFound:
         raise HTTPException(404, "That task is no longer there. Reload the list.") from None
-    except (httpx.HTTPError, sources.Unavailable):
+    except httpx.HTTPError, sources.Unavailable:
         logfire.exception("team tasks: status change failed", source=source, task_id=task_id)
         raise HTTPException(502, f"{NAMES[source]} did not take the change. Try again.") from None
     task.mine = not task.assignee_emails.isdisjoint(verified_emails(user))

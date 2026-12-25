@@ -158,7 +158,7 @@ async def resume_general_decision(
                 {"tool_call_id": d.tool_call_id, "approved": d.approved} for d in decisions
             ],
         }
-    except (HTTPException, ValueError):
+    except HTTPException, ValueError:
         raise
     except Exception as error:
         await save_failed_run(

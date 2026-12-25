@@ -27,7 +27,7 @@ def _timestamp_ms_to_datetime(timestamp_ms: int | None) -> datetime | None:
         # Convert milliseconds to seconds
         timestamp_sec = timestamp_ms / 1000.0
         return datetime.fromtimestamp(timestamp_sec, tz=UTC).replace(tzinfo=None)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         logfire.warn(f"Could not convert timestamp: {timestamp_ms}")
         return None
 

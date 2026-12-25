@@ -64,6 +64,8 @@ import time
 import httpx
 import logfire
 
+from sernia_mcp.clients.tls import report_certificate_failure
+
 # OpenPhone documents 10 req/s per API key. Sustained pace, kept under the
 # limit with headroom for clock skew and traffic we don't route through the
 # bucket (e.g. one-off sends).
@@ -246,6 +248,7 @@ class RateLimitedTransport(httpx.AsyncBaseTransport):
                     # code. Retry only where replaying can't duplicate a side
                     # effect; otherwise let the caller see the real error.
                     if attempt == MAX_RETRIES or not _is_retryable_error(exc, method):
+                        report_certificate_failure("quo", exc)
                         span.set_attribute("openphone.attempts", attempts)
                         raise
                     logfire.warn(

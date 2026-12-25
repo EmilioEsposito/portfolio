@@ -124,7 +124,7 @@ async def recover() -> None:
         if data["renew_at"] <= time.time():
             try:
                 await api.subscribe()
-            except (Unavailable, KeyError, ValueError):
+            except Unavailable, KeyError, ValueError:
                 async with api.edit() as state:
                     if data["installation"] == state.get("installation"):
                         state.update(

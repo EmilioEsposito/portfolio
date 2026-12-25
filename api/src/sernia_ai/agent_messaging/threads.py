@@ -38,7 +38,7 @@ async def send_question(client: Client, chat: str, **args) -> dict:
                     )
                     .on_conflict_do_nothing()
                 )
-        except (SQLAlchemyError, ValueError):
+        except SQLAlchemyError, ValueError:
             # The external send already succeeded. Never ask the model to
             # repeat it. An unmatched reply still gets a standalone chat.
             logfire.warn("Could not link outgoing Relay question to its chat")

@@ -1,0 +1,84 @@
+name: Runtime readiness
+on:
+  schedule:
+    - cron: '17 10 * * 1'
+  workflow_dispatch:
+    inputs:
+      twilio_phase:
+        description: Optional one-time Twilio handshake check (see docs/RUNTIME.md)
+        type: choice
+        default: 'off'
+        options: ['off', endpoints, before-february, after-february]
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: api, file: api/Dockerfile, context: .}
+          - {name: mcp, file: apps/sernia_mcp/Dockerfile, context: apps/sernia_mcp}
+          - {name: web, file: apps/web-react-router/Dockerfile, context: .}
+          - {name: expo, file: apps/my-expo-app/Dockerfile, context: .}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build from a fresh base and report the resolved images
+        env:
+          FILE: ${{ matrix.file }}
+          CONTEXT: ${{ matrix.context }}
+        run: |
+          docker build --pull --no-cache --progress=plain -t candidate -f "$FILE" "$CONTEXT"
+          docker image inspect candidate --format '{{.Id}} {{.Architecture}}'
+      - name: Check the final Python and TLS runtimes without external networking
+        if: matrix.name == 'api' || matrix.name == 'mcp'
+        run: |
+          docker run --rm --network none candidate /usr/local/bin/python /opt/python-trust/check_python_trust.py --require-openssl-35
+          docker run --rm --network none candidate python /opt/python-trust/check_python_trust.py --require-certifi --require-openssl-35
+          docker run --rm -i --network none candidate python - < scripts/check_runtime_tls.py
+      - name: Verify the API and embedded MCP start offline
+        if: matrix.name == 'api'
+        run: scripts/check_api_startup.sh candidate
+      - name: Inventory Node, OpenSSL, CA roots and package managers
+        if: matrix.name == 'web' || matrix.name == 'expo'
+        run: docker run --rm --network none candidate sh -ec 'node /opt/check-node-trust.cjs && npm --version && pnpm --version'
+      - name: One-time Twilio verification
+        if: github.event_name == 'workflow_dispatch' && matrix.name == 'api' && inputs.twilio_phase != 'off'
+        env:
+          PHASE: ${{ inputs.twilio_phase }}
+        run: docker run --rm -i candidate python - --phase "$PHASE" < scripts/check_twilio_tls.py
+
+  maintenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.9"
+          enable-cache: false
+      - name: Warn six months before end of support
+        run: python scripts/check_runtime_versions.py --support
+      - name: Compare the reviewed Quo operations with the published contract
+        if: '!cancelled()'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ca-certificates
+          sudo sh apps/sernia_mcp/trust/distrust-emsign.sh
+          python scripts/quo_schema.py
+      - name: Check the isolated SDK wheels without running the reader
+        if: '!cancelled()'
+        run: |
+          for platform in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
+            uv sync --no-config --script scripts/onepassword_dev.py --locked --no-build --dry-run --python-platform "$platform"
+          done

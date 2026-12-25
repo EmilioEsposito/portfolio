@@ -56,7 +56,7 @@ def _save_fixture(filename: str, content: str) -> None:
     if filename.endswith(".json"):
         try:
             content = json.dumps(json.loads(content), indent=4, ensure_ascii=False)
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             pass
     (FIXTURES_DIR / filename).write_text(content, encoding="utf-8")
 

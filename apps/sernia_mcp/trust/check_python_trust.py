@@ -84,8 +84,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-uv", action="store_true")
     parser.add_argument("--require-certifi", action="store_true")
+    parser.add_argument("--require-openssl-35", action="store_true")
     args = parser.parse_args()
     print(f"Python: {sys.version.split()[0]} ({sys.executable})")
+    print(f"TLS: {ssl.OPENSSL_VERSION}")
+    if args.require_openssl_35 and ssl.OPENSSL_VERSION_INFO < (3, 5):
+        raise ValueError("The deployed Python interpreter requires OpenSSL 3.5 or newer")
     check_default_trust()
     for name in ("certifi", "pip", "httplib2"):
         if importlib.util.find_spec(name) is None:
@@ -117,7 +121,7 @@ def main() -> None:
             check_bundle(os.environ[variable], f"{variable} override", private_path=True)
     if shutil.which("uv"):
         installed = subprocess.check_output(["uv", "--version"], text=True).split()[1]
-        require_version("uv", installed, "0.13.4")
+        require_version("uv", installed, "0.13.9")
     elif args.require_uv:
         raise ValueError("uv is missing")
     else:

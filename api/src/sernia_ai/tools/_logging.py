@@ -61,7 +61,7 @@ def _call_fingerprint(tool_name: str, tool_args: dict[str, Any]) -> str:
     """Stable hash of a tool call's name + arguments."""
     try:
         payload = json.dumps(tool_args, sort_keys=True, default=str)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         payload = repr(tool_args)
     return hashlib.sha256(f"{tool_name}:{payload}".encode()).hexdigest()
 

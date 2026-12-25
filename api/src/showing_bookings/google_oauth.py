@@ -304,7 +304,7 @@ def _id_claims(id_token: object, client_id: str) -> tuple[str, str]:
     try:
         payload = id_token.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    except (IndexError, ValueError):
+    except IndexError, ValueError:
         raise unreadable from None
     if not isinstance(claims, dict):
         raise unreadable

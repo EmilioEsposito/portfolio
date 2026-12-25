@@ -34,7 +34,7 @@ async def draft_reply(message: str, thread: dict | None, *, same_owner: bool = F
     if same_owner is True:
         try:
             memory = long_term_memory(WORKSPACE_PATH)
-        except (OSError, UnicodeError):
+        except OSError, UnicodeError:
             # A missing or unreadable workspace should not strand an incoming request.
             pass
     rules = (

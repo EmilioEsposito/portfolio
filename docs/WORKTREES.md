@@ -32,7 +32,7 @@ No editor is launched and no workspace file is modified.
 Run the offline trust checks in [PYTHON_TRUST.md](PYTHON_TRUST.md) before provisioning.
 Old installers or custom CA bundles fail closed before dependency downloads.
 
-- macOS or Linux, Git, Python 3.11.5+, `uv` **0.13.4+**, Node **22.23.4+**, and the pnpm version pinned in `package.json`.
+- macOS or Linux, Git, Python 3.14, `uv` **0.13.9+**, Node from [`.nvmrc`](../.nvmrc) or a newer stable release, and the pnpm version pinned in `package.json`.
   The create/provision/test wrappers automatically select the installed `.nvmrc` Node version
   through nvm when the inherited Node is too old. They change only the child process environment,
   never the global nvm default. If the pinned Node version is absent, run `nvm install` from the checkout first.
@@ -40,7 +40,7 @@ Old installers or custom CA bundles fail closed before dependency downloads.
   standard user uv/pnpm directories. When macOS selects Apple/Xcode Python, setup uses
   the installed Homebrew Python for the bootstrap trust check. Child processes use
   Homebrew's CA file by default and respect an explicit `SSL_CERT_FILE`. Setup checks
-  the installed Python 3.11 environment before running migrations.
+  the installed Python 3.14 environment before running migrations.
 - Docker Desktop / Docker Compose for the existing `portfolio-postgres` service, or that local
   Postgres already running. PostgreSQL client tools (`psql`, `pg_dump`, `pg_restore`) must be on PATH
   and at least as new as the local server (currently PostgreSQL 17).
@@ -183,7 +183,7 @@ be deleted separately after review.
   [a different value in each environment](../api/src/utils/README.md). A check
   asking for a local-only variable indicates an older revision. If the names are current, verify that provisioning finished. Restart the
   launcher to pick up changes to development settings.
-- **Node version error:** run `nvm install` if Node 22 is missing. Lifecycle wrappers and Codex actions
+- **Node version error:** run `nvm install` if Node 26 is missing. Lifecycle wrappers and Codex actions
   activate installed Node automatically; for other pnpm commands, use `nvm use` or prefix them with
   `./scripts/worktree-run.sh`.
 - **Install/migration failure:** setup prints the private log path. Inspect it locally without

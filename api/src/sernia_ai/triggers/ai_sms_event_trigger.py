@@ -38,6 +38,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from sernia_mcp.clients.tls import report_certificate_failure
 from sernia_mcp.core.quo.recipients import is_internal_sms_contact
 
 from api.src.agent_conversations.identity import TRIGGER_BOT_ID
@@ -285,8 +286,9 @@ async def _fetch_sms_thread(
             resp.raise_for_status()
             messages = resp.json().get("data", [])
             return _sms_to_model_messages(messages)
-    except Exception:
-        logfire.exception("ai_sms_event: failed to fetch SMS thread", from_phone=from_phone)
+    except Exception as exc:
+        if not report_certificate_failure("quo", exc):
+            logfire.exception("ai_sms_event: failed to fetch SMS thread", from_phone=from_phone)
         return []
 
 
@@ -296,7 +298,7 @@ def _parse_timestamp(raw: str | None) -> datetime | None:
         return None
     try:
         return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
+    except ValueError, AttributeError:
         return None
 
 
