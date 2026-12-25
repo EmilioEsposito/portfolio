@@ -22,7 +22,7 @@ Listings and showings use the same typed Python handlers as the standalone
 client's HTTP endpoints. Every operation, including a confirmation, checks the
 upstream Clerk OAuth token and client, verified team address and the same
 validation and review rules. The endpoints remain available for the standalone
-service. The API initializes the workspace, and both callers share a Git lock,
+service. The API binds the Postgres knowledge service. Both callers share the
 Quo contact cache, request budget and Gmail draft formatter. After a deployment
 check both the API and MCP hosts. Either can fail independently.
 
@@ -41,7 +41,9 @@ and the synthetic test below work without registering a callback.
 Run `./scripts/worktree-test.sh -q api/src/tests/test_sernia_mcp_*.py`.
 The rolling restart test enables the host in two fresh workers, signs in a
 synthetic client and checks the in-process selection against the HTTP catalog.
-It writes test memory through HTTP and edits it through the team agent. It also
+In local filesystem mode it shares a synthetic workspace across both transports.
+The database-mode tests in `test_knowledge_runtime.py` verify that MCP and
+chat can only create drafts and that private material is excluded. It also
 leaves email and internal contact cards pending, restarts, rotates the grant,
 rejects both cards and checks replay attempts. Clerk and outbound providers
 are simulated. No live business data is required.
@@ -64,7 +66,8 @@ are simulated. No live business data is required.
   the existing client, secret and callback. Keep the team domain restricted
   to `serniacapital.com`. Development bearer tokens and auth bypass are
   rejected. The API owns the MCP client and routing settings directly.
-  Keep the delegated mailbox, Quo lines, ClickUp workspace, Google credentials
-  and Git identity aligned with the API workspace.
+  Keep the delegated mailbox, Quo lines, ClickUp workspace and Google credentials
+  aligned with the API. Changes to playbooks or instructions are published
+  in Team Knowledge. There is no hosted Git synchronization.
 - Use [current Postgres state for rollback](STORAGE.md#production-rollback).
   The old standalone production volume has been deleted.

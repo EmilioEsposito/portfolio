@@ -150,6 +150,14 @@ def with_mcp_host(api: FastAPI, workspace: Path) -> ASGIApp:
         base_url=config.SERNIA_MCP_BASE_URL,
         client_secret=os.environ[_AUTH + "CLIENT_SECRET"],
     )
+    from api.src.sernia_ai.knowledge import database_knowledge
+
+    if database_knowledge():
+        from sernia_mcp.core import knowledge_backend
+
+        from api.src.sernia_mcp_host.knowledge import TeamKnowledge
+
+        knowledge_backend.store = TeamKnowledge()
     install_operations()
     from sernia_mcp.app import app as mcp_app
 

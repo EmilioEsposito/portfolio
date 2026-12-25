@@ -12,6 +12,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     UserPromptPart,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.src.agent_conversations.identity import AGENT_NAME, TRIGGER_BOT_ID
 from api.src.agent_conversations.models import AgentConversation, save_agent_conversation
@@ -23,6 +24,7 @@ from api.src.sernia_ai.agent_messaging.threads import receive_answer
 from api.src.sernia_ai.agent_messaging.tools import recipient, review_details
 from api.src.sernia_ai.config import WORKSPACE_PATH
 from api.src.sernia_ai.instructions import long_term_memory
+from api.src.sernia_ai.knowledge import database_knowledge, instructions
 from api.src.sernia_ai.model_config import resolve_active_run_kwargs
 from api.src.utils.automation import is_sernia_ai_enabled
 
@@ -33,8 +35,10 @@ async def draft_reply(message: str, thread: dict | None, *, same_owner: bool = F
     memory = ""
     if same_owner is True:
         try:
-            memory = long_term_memory(WORKSPACE_PATH)
-        except OSError, UnicodeError:
+            memory = (
+                await instructions() if database_knowledge() else long_term_memory(WORKSPACE_PATH)
+            )
+        except OSError, UnicodeError, SQLAlchemyError:
             # A missing or unreadable workspace should not strand an incoming request.
             pass
     rules = (

@@ -664,14 +664,12 @@ async def test_notifications_create_at_most_one_review_and_final_messages_do_not
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ownership", [True, False, None, "true"])
-async def test_memory_is_only_used_for_verified_owned_requests(
-    api, monkeypatch, tmp_path, ownership
-):
+async def test_memory_is_only_used_for_verified_owned_requests(api, monkeypatch, ownership):
     active = await link(api)
-    monkeypatch.setattr(inbox, "WORKSPACE_PATH", tmp_path)
-    (tmp_path / "MEMORY.md").write_text(
-        "Pine Station has four platforms. Private note for reviewers."
+    published = AsyncMock(
+        return_value="Pine Station has four platforms. Private note for reviewers."
     )
+    monkeypatch.setattr(inbox, "instructions", published)
     monkeypatch.setattr(inbox, "is_sernia_ai_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(inbox, "notify_pending_approval", AsyncMock())
     seen = []
@@ -700,6 +698,7 @@ async def test_memory_is_only_used_for_verified_owned_requests(
         await inbox.process_message(api, active["installation"], conversation, msg)
         assert len(seen) == 1
         history, instructions, available_tools = seen[0]
+        assert published.await_count == int(ownership is True)
         assert ("Pine Station" in instructions) is (ownership is True)
         assert "same_owner=true" in history and not available_tools
         async with AsyncSessionFactory() as db:
