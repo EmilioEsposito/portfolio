@@ -323,6 +323,8 @@ async def _fetch_one_to_one_thread(
     phone_number: str,
     max_results: int,
     phone_number_id: str = QUO_SHARED_EXTERNAL_PHONE_ID,
+    *,
+    on_messages: Callable[[list[dict], bool], None] | None = None,
 ) -> tuple[list[dict], list[dict]] | str:
     """Fetch SMS + call list for a single phone (1:1 thread).
 
@@ -351,6 +353,8 @@ async def _fetch_one_to_one_thread(
     except httpx.HTTPError as exc:
         return f"Error fetching thread for {phone_number}: {exc}"
 
+    if on_messages:
+        on_messages(msg_data.get("data", []), bool(msg_data.get("nextPageToken")))
     return msg_data.get("data", []), call_data.get("data", [])
 
 
@@ -517,6 +521,10 @@ class QuoThreads:
     events: Callable[[str, int], Awaitable[list[dict]]] | None = None
     trace_context: Callable[[], AbstractContextManager] = nullcontext
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    # Only the application can supply page observers. Never infer completeness
+    # or delivery times by parsing user-controlled snippets.
+    on_listing: Callable[[bool], None] | None = None
+    on_messages: Callable[[list[dict], bool], None] | None = None
 
     @property
     def partial_history_notice(self) -> str:
@@ -603,6 +611,9 @@ class QuoThreads:
                 raise ExternalServiceError(f"Quo API error: {exc}") from exc
 
             data = resp.json()
+            if self.on_listing and not isinstance(data.get("data"), list):
+                self.on_listing(False)
+                return "Invalid conversation list returned by Quo."
             for conv in data.get("data", []):
                 if not _is_done_conversation(conv):
                     active.append(conv)
@@ -615,6 +626,8 @@ class QuoThreads:
         active.sort(key=lambda c: c.get("lastActivityAt", ""), reverse=True)
         conversations = active[:max_results]
 
+        if self.on_listing:
+            self.on_listing(not page_token and len(conversations) == len(active))
         if not conversations:
             return "No active conversation threads found."
 
@@ -787,7 +800,9 @@ class QuoThreads:
             phone_id = {"team": self.team_line, "ai": self.ai_line}.get(
                 inbox
             ) or self._thread_phone_id(contacts, only_phone)
-            result = await _fetch_one_to_one_thread(client, only_phone, max_results, phone_id)
+            result = await _fetch_one_to_one_thread(
+                client, only_phone, max_results, phone_id, on_messages=self.on_messages
+            )
             if isinstance(result, str):
                 if self.events is not None:
                     return result

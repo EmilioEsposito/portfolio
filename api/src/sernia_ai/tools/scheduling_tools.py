@@ -20,6 +20,7 @@ from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
 from api.src.open_phone.service import invalidate_contact_cache
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.inbox_policy import review_sms
+from api.src.sernia_ai.scheduled_state.delivery import queue_hold, transition
 from api.src.sernia_ai.tools.google_tools import resolve_email_routing
 from api.src.sernia_ai.tools.quo_tools import (
     _build_quo_client,
@@ -101,9 +102,12 @@ async def _execute_scheduled_sms(
     context: str = "",
     job_id: str = "",
     send_at: datetime | None = None,
+    scheduled_attempt: tuple[str, str] | None = None,
 ) -> None:
     """Execute a scheduled SMS. Called by APScheduler at run_date."""
     if not _may_start(job_id, send_at, f"text to {phone}: {message}"):
+        return
+    if scheduled_attempt and not await transition(scheduled_attempt, "queued", "uncertain"):
         return
     client = _build_quo_client()
     try:
@@ -116,6 +120,8 @@ async def _execute_scheduled_sms(
             conversation_id="scheduled",
             tool_name="scheduled_sms",
         )
+        if scheduled_attempt and not isinstance(result, str):
+            await transition(scheduled_attempt, "uncertain", "accepted")
         logfire.info("scheduled SMS executed", phone=phone, result=result)
 
         if context and not isinstance(result, str):
@@ -136,9 +142,12 @@ async def _execute_scheduled_email(
     thread_kwargs: dict | None = None,
     job_id: str = "",
     send_at: datetime | None = None,
+    scheduled_attempt: tuple[str, str] | None = None,
 ) -> None:
     """Execute a scheduled email. Called by APScheduler at run_date."""
     if not _may_start(job_id, send_at, f"email to {to_str}: {subject}\n\n{body}"):
+        return
+    if scheduled_attempt and not await transition(scheduled_attempt, "queued", "uncertain"):
         return
     from api.src.google.common.service_account_auth import get_delegated_credentials
     from api.src.google.gmail.service import send_email as gmail_send_email
@@ -155,6 +164,8 @@ async def _execute_scheduled_email(
         credentials=credentials,
         **(thread_kwargs or {}),
     )
+    if scheduled_attempt and result.get("id"):
+        await transition(scheduled_attempt, "uncertain", "accepted")
     logfire.info("scheduled email sent", to=to_str, result_id=result.get("id"))
 
 
@@ -171,6 +182,7 @@ async def schedule_sms(
     send_at: datetime,
     timezone: str = "America/New_York",
     context: str = "",
+    scheduled_item_key: str = "",
 ) -> str:
     """Schedule an SMS for future delivery (one-time, non-recurring).
 
@@ -225,6 +237,7 @@ async def schedule_sms(
             "context": context,
             "job_id": job_id,
             "send_at": aware_dt,
+            **await queue_hold(ctx),
         },
         trigger="date",
         run_date=aware_dt,
@@ -257,6 +270,7 @@ async def schedule_email(
     send_at: datetime,
     timezone: str = "America/New_York",
     reply_to_message_id: str = "",
+    scheduled_item_key: str = "",
 ) -> str:
     """Schedule an email for future delivery (one-time, non-recurring).
 
@@ -316,6 +330,7 @@ async def schedule_email(
         "sender_display": routing.sender_display,
         "job_id": job_id,
         "send_at": aware_dt,
+        **await queue_hold(ctx),
     }
     if thread_kwargs:
         job_kwargs["thread_kwargs"] = thread_kwargs
@@ -413,7 +428,10 @@ async def cancel_scheduled_message(
 
     scheduler = get_scheduler()
     try:
+        job = scheduler.get_job(job_id)
         scheduler.remove_job(job_id)
+        if job and (owner := job.kwargs.get("scheduled_attempt")):
+            await transition(owner, "queued", "closed")
     except JobLookupError:
         return f"Job {job_id} not found. It may have already been sent or canceled."
 

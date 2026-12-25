@@ -50,6 +50,7 @@ from api.src.sernia_ai.instructions import (
 )
 from api.src.sernia_ai.lead_policy import SKILL_NAME as LEAD_POLICY_SKILL_NAME
 from api.src.sernia_ai.lead_policy import lead_policy_skill
+from api.src.sernia_ai.scheduled_state import scheduled_tools
 from api.src.sernia_ai.sub_agents import compact_history, summarize_tool_results
 from api.src.sernia_ai.tools._logging import ErrorLoggingToolset
 from api.src.sernia_ai.tools.clickup_tools import clickup_toolset
@@ -268,6 +269,7 @@ sernia_agent = Agent(
         ErrorLoggingToolset(scheduling_toolset, name="scheduling"),
         ErrorLoggingToolset(templated_message_toolset, name="templated_messages"),
         ErrorLoggingToolset(escalation_toolset.prefixed("emergency"), name="emergency"),
+        ErrorLoggingToolset(scheduled_tools, name="scheduled_check"),
         ErrorLoggingToolset(code_toolset, name="code"),
         ErrorLoggingToolset(duckdb_toolset, name="duckdb"),
     ],

@@ -28,6 +28,7 @@ exposed at module level for reuse by scheduling tools.
 import json
 import os
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -80,6 +81,7 @@ from api.src.sernia_ai.config import (
 )
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.inbox_policy import review_sms
+from api.src.sernia_ai.scheduled_state.delivery import receipt
 from api.src.sernia_ai.tools._logging import log_tool_error
 from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils import team_links
@@ -205,7 +207,10 @@ async def deliver_sms(
     )
     try:
         if ctx is not None:
-            return await call_tool(ctx, delivery.quo_send_sms, to_phone=phone, message=message)
+            sent = await call_tool(ctx, delivery.quo_send_sms, to_phone=phone, message=message)
+            if isinstance(sent, SmsResult):
+                await receipt(ctx)
+            return sent
         # Scheduled and bulk operations own their routing, gates and timing.
         return await delivery.quo_send_sms(phone, message)
     except (ExternalServiceError, ValidationError) as error:
@@ -637,6 +642,7 @@ def _build_quo_toolset():
         message: str,
         context: str = "",
         include_chat_link: bool = False,
+        scheduled_item_key: str = "",
     ) -> str:
         """Send an SMS to one Quo contact, or a GROUP text to several.
 
@@ -979,12 +985,25 @@ def _build_quo_toolset():
                 this many days. Omit for all active threads (matches Quo inbox);
                 set it for scheduled checks to exclude dormant threads.
         """
-        return await call_tool(
+        reads = _thread_reads(client)
+        sweep = getattr(ctx.deps, "scheduled_sweep", None) if ctx else None
+        covered = []
+        if sweep and (updated_after_days is None or updated_after_days >= 7):
+            if sweep.previous and updated_after_days is not None:
+                gap = (sweep.started_at - sweep.previous).days + 1
+                updated_after_days = max(gap, updated_after_days)
+            reads = replace(reads, on_listing=covered.append)
+        result = await call_tool(
             ctx,
-            _thread_reads(client).quo_list_active_sms_threads,
+            reads.quo_list_active_sms_threads,
             max_results=max_results,
             updated_after_days=updated_after_days,
         )
+        if covered == [True]:
+            sweep.threads = True
+        if covered == [False]:
+            return "Partial listing. Check the missing range before concluding.\n" + result
+        return result
 
     # ------------------------------------------------------------------
     # get_thread_messages — enriched listMessages for a phone number
@@ -1050,13 +1069,24 @@ def _build_quo_toolset():
                 (default 20 messages + 20 calls). Capped at 100 — OpenPhone's
                 per-page limit; higher values are clamped to 100.
         """
-        return await call_tool(
+        reads = _thread_reads(client)
+        sweep = getattr(ctx.deps, "scheduled_sweep", None) if ctx else None
+        history = []
+        if sweep and phone_number == sweep.sources.get("task_phone") and inbox == "ai":
+            reads = replace(
+                reads, on_messages=lambda rows, partial: history.append((rows, partial))
+            )
+            max_results = 100
+        result = await call_tool(
             ctx,
-            _thread_reads(client).quo_get_thread_messages,
+            reads.quo_get_thread_messages,
             phone_number=phone_number,
             max_results=max_results,
             inbox=inbox,
         )
+        if history:
+            sweep.task_history(*history[0])
+        return result
 
     # ------------------------------------------------------------------
     # create_contact — replaces MCP createContact_v1

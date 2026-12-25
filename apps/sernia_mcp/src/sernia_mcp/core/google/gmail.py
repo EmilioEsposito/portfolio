@@ -45,6 +45,9 @@ class GmailReads:
     zillow: Callable[[str, str], bool]
     summarize: Callable[[str, int], Awaitable[str]] | None = None
 
+    # Private caller callback. The public tool schema and response remain unchanged.
+    on_search: Callable[[bool], None] | None = None
+
     async def google_search_emails(self, query: str, max_results: int = 10) -> str:
         """Search Gmail and return message and thread IDs with snippets."""
         return await asyncio.to_thread(self._search, query, max_results)
@@ -55,6 +58,11 @@ class GmailReads:
             service.users().messages().list(userId="me", q=query, maxResults=max_results).execute()
         )
         messages = results.get("messages", [])
+        if self.on_search:
+            valid = (
+                isinstance(results.get("messages"), list) or results.get("resultSizeEstimate") == 0
+            )
+            self.on_search(valid and not results.get("nextPageToken"))
         if not messages:
             return f"No emails found for query: {query}"
 
