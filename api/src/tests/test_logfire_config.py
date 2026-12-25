@@ -14,6 +14,7 @@ import pytest
 from logfire.testing import capfire as capfire
 from opentelemetry import baggage, propagate
 
+from api.src.utils import logfire_config
 from api.src.utils.background_tasks import create_logged_task
 from api.src.utils.logfire_config import ensure_logfire_configured, resolve_environment
 
@@ -47,6 +48,24 @@ class TestResolveEnvironment:
             with patch.dict(os.environ, env, clear=True):
                 assert resolve_environment() != ""
                 assert resolve_environment("") != ""
+
+
+@pytest.mark.parametrize("commit", ["11fe" * 10, ""])
+def test_a_record_says_which_commit_it_came_from(monkeypatch, commit):
+    """Without it, nobody notices that an error still happens after its fix."""
+
+    class Configured(Exception):
+        """Stops here, because the rest would change logging for all tests."""
+
+    def configure(**given):
+        raise Configured(given["service_version"])
+
+    monkeypatch.setattr(logfire_config, "_CONFIGURED", False)
+    monkeypatch.setattr(logfire_config.logfire, "configure", configure)
+    monkeypatch.setenv("RAILWAY_GIT_COMMIT_SHA", commit)
+    with pytest.raises(Configured) as configured:
+        ensure_logfire_configured()
+    assert configured.value.args == (commit or None,)
 
 
 def test_a_caller_cannot_write_into_our_records():

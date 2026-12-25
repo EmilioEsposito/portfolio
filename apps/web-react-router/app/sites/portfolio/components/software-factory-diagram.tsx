@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Bot, Globe, ShieldAlert, Terminal, UserRound } from "lucide-react";
+import { Bot, Globe, ShieldAlert, Terminal, TriangleAlert, UserRound } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 
@@ -26,7 +26,8 @@ interface Step {
 
 const steps = {
   alert: { title: "Security alert", text: "Dependabot finds a known flaw in a package", icon: ShieldAlert },
-  sorting: { title: "Sorting", text: "Every morning, by fixed rules", actor: "script" },
+  error: { title: "Error in production", text: "Logfire records a failure", icon: TriangleAlert },
+  sorting: { title: "Sorting", text: "Every day, by fixed rules", actor: "script" },
   update: { title: "Version update", text: "Compared with npm or PyPI", actor: "script" },
   tests: { title: "Tests", text: "The whole suite", actor: "script" },
   worker: { title: "Worker", text: "Changes the code and opens a pull request", actor: "agent" },
@@ -40,7 +41,7 @@ type StepId = keyof typeof steps;
 type Point = [x: number, y: number];
 type Box = [x: number, y: number, width: number, height: number];
 type LineId =
-  | "alert-sorting" | "sorting-update" | "sorting-worker" | "sorting-me"
+  | "alert-sorting" | "error-sorting" | "sorting-update" | "sorting-worker" | "sorting-me"
   | "update-tests" | "tests-production" | "tests-worker"
   | "worker-checks" | "checks-reviewer" | "reviewer-me" | "me-production"
   // A problem in the checks or the review joins one line, which ends at the worker and at me.
@@ -76,6 +77,7 @@ const wide: Layout = {
   type: { title: "text-[14px]", text: "text-[12.5px]", label: 13 },
   steps: {
     alert: [2, 2, 156, 82],
+    error: [22, 240, 136, 84],
     sorting: [2, 124, 156, 72],
     update: [262, 34, 150, 74],
     tests: [440, 34, 160, 74],
@@ -91,9 +93,10 @@ const wide: Layout = {
   },
   lines: {
     "alert-sorting": [[80, 84], [80, 124]],
+    "error-sorting": [[90, 240], [90, 196]],
     "sorting-update": [[158, 150], [176, 150], [176, 71], [262, 71]],
     "sorting-worker": [[158, 174], [176, 174], [176, 246], [262, 246]],
-    "sorting-me": [[80, 196], [80, 388], [952, 388], [952, 288]],
+    "sorting-me": [[10, 196], [10, 388], [952, 388], [952, 288]],
     "update-tests": [[412, 71], [440, 71]],
     "tests-production": [[600, 71], [850, 71]],
     "tests-worker": [[520, 108], [520, 146], [278, 146], [278, 204]],
@@ -107,8 +110,8 @@ const wide: Layout = {
   },
   labels: {
     routine: { text: ["routine"], at: [213, 63], anchor: "middle" },
-    major: { text: ["new major", "version"], at: [213, 223], anchor: "middle" },
-    rest: { text: ["everything else"], at: [92, 380] },
+    major: { text: ["new major", "version,", "or an error"], at: [213, 208], anchor: "middle" },
+    rest: { text: ["everything else"], at: [22, 380] },
     "tests-pass": { text: ["pass"], at: [731, 63], anchor: "middle" },
     "tests-fail": { text: ["fail"], at: [400, 139], anchor: "middle" },
     "checks-pass": { text: ["pass"], at: [620, 238], anchor: "middle" },
@@ -125,8 +128,9 @@ const narrow: Layout = {
   size: [336, 680],
   type: { title: "text-[13px]", text: "text-[11px]", label: 11 },
   steps: {
-    alert: [2, 2, 332, 48],
-    sorting: [2, 72, 332, 48],
+    alert: [2, 2, 162, 58],
+    error: [172, 2, 162, 58],
+    sorting: [2, 78, 332, 42],
     update: [8, 200, 98, 84],
     tests: [8, 310, 98, 64],
     worker: [134, 200, 116, 82],
@@ -140,7 +144,8 @@ const narrow: Layout = {
     light: { box: [126, 156, 190, 442], title: [134, 174], text: [134, 189] },
   },
   lines: {
-    "alert-sorting": [[168, 50], [168, 72]],
+    "alert-sorting": [[83, 60], [83, 78]],
+    "error-sorting": [[253, 60], [253, 78]],
     "sorting-update": [[97, 120], [97, 200]],
     "sorting-worker": [[242, 120], [242, 200]],
     "sorting-me": [[327, 120], [327, 570], [250, 570]],
@@ -157,7 +162,7 @@ const narrow: Layout = {
   },
   labels: {
     routine: { text: ["routine"], at: [90, 141], anchor: "end" },
-    major: { text: ["new major version"], at: [235, 141], anchor: "end" },
+    major: { text: ["new major version,", "or an error"], at: [235, 135], anchor: "end" },
     rest: { text: ["the rest"], at: [320, 141], anchor: "end" },
     "tests-pass": { text: ["pass"], at: [63, 408] },
     "tests-fail": { text: ["fail"], at: [104, 302], anchor: "end", onDark: true },
@@ -270,10 +275,11 @@ export default function SoftwareFactoryDiagram() {
       <Drawing layout={wide} className="mt-4 hidden w-full @4xl:block" />
       <Drawing layout={narrow} className="mx-auto mt-4 block w-full max-w-md @4xl:hidden" />
       <figcaption className="sr-only">
-        A script sorts each security alert. For a routine alert, it updates the version and runs the
+        Work starts with a security alert or an error in production, and a script sorts both. For a
+        routine alert, it updates the version and runs the
         tests. If they pass, the update goes to production and nobody reads it. If they fail, the
-        worker gets it. An alert that needs a new major version also goes to the worker, an AI agent
-        that changes the code and opens a pull request. Checks and tests run on it, and if they pass,
+        worker gets it. An error, or an alert that needs a new major version, also goes to the worker,
+        an AI agent that changes the code and opens a pull request. Checks and tests run on it, and if they pass,
         a second agent reviews it. A failed check or a request for changes goes back to the worker,
         twice at most, and then to me. A change that the reviewer approves comes to me too, and I
         merge it or close it. Every other alert comes straight to me.
