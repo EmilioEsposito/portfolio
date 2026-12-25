@@ -6,7 +6,7 @@ and each tool's folder holds only what that tool needs to load it.
 | Part | Shared source | Claude Code | Codex |
 | --- | --- | --- | --- |
 | Instructions | `AGENTS.md`, root and nested | Read directly (2.1.277+) | Read directly |
-| Review rules | `AGENTS.md`, "Code Review Rules" | Read by reviews | Read by `@codex review` |
+| Review rules | `AGENTS.md`, "Code Review Rules" | Read by [`@claude review`](../.github/CLAUDE_REVIEW.md) | Read by `@codex review` |
 | Skills | `.agents/skills/<name>/` | Symlink in `.claude/skills/` | Read directly |
 | Checks | [`scripts/check.sh`](../scripts/check.sh) | Also a Stop hook in cloud sessions | Run from the instructions |
 | Production guards | `.claude/hooks/*-guard.sh` | [Hooks](../.claude/hooks/README.md) that ask | [Adapter](../.codex/hooks/README.md) that blocks |
