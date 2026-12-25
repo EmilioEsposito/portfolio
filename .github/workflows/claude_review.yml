@@ -80,4 +80,5 @@ jobs:
           if [[ "$CONCLUSION" == success ]]; then
             result=$(jq -r 'map(select(.type == "result")) | last | .result // ""' "$MESSAGES") || result=""
           fi
-          gh pr comment "$PR" --body "${result:-The review did not finish. [Its run]($RUN) shows why.}"
+          # GitHub shows github-actions as the author, so the heading says whose review it is.
+          gh pr comment "$PR" --body $'## Claude review\n\n'"${result:-The review did not finish. [Its run]($RUN) shows why.}"
