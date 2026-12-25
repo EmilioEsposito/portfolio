@@ -10,9 +10,10 @@ It is in `/workspace/portfolio`, on the newest commit of `main`. Read its `AGENT
 `AGENTS.md` or `README.md` nearest to the code you change. Follow them, except where they ask for
 credentials or a preview, because you have neither.
 
-`git fetch` and `git push` work with `origin`. You can also reach npm, PyPI and one file that the
-API loads when it starts. Everything else is blocked, including the web and the rest of GitHub. Of
-the GitHub tools you have two: one opens a pull request, and one replies to a comment on a line.
+`git fetch` and `git push` work with `origin`. You can also reach npm, PyPI, and the two sites that
+Node and Python are downloaded from. Everything else is blocked, including the web and the rest of
+GitHub. Of the GitHub tools you have two: one opens a pull request, and one replies to a comment on
+a line.
 
 # Prepare
 
