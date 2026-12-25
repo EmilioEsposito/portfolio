@@ -1,0 +1,2744 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Quo Public API",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/calls": {
+      "get": {
+        "tags": [
+          "Calls"
+        ],
+        "summary": "List calls",
+        "description": "Fetch a paginated list of calls associated with a specific Quo number and another number.",
+        "operationId": "listCalls_v1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "phoneNumberId",
+            "required": true,
+            "schema": {
+              "description": "The unique identifier of the Quo number associated with the call.",
+              "type": "string",
+              "pattern": "^PN(.*)$"
+            }
+          },
+          {
+            "in": "query",
+            "name": "userId",
+            "required": false,
+            "schema": {
+              "description": "The unique identifier of the user whose access scope is applied to the results.",
+              "type": "string",
+              "pattern": "^US(.*)$"
+            }
+          },
+          {
+            "in": "query",
+            "name": "participants",
+            "required": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "maxItems": 1,
+              "description": "The phone numbers of participants involved in the call conversation, excluding your Quo number."
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "deprecated": true,
+              "description": "DEPRECATED, use \"createdAfter\" or \"createdBefore\" instead.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "in": "query",
+            "name": "createdAfter",
+            "required": false,
+            "schema": {
+              "description": "Filter results to only include calls created after the specified date and time, in ISO 8601 format.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "in": "query",
+            "name": "createdBefore",
+            "required": false,
+            "schema": {
+              "description": "Filter results to only include calls created before the specified date and time, in ISO 8601 format.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "in": "query",
+            "name": "maxResults",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "description": "Maximum number of results to return per page.",
+              "default": 10,
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "totalItems",
+                    "nextPageToken"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "answeredAt",
+                          "answeredBy",
+                          "initiatedBy",
+                          "direction",
+                          "status",
+                          "completedAt",
+                          "createdAt",
+                          "callRoute",
+                          "duration",
+                          "forwardedFrom",
+                          "forwardedTo",
+                          "aiHandled",
+                          "id",
+                          "phoneNumberId",
+                          "participants",
+                          "updatedAt",
+                          "userId"
+                        ],
+                        "properties": {
+                          "answeredAt": {
+                            "anyOf": [
+                              {
+                                "description": "The timestamp when the call was answered in ISO 8601 format. Null if the call was not answered.",
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "answeredBy": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "description": "The unique identifier of the Quo user who answered the incoming call."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "initiatedBy": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "description": "The unique identifier of the Quo user who initiated the outgoing call. Null for incoming calls."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "incoming",
+                              "outgoing"
+                            ],
+                            "description": "The direction of the call relative to the Quo number."
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "queued",
+                              "initiated",
+                              "ringing",
+                              "in-progress",
+                              "completed",
+                              "busy",
+                              "failed",
+                              "no-answer",
+                              "canceled",
+                              "missed",
+                              "answered",
+                              "forwarded",
+                              "abandoned"
+                            ],
+                            "description": "The current status of the call."
+                          },
+                          "completedAt": {
+                            "anyOf": [
+                              {
+                                "description": "The timestamp when the call ended, in ISO 8601 format. Null if the call is ongoing or was not completed.",
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "createdAt": {
+                            "description": "The timestamp when the call record was created, in ISO 8601 format.",
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "callRoute": {
+                            "anyOf": [
+                              {
+                                "description": "How the call reached the user's inbox: either by direct dial to their number or routed through a phone menu.",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "duration": {
+                            "type": "integer",
+                            "description": "The total duration of the call in seconds."
+                          },
+                          "forwardedFrom": {
+                            "anyOf": [
+                              {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "description": "A phone number in E.164 format, including the country code.",
+                                    "pattern": "^\\+[1-9]\\d{1,14}$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "^US(.*)$"
+                                  }
+                                ],
+                                "description": "The phone number or Quo user ID from which the call was forwarded. Null if the call was not forwarded."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "forwardedTo": {
+                            "anyOf": [
+                              {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "description": "A phone number in E.164 format, including the country code.",
+                                    "pattern": "^\\+[1-9]\\d{1,14}$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "^PN(.*)$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "^US(.*)$"
+                                  }
+                                ],
+                                "description": "The phone number, Quo phone number ID, or Quo user ID to which the call was forwarded."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "aiHandled": {
+                            "anyOf": [
+                              {
+                                "description": "Type of AI that answered the call. Set to 'ai-agent' for AI responses, or null for human responses.",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "id": {
+                            "description": "The unique identifier of the call.",
+                            "type": "string",
+                            "pattern": "^AC(.*)$"
+                          },
+                          "phoneNumberId": {
+                            "description": "The unique identifier of the Quo number associated with the call.",
+                            "type": "string",
+                            "pattern": "^PN(.*)$"
+                          },
+                          "participants": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "description": "A phone number in E.164 format, including the country code.",
+                              "pattern": "^\\+[1-9]\\d{1,14}$"
+                            },
+                            "maxItems": 2,
+                            "description": "An array of phone numbers involved in the call, including the Quo number."
+                          },
+                          "updatedAt": {
+                            "anyOf": [
+                              {
+                                "description": "The timestamp when the call record was last updated, in ISO 8601 format. Null if never updated.",
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "userId": {
+                            "description": "The unique identifier of the Quo user account associated with the call.",
+                            "type": "string",
+                            "pattern": "^US(.*)$"
+                          }
+                        }
+                      },
+                      "description": "Array of items"
+                    },
+                    "totalItems": {
+                      "type": "integer",
+                      "description": "Total number of items available."
+                    },
+                    "nextPageToken": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request | Too Many Participants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BadRequestError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TooManyParticipantsError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "error"
+                      ],
+                      "properties": {
+                        "error": {
+                          "type": "object",
+                          "required": [
+                            "message",
+                            "key"
+                          ],
+                          "properties": {
+                            "message": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string",
+                              "const": "Unauthorized"
+                            },
+                            "trace": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "message",
+                        "code",
+                        "status",
+                        "docs",
+                        "title"
+                      ],
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string",
+                          "const": "0100401"
+                        },
+                        "status": {
+                          "type": "number",
+                          "const": 401
+                        },
+                        "docs": {
+                          "type": "string",
+                          "const": "https://quo.com/docs"
+                        },
+                        "title": {
+                          "type": "string",
+                          "const": "Unauthorized"
+                        },
+                        "trace": {
+                          "type": "string"
+                        },
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "schema"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "value": {},
+                              "schema": {
+                                "type": "object",
+                                "required": [
+                                  "type"
+                                ],
+                                "properties": {
+                                  "type": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden | Not Phone Number User",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ForbiddenError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NotPhoneNumberUserError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message",
+                    "code",
+                    "status",
+                    "docs",
+                    "title"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "const": "0100404"
+                    },
+                    "status": {
+                      "type": "number",
+                      "const": 404
+                    },
+                    "docs": {
+                      "type": "string",
+                      "const": "https://quo.com/docs"
+                    },
+                    "title": {
+                      "type": "string",
+                      "const": "Not Found"
+                    },
+                    "trace": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "message",
+                          "schema"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "value": {},
+                          "schema": {
+                            "type": "object",
+                            "required": [
+                              "type"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected Error | Unknown Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/UnexpectedError2"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UnknownError2"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/calls/{callId}": {
+      "get": {
+        "tags": [
+          "Calls"
+        ],
+        "summary": "Get a call by ID",
+        "description": "Get a call by its unique identifier.",
+        "operationId": "getCallById_v1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "callId",
+            "required": true,
+            "schema": {
+              "description": "Unique identifier of the call.",
+              "type": "string",
+              "pattern": "^AC(.*)$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "answeredAt",
+                        "answeredBy",
+                        "initiatedBy",
+                        "direction",
+                        "status",
+                        "completedAt",
+                        "createdAt",
+                        "callRoute",
+                        "duration",
+                        "forwardedFrom",
+                        "forwardedTo",
+                        "aiHandled",
+                        "id",
+                        "phoneNumberId",
+                        "participants",
+                        "updatedAt",
+                        "userId"
+                      ],
+                      "properties": {
+                        "answeredAt": {
+                          "anyOf": [
+                            {
+                              "description": "The timestamp when the call was answered in ISO 8601 format. Null if the call was not answered.",
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "answeredBy": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "description": "The unique identifier of the Quo user who answered the incoming call."
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "initiatedBy": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "description": "The unique identifier of the Quo user who initiated the outgoing call. Null for incoming calls."
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "incoming",
+                            "outgoing"
+                          ],
+                          "description": "The direction of the call relative to the Quo number."
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "queued",
+                            "initiated",
+                            "ringing",
+                            "in-progress",
+                            "completed",
+                            "busy",
+                            "failed",
+                            "no-answer",
+                            "canceled",
+                            "missed",
+                            "answered",
+                            "forwarded",
+                            "abandoned"
+                          ],
+                          "description": "The current status of the call."
+                        },
+                        "completedAt": {
+                          "anyOf": [
+                            {
+                              "description": "The timestamp when the call ended, in ISO 8601 format. Null if the call is ongoing or was not completed.",
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "description": "The timestamp when the call record was created, in ISO 8601 format.",
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "callRoute": {
+                          "anyOf": [
+                            {
+                              "description": "How the call reached the user's inbox: either by direct dial to their number or routed through a phone menu.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "duration": {
+                          "type": "integer",
+                          "description": "The total duration of the call in seconds."
+                        },
+                        "forwardedFrom": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "description": "A phone number in E.164 format, including the country code.",
+                                  "pattern": "^\\+[1-9]\\d{1,14}$"
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^US(.*)$"
+                                }
+                              ],
+                              "description": "The phone number or Quo user ID from which the call was forwarded. Null if the call was not forwarded."
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "forwardedTo": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "description": "A phone number in E.164 format, including the country code.",
+                                  "pattern": "^\\+[1-9]\\d{1,14}$"
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^PN(.*)$"
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^US(.*)$"
+                                }
+                              ],
+                              "description": "The phone number, Quo phone number ID, or Quo user ID to which the call was forwarded."
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "aiHandled": {
+                          "anyOf": [
+                            {
+                              "description": "Type of AI that answered the call. Set to 'ai-agent' for AI responses, or null for human responses.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "id": {
+                          "description": "The unique identifier of the call.",
+                          "type": "string",
+                          "pattern": "^AC(.*)$"
+                        },
+                        "phoneNumberId": {
+                          "description": "The unique identifier of the Quo number associated with the call.",
+                          "type": "string",
+                          "pattern": "^PN(.*)$"
+                        },
+                        "participants": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "description": "A phone number in E.164 format, including the country code.",
+                            "pattern": "^\\+[1-9]\\d{1,14}$"
+                          },
+                          "maxItems": 2,
+                          "description": "An array of phone numbers involved in the call, including the Quo number."
+                        },
+                        "updatedAt": {
+                          "anyOf": [
+                            {
+                              "description": "The timestamp when the call record was last updated, in ISO 8601 format. Null if never updated.",
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "userId": {
+                          "description": "The unique identifier of the Quo user account associated with the call.",
+                          "type": "string",
+                          "pattern": "^US(.*)$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request | Too Many Participants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BadRequestError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TooManyParticipantsError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "error"
+                      ],
+                      "properties": {
+                        "error": {
+                          "type": "object",
+                          "required": [
+                            "message",
+                            "key"
+                          ],
+                          "properties": {
+                            "message": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string",
+                              "const": "Unauthorized"
+                            },
+                            "trace": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "message",
+                        "code",
+                        "status",
+                        "docs",
+                        "title"
+                      ],
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string",
+                          "const": "0100401"
+                        },
+                        "status": {
+                          "type": "number",
+                          "const": 401
+                        },
+                        "docs": {
+                          "type": "string",
+                          "const": "https://quo.com/docs"
+                        },
+                        "title": {
+                          "type": "string",
+                          "const": "Unauthorized"
+                        },
+                        "trace": {
+                          "type": "string"
+                        },
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "schema"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "value": {},
+                              "schema": {
+                                "type": "object",
+                                "required": [
+                                  "type"
+                                ],
+                                "properties": {
+                                  "type": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden | Not Phone Number User",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ForbiddenError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NotPhoneNumberUserError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message",
+                    "code",
+                    "status",
+                    "docs",
+                    "title"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "const": "0100404"
+                    },
+                    "status": {
+                      "type": "number",
+                      "const": 404
+                    },
+                    "docs": {
+                      "type": "string",
+                      "const": "https://quo.com/docs"
+                    },
+                    "title": {
+                      "type": "string",
+                      "const": "Not Found"
+                    },
+                    "trace": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "message",
+                          "schema"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "value": {},
+                          "schema": {
+                            "type": "object",
+                            "required": [
+                              "type"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected Error | Unknown Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/UnexpectedError2"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UnknownError2"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/contact-custom-fields": {
+      "get": {
+        "tags": [
+          "Contact Custom Fields"
+        ],
+        "summary": "Get contact custom fields",
+        "description": "Custom contact fields enhance your Quo contacts with additional information beyond standard details like name, company, role, emails and phone numbers.",
+        "operationId": "getContactCustomFields_v1",
+        "parameters": [],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "key",
+                          "type"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "description": "The name of the custom contact field. This name is set by users in the Quo interface when the custom field is created."
+                          },
+                          "key": {
+                            "type": "string",
+                            "description": "The identifying key for contact custom field."
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "address",
+                              "boolean",
+                              "date",
+                              "multi-select",
+                              "number",
+                              "string",
+                              "url"
+                            ],
+                            "description": "The data type of the custom contact field, determining what kind of information can be stored and how it should be formatted."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message",
+                    "code",
+                    "status",
+                    "docs",
+                    "title"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "const": "0700400"
+                    },
+                    "status": {
+                      "type": "number",
+                      "const": 400
+                    },
+                    "docs": {
+                      "type": "string",
+                      "const": "https://quo.com/docs"
+                    },
+                    "title": {
+                      "type": "string",
+                      "const": "Bad Request"
+                    },
+                    "trace": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "message",
+                          "schema"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "value": {},
+                          "schema": {
+                            "type": "object",
+                            "required": [
+                              "type"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "error"
+                      ],
+                      "properties": {
+                        "error": {
+                          "type": "object",
+                          "required": [
+                            "message",
+                            "key"
+                          ],
+                          "properties": {
+                            "message": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string",
+                              "const": "Unauthorized"
+                            },
+                            "trace": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "message",
+                        "code",
+                        "status",
+                        "docs",
+                        "title"
+                      ],
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string",
+                          "const": "0700401"
+                        },
+                        "status": {
+                          "type": "number",
+                          "const": 401
+                        },
+                        "docs": {
+                          "type": "string",
+                          "const": "https://quo.com/docs"
+                        },
+                        "title": {
+                          "type": "string",
+                          "const": "Unauthorized"
+                        },
+                        "trace": {
+                          "type": "string"
+                        },
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "schema"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "value": {},
+                              "schema": {
+                                "type": "object",
+                                "required": [
+                                  "type"
+                                ],
+                                "properties": {
+                                  "type": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message",
+                    "code",
+                    "status",
+                    "docs",
+                    "title"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "const": "0700403"
+                    },
+                    "status": {
+                      "type": "number",
+                      "const": 403
+                    },
+                    "docs": {
+                      "type": "string",
+                      "const": "https://quo.com/docs"
+                    },
+                    "title": {
+                      "type": "string",
+                      "const": "Forbidden"
+                    },
+                    "trace": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "message",
+                          "schema"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "value": {},
+                          "schema": {
+                            "type": "object",
+                            "required": [
+                              "type"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message",
+                    "code",
+                    "status",
+                    "docs",
+                    "title"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "const": "0700404"
+                    },
+                    "status": {
+                      "type": "number",
+                      "const": 404
+                    },
+                    "docs": {
+                      "type": "string",
+                      "const": "https://quo.com/docs"
+                    },
+                    "title": {
+                      "type": "string",
+                      "const": "Not Found"
+                    },
+                    "trace": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "message",
+                          "schema"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "value": {},
+                          "schema": {
+                            "type": "object",
+                            "required": [
+                              "type"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected Error | Unknown Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/UnexpectedError6"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UnknownError6"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/contacts/{id}": {
+      "delete": {
+        "tags": [
+          "Contacts"
+        ],
+        "summary": "Delete a contact",
+        "description": "Delete a contact by its unique identifier.",
+        "operationId": "deleteContact_v1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The unique identifier of the contact.",
+              "type": "string",
+              "pattern": "^(.*)$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "Bad Request | Invalid Custom Field Item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BadRequestError2"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidCustomFieldItemError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "error"
+                      ],
+                      "properties": {
+                        "error": {
+                          "type": "object",
+                          "required": [
+                            "message",
+                            "key"
+                          ],
+                          "properties": {
+                            "message": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string",
+                              "const": "Unauthorized"
+                            },
+                            "trace": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "message",
+                        "code",
+                        "status",
+                        "docs",
+                        "title"
+                      ],
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string",
+                          "const": "0800401"
+                        },
+                        "status": {
+                          "type": "number",
+                          "const": 401
+                        },
+                        "docs": {
+                          "type": "string",
+                          "const": "https://quo.com/docs"
+                        },
+                        "title": {
+                          "type": "string",
+                          "const": "Unauthorized"
+                        },
+                        "trace": {
+                          "type": "string"
+                        },
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "schema"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "value": {},
+                              "schema": {
+                                "type": "object",
+                                "required": [
+                                  "type"
+                                ],
+                                "properties": {
+                                  "type": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden | Not Phone Number User",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ForbiddenError2"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NotPhoneNumberUserError2"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message",
+                    "code",
+                    "status",
+                    "docs",
+                    "title"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "const": "0800404"
+                    },
+                    "status": {
+                      "type": "number",
+                      "const": 404
+                    },
+                    "docs": {
+                      "type": "string",
+                      "const": "https://quo.com/docs"
+                    },
+                    "title": {
+                      "type": "string",
+                      "const": "Not Found"
+                    },
+                    "trace": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "message",
+                          "schema"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "value": {},
+                          "schema": {
+                            "type": "object",
+                            "required": [
+                              "type"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message",
+                    "code",
+                    "status",
+                    "docs",
+                    "title"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "const": "0800409"
+                    },
+                    "status": {
+                      "type": "number",
+                      "const": 409
+                    },
+                    "docs": {
+                      "type": "string",
+                      "const": "https://quo.com/docs"
+                    },
+                    "title": {
+                      "type": "string",
+                      "const": "Conflict"
+                    },
+                    "trace": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "message",
+                          "schema"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "value": {},
+                          "schema": {
+                            "type": "object",
+                            "required": [
+                              "type"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected Error | Unknown Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/UnexpectedError7"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UnknownError7"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BadRequestError": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0100400"
+          },
+          "status": {
+            "type": "number",
+            "const": 400
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Bad Request"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Bad Request"
+      },
+      "TooManyParticipantsError": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0101400"
+          },
+          "status": {
+            "type": "number",
+            "const": 400
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Too Many Participants"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Too Many Participants"
+      },
+      "ForbiddenError": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0100403"
+          },
+          "status": {
+            "type": "number",
+            "const": 403
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Forbidden"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Forbidden"
+      },
+      "NotPhoneNumberUserError": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0101403"
+          },
+          "status": {
+            "type": "number",
+            "const": 403
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Not Phone Number User"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Not Phone Number User"
+      },
+      "UnexpectedError2": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0100500"
+          },
+          "status": {
+            "type": "number",
+            "const": 500
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Unexpected"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Unexpected Error"
+      },
+      "UnknownError2": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0101500"
+          },
+          "status": {
+            "type": "number",
+            "const": 500
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Unknown"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Unknown Error"
+      },
+      "UnexpectedError6": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0700500"
+          },
+          "status": {
+            "type": "number",
+            "const": 500
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Unexpected"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Unexpected Error"
+      },
+      "UnknownError6": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0701500"
+          },
+          "status": {
+            "type": "number",
+            "const": 500
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Unknown"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Unknown Error"
+      },
+      "BadRequestError2": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0800400"
+          },
+          "status": {
+            "type": "number",
+            "const": 400
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Bad Request"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Bad Request"
+      },
+      "InvalidCustomFieldItemError": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0801400"
+          },
+          "status": {
+            "type": "number",
+            "const": 400
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Invalid Custom Field Item"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Invalid Custom Field Item"
+      },
+      "ForbiddenError2": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0800403"
+          },
+          "status": {
+            "type": "number",
+            "const": 403
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Forbidden"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Forbidden"
+      },
+      "NotPhoneNumberUserError2": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title",
+          "description"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0801403"
+          },
+          "status": {
+            "type": "number",
+            "const": 403
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Not Phone Number User"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "description": {
+            "type": "string",
+            "const": "Not Phone Number User"
+          }
+        },
+        "title": "Not Phone Number User"
+      },
+      "UnexpectedError7": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0800500"
+          },
+          "status": {
+            "type": "number",
+            "const": 500
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Unexpected"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Unexpected Error"
+      },
+      "UnknownError7": {
+        "type": "object",
+        "required": [
+          "message",
+          "code",
+          "status",
+          "docs",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "0801500"
+          },
+          "status": {
+            "type": "number",
+            "const": 500
+          },
+          "docs": {
+            "type": "string",
+            "const": "https://quo.com/docs"
+          },
+          "title": {
+            "type": "string",
+            "const": "Unknown"
+          },
+          "trace": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "message",
+                "schema"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "value": {},
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "title": "Unknown Error"
+      }
+    },
+    "securitySchemes": {
+      "apiKey": {
+        "in": "header",
+        "name": "Authorization",
+        "type": "apiKey"
+      }
+    }
+  },
+  "security": [
+    {
+      "apiKey": []
+    }
+  ]
+}

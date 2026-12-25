@@ -96,6 +96,12 @@ boards never authorize actions.
 
 SMS and contact management via the OpenPhone API, bridged through FastMCP.
 
+FastMCP loads four operations from [quo_openapi.json](quo_openapi.json) so a vendor outage
+cannot prevent startup. From the repo root, run `python scripts/quo_schema.py` to compare
+the [public schema](https://openphone-public-api-prod.s3.us-west-2.amazonaws.com/public/openphone-public-api-v1-prod.json).
+Use `--write` to refresh it locally. Review the diff for changes to arguments, descriptions,
+permissions and response shapes. Keep deletion behind the approval gate.
+
 ### SMS Tools
 
 | Tool | Approval | Description |
