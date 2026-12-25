@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from datetime import datetime
@@ -29,7 +30,7 @@ async def get_peppino_view_tasks():
     peppino_view_id = "2ky3xg85-573"
     url = f"https://api.clickup.com/api/v2/view/{peppino_view_id}/task"
 
-    response = requests.get(url, headers=headers)
+    response = await asyncio.to_thread(requests.get, url, headers=headers, timeout=20)
     tasks = response.json()["tasks"]
     # filter for tasks due today OR overdue
     today_et = datetime.now(pytz.timezone("US/Eastern"))

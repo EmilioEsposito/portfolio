@@ -341,7 +341,7 @@ async def create_contacts_in_openphone(overwrite=False, source_name=None):
         "Authorization": f"{os.getenv('QUO_API_KEY_PORTFOLIO')}",
         "Content-Type": "application/json",
     }
-    custom_fields_raw = requests.get(url, headers=headers).json()["data"]
+    custom_fields_raw = requests.get(url, headers=headers, timeout=15).json()["data"]
 
     custom_field_key_to_name = {field["key"]: field["name"] for field in custom_fields_raw}
 
@@ -393,7 +393,7 @@ async def create_contacts_in_openphone(overwrite=False, source_name=None):
                 # delete contact(s)
                 for existing_contact in existing_contacts["data"]:
                     url = f"https://api.openphone.com/v1/contacts/{existing_contact['id']}"
-                    response = requests.delete(url, headers=headers)
+                    response = requests.delete(url, headers=headers, timeout=15)
                     pprint(response)
             else:
                 print("Contact already exists, skipping...")
@@ -402,7 +402,7 @@ async def create_contacts_in_openphone(overwrite=False, source_name=None):
         if not skip:
             time.sleep(1)
             response = requests.post(
-                "https://api.openphone.com/v1/contacts", headers=headers, json=data
+                "https://api.openphone.com/v1/contacts", headers=headers, json=data, timeout=15
             )
             response_codes.append(response.status_code)
             pprint(response.json())
