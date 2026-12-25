@@ -6,19 +6,19 @@
 # Copies pinned official uv onto the same patched Python base as the runtime. The
 # venv ends up at /app/.venv and is copied into the final stage as-is.
 # -----------------------------------------------------------------------------
-FROM python:3.11-slim-bookworm AS trusted-python
+FROM python:3.11-slim-trixie AS trusted-python
 
 COPY trust/ /opt/python-trust/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && sh /opt/python-trust/distrust-emsign.sh \
     && sh /opt/python-trust/bootstrap-pip.sh /usr/local/bin/python \
-    && python /opt/python-trust/check_python_trust.py \
+    && python /opt/python-trust/check_python_trust.py --require-openssl-35 \
     && rm -rf /var/lib/apt/lists/*
 
 FROM trusted-python AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /uvx /bin/
-RUN python /opt/python-trust/check_python_trust.py --require-uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /bin/
+RUN python /opt/python-trust/check_python_trust.py --require-openssl-35 --require-uv
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -66,8 +66,8 @@ COPY --from=builder /app /app
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
-RUN python /opt/python-trust/check_python_trust.py --require-certifi \
-    && /usr/local/bin/python /opt/python-trust/check_python_trust.py
+RUN python /opt/python-trust/check_python_trust.py --require-openssl-35 --require-certifi \
+    && /usr/local/bin/python /opt/python-trust/check_python_trust.py --require-openssl-35
 
 EXPOSE 8080
 

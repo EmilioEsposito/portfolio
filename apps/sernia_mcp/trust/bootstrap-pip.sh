@@ -2,4 +2,4 @@
 # PSF incident guidance: hash-pinned bootstrap, even when the starting pip is old.
 # Pass the exact interpreter to repair. TLS verification remains enabled.
 set -eu
-"${1:-python3}" -m pip install --no-cache-dir --no-deps 'pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70'
+"${1:-python3}" -m pip install --no-cache-dir --no-deps 'pip @ https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl#sha256=5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb'
