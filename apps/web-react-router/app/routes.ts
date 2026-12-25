@@ -51,6 +51,7 @@ export default [
       index("sites/team/routes/home.tsx"),
       route("chat", "sites/team/routes/chat.tsx"),
       route("tasks", "sites/team/routes/tasks.tsx"),
+      route("knowledge", "sites/team/routes/knowledge.tsx"),
       route("settings", "sites/team/routes/settings.tsx"),
       route("push-devices", "sites/team/routes/push-devices.tsx"),
       route("admin", "sites/team/routes/admin.tsx"),

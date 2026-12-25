@@ -1,5 +1,6 @@
 import {
   Bot,
+  BookOpen,
   Building2,
   CalendarClock,
   CalendarDays,
@@ -49,6 +50,12 @@ export const TEAM_SECTIONS: TeamSection[] = [
     description: "Ask the general agent, and approve or reject what it asks to do.",
     url: "/team/chat",
     icon: Bot,
+  },
+  {
+    title: "Knowledge",
+    description: "Find team documents, playbooks and reports from the inbox.",
+    url: "/team/knowledge",
+    icon: BookOpen,
   },
   {
     title: "Listings",

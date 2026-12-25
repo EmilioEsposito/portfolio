@@ -134,6 +134,11 @@ test("links to the team go to /team where it is served, and to serniacapital.com
 // Why each API path is forwarded on a Sernia host: a call one of the team's
 // pages makes. One example per entry.
 const TEAM_CALLS: Record<(typeof TEAM_API_PATHS)[number], string[]> = {
+  "/api/sernia-knowledge/": [
+    "/api/sernia-knowledge/browse",
+    "/api/sernia-knowledge/revisions/abc",
+    "/api/sernia-knowledge/drafts/abc/publish",
+  ],
   "/api/sernia-ai/": [
     "/api/sernia-ai/chat",
     "/api/sernia-ai/conversations/history?limit=50",
@@ -187,6 +192,7 @@ test("on a Sernia host the /api proxy refuses everything else, `..` tricks inclu
     "/api/rental-listingsx",
     "/api/sernia-ai",
     "/api/sernia-aix/chat",
+    "/api/sernia-knowledgex/browse",
     "/api/push/subscribe",
     "/api/cron/run",
     "/api/google/auth",
@@ -250,6 +256,7 @@ test("the team's pages are at the addresses the backend links to", () => {
     "/team",
     "/team/chat",
     "/team/tasks",
+    "/team/knowledge",
     "/team/settings",
     "/team/admin",
     "/team/tenants",
