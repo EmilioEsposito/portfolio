@@ -206,6 +206,7 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
             "https://api.openphone.com/v1/contacts",
             headers=headers,
             params={"externalIds": [external_id]},
+            timeout=15,
         )
         lookup_results = lookup_response.json().get("data", [])
 
@@ -218,6 +219,7 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
                 f"https://api.openphone.com/v1/contacts/{contact.openphone_contact_id}",
                 headers=headers,
                 json=data,
+                timeout=15,
             )
             contact.openphone_json = patch_response.json()["data"]
             if patch_response.status_code == 200:
@@ -228,7 +230,7 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
         else:
             # Contact doesn't exist — create it
             response = requests.post(
-                "https://api.openphone.com/v1/contacts", headers=headers, json=data
+                "https://api.openphone.com/v1/contacts", headers=headers, json=data, timeout=15
             )
             if response.status_code == 201:
                 contact.openphone_contact_id = response.json()["data"]["id"]
@@ -270,7 +272,7 @@ async def get_contacts_by_external_ids(
 
     try:
         response = requests.get(
-            "https://api.openphone.com/v1/contacts", headers=headers, params=params
+            "https://api.openphone.com/v1/contacts", headers=headers, params=params, timeout=15
         )
         response.raise_for_status()
         return response.json()
