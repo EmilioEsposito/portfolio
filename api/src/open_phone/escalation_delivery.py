@@ -350,7 +350,7 @@ class StudioClient:
             return Outcome("unknown", type(exc).__name__)
         try:
             data = response.json()
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             data = {}
         if not isinstance(data, dict):
             data = {}
@@ -377,7 +377,7 @@ class StudioClient:
                 try:
                     retry_at = parsedate_to_datetime(response.headers["Retry-After"])
                     delay = max(15, (retry_at - utcnow()).total_seconds())
-                except (ValueError, KeyError, TypeError):
+                except ValueError, KeyError, TypeError:
                     delay = 30
             return Outcome(
                 "retry", "rate_limited", retry_after=delay, http_status=status, provider_code=code
@@ -499,7 +499,7 @@ async def _send_staff_sms(row: EscalationDelivery, request: EscalationRequest) -
                         "failed", "sms_not_delivered", sid=message_id, http_status=status
                     )
                 return Outcome("accepted", sid=message_id, http_status=status)
-        except (ValueError, KeyError, TypeError):
+        except ValueError, KeyError, TypeError:
             pass
     return Outcome("unknown", "sms_send_uncertain", http_status=status)
 

@@ -211,7 +211,7 @@ elif not DATABASE_URL_UNPOOLED:
 
 
 @asynccontextmanager
-async def session_context() -> AsyncGenerator[AsyncSession, None]:
+async def session_context() -> AsyncGenerator[AsyncSession]:
     """Async context manager for database sessions.
     Use with 'async with' statements.
     """
@@ -233,7 +233,7 @@ async def session_context() -> AsyncGenerator[AsyncSession, None]:
 
 
 # Session dependency for FastAPI
-async def get_session() -> AsyncGenerator[AsyncSession, None]:
+async def get_session() -> AsyncGenerator[AsyncSession]:
     """Database session as a FastAPI dependency.
     Use with FastAPI Depends().
     """
@@ -273,7 +273,7 @@ DBSession = Annotated[AsyncSession, Depends(get_session)]
 @asynccontextmanager
 async def provide_session(
     session: AsyncSession | None = None,
-) -> AsyncGenerator[AsyncSession, None]:
+) -> AsyncGenerator[AsyncSession]:
     """
     Context manager that yields the provided session if it exists,
     or creates a new one using AsyncSessionFactory.

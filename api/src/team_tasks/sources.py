@@ -276,7 +276,7 @@ async def quo_set_completed(
             raise
         try:
             users = await _quo_users(http)
-        except (httpx.HTTPError, ValueError, KeyError):
+        except httpx.HTTPError, ValueError, KeyError:
             # The task has changed already. A failed lookup of people's names
             # must not be reported as the change failing.
             users = {}

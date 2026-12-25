@@ -60,7 +60,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version-file: .python-version
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,7 +97,7 @@ jobs:
           enable-cache: false
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version-file: .python-version
       - name: Bootstrap trusted tooling
         run: |
           sudo apt-get update && sudo apt-get install -y ca-certificates
@@ -155,7 +155,7 @@ jobs:
           token: ${{ steps.worker.outputs.token }}
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version-file: .python-version
       - uses: actions/download-artifact@v4
         with:
           name: plan

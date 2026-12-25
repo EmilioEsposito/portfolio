@@ -101,7 +101,7 @@ python3 apps/sernia_mcp/trust/check_python_trust.py --require-uv || exit 1
 echo "Creating Python venv and installing dependencies..."
 uv venv
 source .venv/bin/activate
-uv sync --locked -p python3.11
+uv sync --locked
 echo "PYTHONPATH is handled by editable install via uv sync"
 
 # =============================================================================

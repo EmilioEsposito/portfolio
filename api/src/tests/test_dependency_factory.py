@@ -1409,7 +1409,7 @@ def test_ci_checks_what_production_installs():
     assert f"\nRUN {install} " in (ROOT / "api/Dockerfile").read_text()
     steps = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]["pytest"]
     runs = [step["run"] for step in steps["steps"] if "uv sync" in step.get("run", "")]
-    assert runs == [f"{install} -p 3.11\nuv pip check\n", "uv sync --locked -p 3.11"]
+    assert runs == [f"{install}\nuv pip check\n", "uv sync --locked"]
 
 
 def test_workflow_keeps_write_access_away_from_package_managers():
@@ -1436,7 +1436,11 @@ def test_workflow_keeps_write_access_away_from_package_managers():
         tools = [step.get("uses", "").split("@")[0] for step in job["steps"]]
         assert ("pnpm/action-setup" in tools) == (name == "resolve")
         # The wheel check asks about the Python version it runs on, so that must be production's.
-        python = job["steps"][tools.index("actions/setup-python")]["with"]["python-version"]
+        version_file = job["steps"][tools.index("actions/setup-python")]["with"][
+            "python-version-file"
+        ]
+        assert version_file == ".python-version"
+        python = (ROOT / version_file).read_text().strip()
         assert f"\nFROM python:{python}-" in (ROOT / "api/Dockerfile").read_text()
         checkout = job["steps"][tools.index("actions/checkout")]["with"]
         # Every job works on the commit that was planned, even if main moves meanwhile.

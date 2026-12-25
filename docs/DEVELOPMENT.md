@@ -1,7 +1,7 @@
 # Development guide
 
 Run commands from the repository root unless noted. Before installing dependencies
-in an older environment, follow [trust setup](PYTHON_TRUST.md). Use Node from [`.nvmrc`](../.nvmrc), the pnpm version pinned in `package.json`, Python **3.11**, [uv](https://docs.astral.sh/uv/), and a development PostgreSQL database. Docker Compose can provide PostgreSQL locally.
+in an older environment, follow [trust setup](PYTHON_TRUST.md). Use Node from [`.nvmrc`](../.nvmrc), the pnpm version pinned in `package.json`, Python **3.14**, [uv](https://docs.astral.sh/uv/), and a development PostgreSQL database. Docker Compose can provide PostgreSQL locally.
 
 ### Install and configure
 
@@ -9,7 +9,7 @@ in an older environment, follow [trust setup](PYTHON_TRUST.md). Use Node from [`
 git clone https://github.com/EmilioEsposito/portfolio.git
 cd portfolio
 pnpm install --frozen-lockfile
-uv sync --frozen -p 3.11
+uv sync --locked
 ```
 
 For macOS, set up [1Password startup](../scripts/README.md#local-1password-startup)

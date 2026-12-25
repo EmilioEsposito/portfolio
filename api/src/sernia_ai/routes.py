@@ -130,7 +130,7 @@ async def chat_sernia(
         )
         adapter = VercelAIAdapter(agent=sernia_agent, run_input=run_input)
         accepted_messages = adapter.sanitize_messages(adapter.messages)
-    except (ValidationError, ValueError):
+    except ValidationError, ValueError:
         raise HTTPException(422, "Invalid chat message") from None
 
     await lock_conversation(session, conversation_id)

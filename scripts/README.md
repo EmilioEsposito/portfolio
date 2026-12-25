@@ -1,7 +1,7 @@
 # Development configuration
 
 Run `pnpm dev` (web), `pnpm fastapi-dev` (API), or `pnpm dev-with-fastapi`
-(both) after `uv sync --frozen` and `pnpm install --frozen-lockfile`.
+(both) after `uv sync --locked` and `pnpm install --frozen-lockfile`.
 Use `config:check` to see required names and status without starting a server.
 
 ```sh
@@ -80,6 +80,8 @@ Railway or inherited application credentials. Use the existing checkout and the 
 Postgres database. Only `PORTFOLIO_DATABASE_URL` can override it, and only
 with a loopback URL. The API defaults to port 8100 in this mode.
 
+The locked reader uses its own Python 3.13 interpreter because its SDK publishes wheels
+through 3.13. The application runs on Python 3.14. Let uv select each interpreter.
 Prepare the dependencies in [Cloud setup](../.codex/setup.sh). Allow the SDK
 to reach 1Password on restricted networks. Save the configuration and verify
 in a fresh task with `pnpm config:check` and `pnpm config:check mcp`. Confirm

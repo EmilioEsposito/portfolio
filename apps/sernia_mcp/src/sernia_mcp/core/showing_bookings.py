@@ -103,7 +103,7 @@ async def _request(
     detail: Any = None
     try:
         detail = response.json().get("detail")
-    except (ValueError, AttributeError):
+    except ValueError, AttributeError:
         pass
     raise_api_error(response.status_code, detail)
 

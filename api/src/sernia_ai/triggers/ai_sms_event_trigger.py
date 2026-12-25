@@ -296,7 +296,7 @@ def _parse_timestamp(raw: str | None) -> datetime | None:
         return None
     try:
         return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
+    except ValueError, AttributeError:
         return None
 
 

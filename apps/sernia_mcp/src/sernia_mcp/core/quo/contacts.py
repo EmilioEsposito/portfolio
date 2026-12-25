@@ -52,7 +52,7 @@ def _is_done_conversation(conv: dict) -> bool:
         return False
     try:
         return snoozed[:4] > "2100"
-    except (TypeError, IndexError):
+    except TypeError, IndexError:
         return False
 
 
@@ -70,7 +70,7 @@ def _parse_iso(created: str | None) -> datetime | None:
         return None
     try:
         ts = datetime.fromisoformat(created.replace("Z", "+00:00"))
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
     return ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts
 

@@ -8,13 +8,13 @@ python3 apps/sernia_mcp/trust/check_python_trust.py --require-uv || exit 1
 echo "Step 2: Setting up Python environment"
 uv venv
 source .venv/bin/activate
-uv sync --locked -p python3.11
+uv sync --locked
 
 echo "Step 3: Preparing the locked development reader without fetching credentials"
-uv sync --no-config --locked --script scripts/onepassword_dev.py -p 3.11
+uv sync --no-config --locked --script scripts/onepassword_dev.py
 
 echo "Step 4: Installing standalone MCP dependencies"
-uv sync --project apps/sernia_mcp --locked -p 3.11
+uv sync --project apps/sernia_mcp --locked
 
 echo "Step 5: Installing and starting PostgreSQL"
 echo "Installing PostgreSQL 16..."

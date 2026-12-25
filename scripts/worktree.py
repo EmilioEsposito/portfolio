@@ -434,11 +434,9 @@ def provision(path: Path, *, once: bool = False) -> None:
         print("Checking Python and uv trust…", flush=True)
         run_logged(checkout, [sys.executable, *trust_check])
         print("Installing Python and Node dependencies…", flush=True)
-        run_logged(checkout, ["uv", "sync", "--frozen", "-p", "3.11"])
+        run_logged(checkout, ["uv", "sync", "--locked"])
         if managed:
-            run_logged(
-                checkout, ["uv", "sync", "--project", "apps/sernia_mcp", "--locked", "-p", "3.11"]
-            )
+            run_logged(checkout, ["uv", "sync", "--project", "apps/sernia_mcp", "--locked"])
         run_logged(checkout, [".venv/bin/python", *trust_check, "--require-certifi"])
         run_logged(
             checkout, ["pnpm", "install", "--frozen-lockfile"], env=dict(os.environ, CI="true")

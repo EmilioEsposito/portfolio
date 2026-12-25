@@ -41,7 +41,7 @@ class Judgement(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _failures_match_the_verdict(self) -> "Judgement":
+    def _failures_match_the_verdict(self) -> Judgement:
         if (self.verdict == "fail") != bool(self.failures):
             raise ValueError("verdict is 'fail' exactly when failures is not empty")
         return self

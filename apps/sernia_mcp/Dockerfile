@@ -6,7 +6,7 @@
 # Copies pinned official uv onto the same patched Python base as the runtime. The
 # venv ends up at /app/.venv and is copied into the final stage as-is.
 # -----------------------------------------------------------------------------
-FROM python:3.11-slim-trixie AS trusted-python
+FROM python:3.14-slim-trixie AS trusted-python
 
 COPY trust/ /opt/python-trust/
 RUN apt-get update \
