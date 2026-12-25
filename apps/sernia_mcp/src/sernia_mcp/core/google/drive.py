@@ -244,7 +244,7 @@ class DriveReads:
 
     def _pdf(self, file_id: str) -> str:
         from pypdf import PdfReader
-        from pypdf.errors import FileNotDecryptedError, PyPdfError
+        from pypdf.errors import DeprecationError, FileNotDecryptedError, PyPdfError
 
         service, creds = self._service("drive", "v3")
         files = service.files()
@@ -283,7 +283,7 @@ class DriveReads:
                     return f"PDF: {name}\n\n{text[:_CONTENT_CAP]}\n...(truncated)"
         except FileNotDecryptedError:
             return "This PDF requires a password. Open it in Drive."
-        except PyPdfError:
+        except DeprecationError, PyPdfError:
             return "The PDF could not be parsed. Check the file in Drive."
 
         if not text.strip():
