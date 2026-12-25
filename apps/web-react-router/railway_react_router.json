@@ -9,7 +9,8 @@
       "package.json",
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml",
-      "scripts/check-node-trust.cjs"
+      "scripts/check-node-trust.cjs",
+      "scripts/install-pnpm.cjs"
     ]
   }
 }

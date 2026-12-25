@@ -27,8 +27,12 @@ if [[ "$(uname -s)" == Darwin ]]; then
   export PATH="$PATH:$HOME/.local/bin:$HOME/Library/pnpm:/usr/local/bin"
 fi
 
+minimum_node="$(<"$SCRIPT_DIR/../.nvmrc")"
 node_is_compatible() {
-  node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 22) ? 0 : 1)' >/dev/null 2>&1 &&
+  node -e 'const got = process.versions.node.split(".").map(Number);
+    const need = process.argv[1].split(".").map(Number);
+    process.exit((got.map((value, i) => value - need[i]).find(Boolean) || 0) < 0 ? 1 : 0)' \
+    "$minimum_node" >/dev/null 2>&1 &&
     node "$SCRIPT_DIR/check-node-trust.cjs" >/dev/null 2>&1
 }
 
@@ -40,7 +44,7 @@ if ! node_is_compatible; then
     nvm use --silent "$(cat "$SCRIPT_DIR/../.nvmrc")" >/dev/null 2>&1 || true
   fi
   if ! node_is_compatible; then
-    echo 'Worktree setup: Node 22.23.4+ with patched CA roots is required. Install the .nvmrc version with nvm install, then retry.' >&2
+    echo "Worktree setup: Node $minimum_node+ with patched CA roots is required. Install the .nvmrc version with nvm install, then retry." >&2
     exit 1
   fi
 fi

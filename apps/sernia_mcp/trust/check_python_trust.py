@@ -121,7 +121,7 @@ def main() -> None:
             check_bundle(os.environ[variable], f"{variable} override", private_path=True)
     if shutil.which("uv"):
         installed = subprocess.check_output(["uv", "--version"], text=True).split()[1]
-        require_version("uv", installed, "0.13.4")
+        require_version("uv", installed, "0.13.9")
     elif args.require_uv:
         raise ValueError("uv is missing")
     else:

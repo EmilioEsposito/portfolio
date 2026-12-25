@@ -44,6 +44,7 @@ class WorktreeTests(unittest.TestCase):
         self.git(self.main, "config", "user.email", "tests@example.test")
         self.git(self.main, "config", "user.name", "Worktree tests")
         (self.main / ".gitignore").write_text(".env\nnode_modules/\n")
+        (self.main / ".nvmrc").write_text((Path(wt.__file__).parents[1] / ".nvmrc").read_text())
         (self.main / "file.txt").write_text("base\n")
         self.git(self.main, "add", ".")
         self.git(self.main, "commit", "-m", "Initial")
@@ -87,7 +88,7 @@ class WorktreeTests(unittest.TestCase):
 
         def run(args, **kwargs):
             if args == ["node", "--version"]:
-                return subprocess.CompletedProcess(args, 0, stdout="v22.23.4")
+                return subprocess.CompletedProcess(args, 0, stdout="v26.15.1")
             return original_run(args, **kwargs)
 
         for mode in ("local", "1password"):
@@ -184,20 +185,20 @@ class WorktreeTests(unittest.TestCase):
             wt.provision(checkout.root, once=True)
         run.assert_not_called()
 
-    def test_provision_rejects_node_below_react_router_eight_minimum(self) -> None:
+    def test_provision_rejects_node_below_project_minimum(self) -> None:
         checkout = self.checkout()
         original = subprocess.run
 
         def command(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
             if args[0] == ["node", "--version"]:
-                return subprocess.CompletedProcess(args[0], 0, stdout="v22.21.0\n")
+                return subprocess.CompletedProcess(args[0], 0, stdout="v26.15.0\n")
             return original(*args, **kwargs)
 
         with (
             patch.object(wt.shutil, "which", return_value="present"),
             patch.object(wt.subprocess, "run", side_effect=command),
             patch.object(wt, "allocate") as allocate,
-            self.assertRaisesRegex(wt.WorktreeError, "Node 22.22"),
+            self.assertRaisesRegex(wt.WorktreeError, "Node 26.15.1"),
         ):
             wt.provision(checkout.root)
         allocate.assert_not_called()
@@ -212,7 +213,7 @@ class WorktreeTests(unittest.TestCase):
             # Version probing is the only non-Git subprocess before the mocked install.
             def command(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
                 if args[0] == ["node", "--version"]:
-                    return subprocess.CompletedProcess(args[0], 0, stdout="v24.0.0\n")
+                    return subprocess.CompletedProcess(args[0], 0, stdout="v26.15.1\n")
                 return original(*args, **kwargs)
 
             run.side_effect = command
@@ -516,7 +517,7 @@ class WorktreeTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Node 22.23.4+", result.stderr)
+        self.assertIn("Node 26.15.1+", result.stderr)
 
     def test_macos_gui_runtime_selects_brew_python_and_preserves_overrides(self) -> None:
         wrapper = Path(wt.__file__).with_name("worktree-run.sh")

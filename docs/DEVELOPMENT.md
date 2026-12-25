@@ -8,6 +8,9 @@ in an older environment, follow [trust setup](PYTHON_TRUST.md). Use Node from [`
 ```bash
 git clone https://github.com/EmilioEsposito/portfolio.git
 cd portfolio
+nvm install
+# With a user-managed Node install, install the verified pnpm pin if needed.
+node scripts/install-pnpm.cjs
 pnpm install --frozen-lockfile
 uv sync --locked
 ```

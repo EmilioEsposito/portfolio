@@ -1,5 +1,5 @@
 # Use a base Node image
-FROM node:22.23.4-alpine AS base
+FROM node:26.15.1-alpine AS base
 COPY scripts/check-node-trust.cjs /opt/check-node-trust.cjs
 RUN apk add --no-cache ca-certificates \
     && rm -f /usr/share/ca-certificates/mozilla/emSign_ECC_Root_CA_-_G3.crt \
@@ -7,9 +7,9 @@ RUN apk add --no-cache ca-certificates \
     && node /opt/check-node-trust.cjs
 
 # Install pnpm
-RUN corepack enable
-
 WORKDIR /app
+COPY package.json scripts/install-pnpm.cjs ./
+RUN node install-pnpm.cjs
 
 # Copy workspace configs like pnpm-workspace.yaml, package.json, pnpm-lock.yaml
 COPY pnpm-workspace.yaml ./

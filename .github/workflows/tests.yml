@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.23.4
+          node-version-file: .nvmrc
       - run: |
           sudo apt-get update && sudo apt-get install -y ca-certificates
           sudo sh apps/sernia_mcp/trust/distrust-emsign.sh
@@ -107,7 +107,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.23.4
+          node-version-file: .nvmrc
       - name: Bootstrap trusted tooling
         run: |
           sudo apt-get update && sudo apt-get install -y ca-certificates

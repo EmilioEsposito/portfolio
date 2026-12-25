@@ -27,8 +27,8 @@ echo "Project directory: $PROJECT_DIR"
 # =============================================================================
 echo ""
 echo "--- Starting pnpm install in background ---"
-# Enable corepack to use packageManager from package.json
-corepack enable
+bash scripts/setup-remote-node.sh || exit 1
+export PATH="$HOME/.local/share/portfolio/node-$(<.nvmrc)/bin:$PATH"
 # Install with --frozen-lockfile so a session never silently rewrites pnpm-lock.yaml.
 # A plain `pnpm install` rewrites lockfile metadata and drops the pnpm.overrides
 # security pins, leaving every web session with a dirty tree that can get committed
@@ -96,12 +96,13 @@ echo ""
 echo "--- Python Environment Setup ---"
 
 # Refuse stale installers/custom CA bundles; see docs/PYTHON_TRUST.md.
-python3 apps/sernia_mcp/trust/check_python_trust.py --require-uv || exit 1
+bootstrap="$(uv python find --no-python-downloads --system "$(cat .python-version)" 2>/dev/null || command -v python3)"
+"$bootstrap" apps/sernia_mcp/trust/check_python_trust.py --require-uv || exit 1
 
 echo "Creating Python venv and installing dependencies..."
-uv venv
+uv sync --locked || exit 1
 source .venv/bin/activate
-uv sync --locked
+python apps/sernia_mcp/trust/check_python_trust.py --require-uv --require-certifi || exit 1
 echo "PYTHONPATH is handled by editable install via uv sync"
 
 # =============================================================================
@@ -159,6 +160,7 @@ psql -U postgres -c "CREATE DATABASE portfolio OWNER portfolio;" 2>/dev/null || 
 # Persist environment variables for the session via CLAUDE_ENV_FILE
 # These are available to ALL subsequent Bash tool calls — no .env file needed
 if [ -n "$CLAUDE_ENV_FILE" ]; then
+  printf 'export PATH="$HOME/.local/share/portfolio/node-%s/bin:$PATH"\n' "$(<.nvmrc)" >> "$CLAUDE_ENV_FILE"
   echo 'export DATABASE_URL="postgresql://portfolio:portfolio@localhost:5432/portfolio"' >> "$CLAUDE_ENV_FILE"
   echo 'export DATABASE_URL_UNPOOLED="postgresql://portfolio:portfolio@localhost:5432/portfolio"' >> "$CLAUDE_ENV_FILE"
   echo 'export DATABASE_REQUIRE_SSL="false"' >> "$CLAUDE_ENV_FILE"

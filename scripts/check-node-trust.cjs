@@ -11,7 +11,7 @@ function check(certificates, label) {
   console.log(`${label}: ${certificates.length} certificates; compromised G3 absent`);
 }
 
-console.log(`Node ${process.version}`);
+console.log(`Node ${process.version}, OpenSSL ${process.versions.openssl}`);
 check(tls.rootCertificates, 'Node bundled roots');
 check(tls.getCACertificates('default'), 'Node effective default roots');
 for (const path of process.platform === 'linux' ? ['/etc/ssl/cert.pem', '/etc/ssl/certs/ca-certificates.crt'] : []) {
