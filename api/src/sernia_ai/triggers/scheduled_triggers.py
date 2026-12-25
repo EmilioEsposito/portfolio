@@ -2,7 +2,7 @@
 Scheduled triggers for the Sernia AI agent.
 
 One job checks Quo lease dates, then wakes the agent to follow the
-scheduled-checks workspace skill.
+private scheduled-checks skill.
 
 Schedule is configurable via the ``schedule_config`` AppSetting (JSONB):
     {
@@ -44,11 +44,10 @@ JOB_INFO = JobInfo(
         "it checks active Quo leases. The team gets a text and email within 50 days of lease end. "
         f"Within {REMINDER_DAYS} days, each resident gets a fixed USPS reminder by text. "
         "It then starts the general Sernia AI agent, telling it to follow its "
-        "scheduled-checks skill. That skill is kept in the agent's private workspace, not "
-        "in this repository, so what a check covers is set there; the Sernia AI triggers "
-        "guide describes it as the email and SMS inbox checks."
+        "private scheduled-checks skill for the email and SMS inboxes."
         "\n\n"
-        "The inbox agent can read, draft and create tasks from verified messages. "
+        "The inbox agent can read, save drafts and record observations. It can "
+        "create tasks from verified messages. The app records scan progress. "
         "Other changes and sends wait for review. Its conversation is "
         "saved, and a push notification goes to the team only when something waits for a "
         "person's approval."

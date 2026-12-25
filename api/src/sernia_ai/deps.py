@@ -4,9 +4,12 @@ Dependencies dataclass for the Sernia AI agent.
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
+
+if TYPE_CHECKING:
+    from api.src.sernia_ai.scheduled_state import Sweep
 
 
 @dataclass
@@ -51,3 +54,4 @@ class SerniaDeps:
     scheduled_inbox: bool = False
     inbox_sms_internal: dict[str, bool] = field(default_factory=dict)
     inbox_workspace_changed: bool = False
+    scheduled_sweep: Sweep | None = None

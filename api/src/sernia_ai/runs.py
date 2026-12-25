@@ -193,6 +193,10 @@ async def finalize_run(
         expected_run_id=expected_run_id,
         expected_decision_id=expected_decision_id,
     )
+    if persisted and getattr(deps, "scheduled_sweep", None) is not None:
+        from api.src.sernia_ai.scheduled_state import finish_check
+
+        await finish_check(deps, pending)
     if not persisted:
         logfire.warn(
             "sernia run: conversation not saved — push notifications skipped",

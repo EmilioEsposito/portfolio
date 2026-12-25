@@ -6,7 +6,7 @@ and Google Drive/Docs/Sheets APIs.
 All operations delegate as ctx.deps.user_email via service account credentials.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from typing import Annotated
@@ -52,6 +52,7 @@ from api.src.google.gmail.service import (
 from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
 from api.src.sernia_ai.config import SUB_AGENT_MODEL
 from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.scheduled_state.delivery import receipt
 from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils.openrouter_models import resolve_model
 
@@ -302,6 +303,7 @@ async def send_email(
     body: EmailBodyText,
     body_html: EmailBodyHtml = "",
     reply_to_message_id: str = "",
+    scheduled_item_key: str = "",
 ) -> str:
     """Send an email to any recipient.
 
@@ -371,6 +373,8 @@ async def send_email(
         body=body,
         body_html=body_html,
     )
+    if sent.message_id:
+        await receipt(ctx)
     to_str = ", ".join(addr.strip() for addr in sent.to)
     logfire.info("send_email success", to=to_str, is_internal=routing.is_internal)
     return f"Email sent to {to_str} (message ID: {sent.message_id or 'unknown'})."
@@ -518,7 +522,21 @@ async def search_emails(
         max_results: Maximum number of results to return (default 10).
     """
     mailbox = _mailbox(user_email_account or ctx.deps.user_email)
-    return await call_tool(ctx, mailbox.google_search_emails, query=query, max_results=max_results)
+    sweep = getattr(ctx.deps, "scheduled_sweep", None) if ctx else None
+    window = sweep.search(mailbox.mailbox, query) if sweep else None
+    if not window:
+        return await call_tool(
+            ctx, mailbox.google_search_emails, query=query, max_results=max_results
+        )
+    covered = []
+    scan = replace(mailbox, on_search=covered.append)
+    result = await call_tool(
+        ctx, scan.google_search_emails, query=window, max_results=max(50, max_results)
+    )
+    if covered == [True]:
+        sweep.mail.add(query)
+        return result
+    return "Partial search. Increase max_results before relying on this scan.\n" + result
 
 
 @google_toolset.tool
