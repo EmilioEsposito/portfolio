@@ -11,9 +11,9 @@ const REPOSITORY = "https://github.com/EmilioEsposito/portfolio";
 
 const page = {
   path: "/systems/software-factory",
-  title: "A software factory for security updates",
+  title: "A software factory for security updates and production errors",
   description:
-    "What a software factory is, shown on a small one that fixes security alerts with a script, two AI agents and a person, and one real upgrade followed from the alert to production.",
+    "What a software factory is, shown on a small one that fixes security alerts and production errors with scripts, two AI agents and a person, and one real upgrade followed from the alert to production.",
 };
 
 export const meta = () => generatePageMeta(page);
@@ -36,14 +36,14 @@ const roles: { name: string; aka: string; actor: Actor; decides: string }[] = [
     aka: "deterministic automation",
     actor: "script",
     decides:
-      "Which alerts are routine: the fix keeps the same major version, is at least three days old, and matches the hash on npm or PyPI. An alert without a fix, or for a package that no test covers, is left to me.",
+      "Which alerts are routine: the fix keeps the same major version, is at least three days old, and matches the hash on npm or PyPI. An alert without a fix, or for a package that no test covers, is left to me. For errors, which one comes next.",
   },
   {
     name: "Worker",
     aka: "maker, generator",
     actor: "agent",
     decides:
-      "How to make the change. It can push only to its own branches, and it cannot approve or merge.",
+      "How to make the change, or that an error needs none. It can push only to its own branches, and it cannot approve or merge.",
   },
   {
     name: "Reviewer",
@@ -203,7 +203,8 @@ export default function SoftwareFactoryPage() {
         <p className="mt-5 text-lg leading-8 text-muted-foreground">
           A software factory takes work from a queue and carries it to production with little help
           from people. Scripts and AI agents make the changes, and tests and reviews decide which ones
-          ship. I run a small one that fixes security alerts in the packages this site depends on.
+          ship. I run a small one that fixes security alerts in the packages this site depends on, and
+          errors in production.
         </p>
         <p className={`mt-4 ${prose}`}>There are two kinds of factories, and mine has both:</p>
         <ul className={`mt-2 space-y-2 ${prose}`}>
@@ -260,6 +261,27 @@ export default function SoftwareFactoryPage() {
             files that steer the tests or the agents, and the agents’ containers at Anthropic (Claude
             Managed Agents) hold no GitHub token. A task can cost $5 at most, and all tasks together $15
             a month.
+          </p>
+        </div>
+      </Section>
+
+      <Section id="errors-title" title="Errors in production">
+        <div className={`mt-2 max-w-3xl space-y-3 ${prose}`}>
+          <p>
+            Twice a day, a script looks for new errors in Logfire, which records what happens in
+            production. It gives the worker one at a time, starting with the one that began first. The
+            worker looks for the cause and fixes it. If nobody has to act, or the facts fit several
+            causes, it says so and does not guess.
+          </p>
+          <p>
+            The worker gets only facts: the type of the error, the line of code, the route or the job,
+            and how often it happened. The message stays in Logfire. It can hold private data, such as
+            a tenant’s text, or a stranger’s orders for an AI, and the worker writes to a public
+            repository.
+          </p>
+          <p>
+            The first two errors, on December 24 and 25, had already been fixed by then. The worker named
+            the change that did it and stopped, in under two minutes each, for $0.38 and $0.24.
           </p>
         </div>
       </Section>
@@ -330,6 +352,14 @@ export default function SoftwareFactoryPage() {
           className={`inline-flex items-center gap-2 ${link}`}
         >
           Read the code of the script <ExternalLink aria-hidden="true" className="size-4" />
+        </a>
+        <a
+          href={`${REPOSITORY}/tree/main/.github/logfire-investigate`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`inline-flex items-center gap-2 ${link}`}
+        >
+          Read how errors are picked <ExternalLink aria-hidden="true" className="size-4" />
         </a>
       </footer>
     </main>
