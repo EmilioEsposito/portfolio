@@ -67,4 +67,4 @@ are simulated. No live business data is required.
   Keep the delegated mailbox, Quo lines, ClickUp workspace, Google credentials
   and Git identity aligned with the API workspace.
 - Use [current Postgres state for rollback](STORAGE.md#production-rollback).
-  The standalone production volume is detached and can contain obsolete grants.
+  The old standalone production volume has been deleted.
