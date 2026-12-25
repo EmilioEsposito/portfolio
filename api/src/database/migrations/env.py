@@ -25,6 +25,7 @@ from api.src.zillow_leads.models import *  # noqa
 from api.src.rental_listings.models import *  # noqa
 from api.src.showing_bookings.models import *  # noqa
 from api.src.sernia_mcp_host.storage_models import *  # noqa
+from api.src.sernia_knowledge.models import *  # noqa
 from api.src.database.database import DATABASE_URL, engine, Base
 
 

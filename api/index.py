@@ -51,6 +51,7 @@ logfire.info("STARTUP1")
 # Import from api.src
 with logfire.span("Creating AI Agent Routes"):
     from api.src.sernia_ai.routes import router as sernia_ai_router
+    from api.src.sernia_knowledge.routes import router as knowledge_router
 from api.src.agent_conversations.routes import router as agent_conversations_router
 from api.src.apscheduler_service.routes import router as apscheduler_router
 from api.src.apscheduler_service.service import (
@@ -319,6 +320,7 @@ app.add_middleware(
 
 # Include all routers
 app.include_router(sernia_ai_router, prefix="/api")
+app.include_router(knowledge_router, prefix="/api/sernia-knowledge")
 app.include_router(agent_messaging_callbacks)
 app.include_router(agent_conversations_router, prefix="/api/agent-conversations")
 # Existing clients retain their conversation URLs; both mounts share auth and handlers.
