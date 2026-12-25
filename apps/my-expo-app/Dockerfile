@@ -9,7 +9,7 @@ RUN apk add --no-cache ca-certificates \
 # Install pnpm
 WORKDIR /app
 COPY package.json scripts/install-pnpm.cjs ./
-RUN node install-pnpm.cjs
+RUN node --use-env-proxy install-pnpm.cjs
 
 # Copy workspace configs like pnpm-workspace.yaml, package.json, pnpm-lock.yaml
 COPY pnpm-workspace.yaml ./

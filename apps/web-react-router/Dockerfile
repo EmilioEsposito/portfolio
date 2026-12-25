@@ -9,7 +9,7 @@ RUN apk add --no-cache ca-certificates \
     && node /opt/check-node-trust.cjs
 WORKDIR /app
 COPY package.json scripts/install-pnpm.cjs ./
-RUN node install-pnpm.cjs
+RUN node --use-env-proxy install-pnpm.cjs
 
 FROM base AS deps
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc ./
