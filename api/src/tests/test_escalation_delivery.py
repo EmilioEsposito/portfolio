@@ -1,9 +1,10 @@
 """Synthetic provider transport + isolated PostgreSQL. Never uses real credentials."""
 
 import asyncio
+import ssl
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs
 from uuid import uuid4
 
@@ -62,6 +63,35 @@ async def requests_db(monkeypatch):
 
 def studio(handler):
     return d.StudioClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), FLOW, FROM)
+
+
+@pytest.mark.asyncio
+async def test_studio_certificate_failure_keeps_dispatch_and_reconciliation_semantics(monkeypatch):
+    alert = Mock()
+    monkeypatch.setattr(d.logfire, "error", alert)
+    methods = []
+
+    def handler(req):
+        methods.append(req.method)
+        raise httpx.ConnectError("request details") from ssl.SSLCertVerificationError("private")
+
+    client = studio(handler)
+    async with client.client:
+        outcome = await client.send(
+            SimpleNamespace(id="delivery", recipient="+14125550101"),
+            SimpleNamespace(id="request", message_text="Synthetic fixture"),
+        )
+        assert (outcome.state, outcome.reason) == ("retry", "ConnectError")
+        with pytest.raises(httpx.ConnectError):
+            await client.execution(SID)
+    assert methods == ["POST", "GET"]
+    assert alert.call_count == 2
+    for args, fields in alert.call_args_list:
+        assert args == ("Outbound TLS certificate verification failed",)
+        assert fields == {
+            "provider": "twilio_studio",
+            "failure_category": "certificate_verification",
+        }
 
 
 async def due(delivery_id, **values):

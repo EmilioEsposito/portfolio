@@ -10,6 +10,7 @@ import os
 
 import httpx
 
+from sernia_mcp.clients.tls import report_certificate_failure
 from sernia_mcp.core.errors import ExternalServiceError
 
 _BASE = "https://api.clickup.com/api/v2"
@@ -48,4 +49,5 @@ async def clickup_request(
                 timeout=_TIMEOUT,
             )
         except httpx.HTTPError as exc:
+            report_certificate_failure("clickup", exc)
             raise ExternalServiceError(f"ClickUp API error: {exc}") from exc

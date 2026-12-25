@@ -13,6 +13,7 @@ from datetime import datetime
 
 import httpx
 from pydantic_ai import FunctionToolset, RunContext
+from sernia_mcp.clients.tls import observe_tls
 from sernia_mcp.core.clickup import format_assignees as _format_assignees
 from sernia_mcp.core.clickup.catalog import ClickUpReads, MaintenanceFields, format_custom_fields
 from sernia_mcp.core.clickup.writes import ClickUpWrites
@@ -45,13 +46,14 @@ async def _clickup_request(
         "Authorization": CLICKUP_API_KEY,
     }
     async with httpx.AsyncClient() as client:
-        return await client.request(
-            method,
-            f"{_BASE}{path}",
-            headers=headers,
-            json=json,
-            timeout=20,
-        )
+        with observe_tls("clickup"):
+            return await client.request(
+                method,
+                f"{_BASE}{path}",
+                headers=headers,
+                json=json,
+                timeout=20,
+            )
 
 
 async def _clickup_request_params(
@@ -66,13 +68,14 @@ async def _clickup_request_params(
         "Authorization": CLICKUP_API_KEY,
     }
     async with httpx.AsyncClient() as client:
-        return await client.request(
-            method,
-            f"{_BASE}{path}",
-            headers=headers,
-            params=params,
-            timeout=20,
-        )
+        with observe_tls("clickup"):
+            return await client.request(
+                method,
+                f"{_BASE}{path}",
+                headers=headers,
+                params=params,
+                timeout=20,
+            )
 
 
 # ClickUp IDs are machine-generated, never human-readable names: list IDs are

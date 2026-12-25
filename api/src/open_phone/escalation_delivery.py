@@ -24,6 +24,7 @@ from uuid import uuid4
 import httpx
 import logfire
 from pydantic import BaseModel, Field
+from sernia_mcp.clients.tls import observe_tls
 from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -275,12 +276,14 @@ class StudioClient:
     async def execution(self, sid: str) -> dict:
         if not SID_PATTERN.fullmatch(sid):
             raise ValueError("Invalid execution SID")
-        response = await self.client.get(f"{self.base}/{sid}")
+        with observe_tls("twilio_studio"):
+            response = await self.client.get(f"{self.base}/{sid}")
         response.raise_for_status()
         return response.json()
 
     async def matches(self, sid: str, delivery: EscalationDelivery) -> bool:
-        response = await self.client.get(f"{self.base}/{sid}/Context")
+        with observe_tls("twilio_studio"):
+            response = await self.client.get(f"{self.base}/{sid}/Context")
         response.raise_for_status()
         ctx = response.json().get("context", {})
         flow = ctx.get("flow", {})
@@ -309,15 +312,16 @@ class StudioClient:
     async def reconcile(self, delivery: EscalationDelivery, request: EscalationRequest) -> Outcome:
         # A bounded listing can prove a match, never prove absence. Do not POST
         # after a negative search, including when the prior execution has ended.
-        response = await self.client.get(
-            self.base,
-            params={
-                "DateCreatedFrom": (request.created_at - timedelta(minutes=2))
-                .replace(microsecond=0)
-                .isoformat(),
-                "PageSize": 100,
-            },
-        )
+        with observe_tls("twilio_studio"):
+            response = await self.client.get(
+                self.base,
+                params={
+                    "DateCreatedFrom": (request.created_at - timedelta(minutes=2))
+                    .replace(microsecond=0)
+                    .isoformat(),
+                    "PageSize": 100,
+                },
+            )
         response.raise_for_status()
         for execution in response.json().get("executions", []):
             sid = execution.get("sid", "")
@@ -331,19 +335,20 @@ class StudioClient:
 
     async def send(self, delivery: EscalationDelivery, request: EscalationRequest) -> Outcome:
         try:
-            response = await self.client.post(
-                self.base,
-                data={
-                    "To": delivery.recipient,
-                    "From": self.from_number,
-                    "Parameters": json.dumps(
-                        {
-                            "message_text": f"{request.message_text}\nIncident ID: {request.id[:12]}",
-                            "escalation_delivery_id": delivery.id,
-                        }
-                    ),
-                },
-            )
+            with observe_tls("twilio_studio"):
+                response = await self.client.post(
+                    self.base,
+                    data={
+                        "To": delivery.recipient,
+                        "From": self.from_number,
+                        "Parameters": json.dumps(
+                            {
+                                "message_text": f"{request.message_text}\nIncident ID: {request.id[:12]}",
+                                "escalation_delivery_id": delivery.id,
+                            }
+                        ),
+                    },
+                )
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
             return Outcome("retry", type(exc).__name__)
         except httpx.HTTPError as exc:
