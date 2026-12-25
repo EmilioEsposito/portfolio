@@ -1116,6 +1116,19 @@ def test_the_agents_can_do_little():
         assert policies == [{**always, **checked}, dict.fromkeys(names, "auto")]
 
 
+def test_the_agents_can_reach_what_the_setup_downloads():
+    """These scripts prepare the worker's container. It does without the GitHub CLI."""
+    scripts = (
+        ".claude/setup_remote.sh",
+        "scripts/setup-remote-node.sh",
+        "scripts/install-pnpm.cjs",
+        "apps/sernia_mcp/trust/bootstrap-pip.sh",
+    )
+    text = "".join((ROOT / script).read_text() for script in scripts)
+    needed = set(re.findall(r"https://([\w.-]+)", text)) - {"github.com"}
+    assert needed and needed <= set(agent.ENVIRONMENT["config"]["networking"]["allowed_hosts"])
+
+
 def test_a_call_that_needs_a_person_is_refused_once(cloud, github):
     asks = [{"type": "requires_action", "event_ids": ids} for ids in (["one", "two"], ["three"])]
     cloud.turns["worker"] = [lambda text: asks[0], lambda text: asks[1], lambda text: "refusal"]

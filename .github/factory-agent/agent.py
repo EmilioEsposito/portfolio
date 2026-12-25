@@ -80,8 +80,9 @@ ENVIRONMENT = {
                 "registry.npmjs.org",
                 "pypi.org",
                 "files.pythonhosted.org",
-                # The API reads this file when it starts, so the backend tests need it.
-                "openphone-public-api-prod.s3.us-west-2.amazonaws.com",
+                # The container has older versions of Node and Python than the repository needs.
+                "nodejs.org",
+                "releases.astral.sh",  # uv gets Python here
             ],
         },
     },
