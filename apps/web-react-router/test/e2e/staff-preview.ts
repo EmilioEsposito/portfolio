@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { build } from "vite";
 import { WEB_DIR } from "./setup.ts";
 
-export async function previewHtml(fixture = "handbook-fixture.tsx") {
+export async function previewHtml(fixture = "handbook-fixture.tsx", signedIn = false) {
   const output = await build({
     configFile: false,
     envFile: false,
@@ -22,7 +22,12 @@ export async function previewHtml(fixture = "handbook-fixture.tsx") {
           if (id === "@clerk/react-router") return "\0offline-auth";
         },
         load(id) {
-          if (id === "\0offline-auth") return "const getToken=async()=>null; export const useAuth=()=>({getToken})";
+          if (id === "\0offline-auth") return `
+            const getToken = async () => null;
+            export const useAuth = () => ({ getToken, isSignedIn: ${JSON.stringify(signedIn)} });
+            export const useUser = () => ({ user: null });
+            export const UserButton = () => null;
+          `;
         },
       },
     ],

@@ -2,8 +2,10 @@ import asyncio
 import json
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 import logfire
+from pydantic_ai import DeferredToolRequests
 from pydantic_ai.agent import AgentRunResult
 from pydantic_ai.messages import (
     ModelMessage,
@@ -13,14 +15,36 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
+from pydantic_ai.usage import RunUsage
 from pydantic_core import to_jsonable_python
-from sqlalchemy import JSON, DateTime, Float, Index, Integer, String, bindparam, func, select, text
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Float,
+    Index,
+    Integer,
+    String,
+    Text,
+    bindparam,
+    func,
+    select,
+    text,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from api.src.agent_conversations.identity import AGENT_NAME
 from api.src.agent_conversations.relay import include_relay_replies, relay_preview
-from api.src.agent_conversations.run_state import active_decision
+from api.src.agent_conversations.run_state import active_decision, public_run
+from api.src.agent_conversations.transcripts import (
+    checkpoint_open,
+    load_transcript,
+    save_transcript,
+    search_text,
+    summary_messages,
+    synthetic_requests,
+    transcript_store,
+)
 from api.src.database.database import Base, provide_session
 from api.src.utils.llm_cost_breakdown import gateway_billed_cost
 from api.src.zillow_leads.identity import is_lead_conversation
@@ -41,7 +65,12 @@ class AgentConversation(Base):
     clerk_user_id: Mapped[str | None] = mapped_column(String, index=True, nullable=True)
     # user_email for display/debugging convenience
     user_email: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Full checkpoint while a run is active. Settled native conversations
+    # keep only preview text and the pending batch in this lightweight index.
     messages: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    transcript_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    search_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    initiator_id: Mapped[str | None] = mapped_column(String, nullable=True)
     metadata_: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     # Sernia agent additions
@@ -122,18 +151,36 @@ async def get_conversation_messages(
         conversation = await get_agent_conversation(
             s, conversation_id, clerk_user_id, retries=retries, retry_delay=retry_delay
         )
-        if conversation and conversation.messages:
-            messages = ModelMessagesTypeAdapter.validate_python(conversation.messages)
-            if conversation.agent_name == AGENT_NAME and conversation.modality == "web_chat":
-                await include_relay_replies(s, conversation_id, messages)
-            return _repair_orphaned_tool_calls(
-                messages,
-                conversation_id,
-                # A failed run saves its history before its last tool calls can finish.
-                include_terminal=include_terminal
-                or bool((conversation.metadata_ or {}).get("partial")),
-            )
-        return []
+        if not conversation:
+            return []
+        messages, _ = await conversation_snapshot(
+            s, conversation, include_terminal=include_terminal
+        )
+        return messages
+
+
+async def conversation_snapshot(
+    session: AsyncSession, row: AgentConversation, *, include_terminal: bool = False
+) -> tuple[list[ModelMessage], DeferredToolRequests | None]:
+    """Read a single full snapshot, including the model's original review metadata."""
+    stored = await load_transcript(session, row)
+    messages = (
+        stored.messages if stored else ModelMessagesTypeAdapter.validate_python(row.messages or [])
+    )
+    if row.agent_name == AGENT_NAME and row.modality == "web_chat":
+        await include_relay_replies(session, row.id, messages)
+    return (
+        _repair_orphaned_tool_calls(
+            messages,
+            row.id,
+            # A settled model run can only offer the deferred batch the
+            # harness returned. Unfinished calls alone confer no authorization.
+            include_terminal=include_terminal
+            or bool((row.metadata_ or {}).get("partial"))
+            or (stored is not None and stored.deferred_tool_requests is None),
+        ),
+        stored.deferred_tool_requests if stored else None,
+    )
 
 
 def _repair_orphaned_tool_calls(
@@ -347,6 +394,7 @@ async def save_agent_conversation(
     contact_identifier: str | None = None,
     expected_run_id: str | None = None,
     expected_decision_id: str | None = None,
+    result: AgentRunResult | None = None,
 ) -> AgentConversation:
     """
     Save or update an agent conversation.
@@ -362,24 +410,6 @@ async def save_agent_conversation(
             routing data (``trigger_phone``, ``trigger_group_participants``)
             and provenance (``trigger_source``).
     """
-    # Convert messages to JSON-safe format using Pydantic's adapter
-    # mode='json' ensures bytes are serialized (e.g. to utf-8 string if valid, but care needed for raw binary)
-    # If messages contain raw binary that isn't utf-8 (like PDF bytes), dump_python(mode='json') might fail or produce errors.
-    # However, ModelMessagesTypeAdapter is usually robust.
-    # If you encounter encoding errors, we might need a custom serializer for bytes to base64.
-
-    if not agent_name:
-        logfire.error("No agent_name provided for conversation persistence")
-
-    try:
-        messages_json = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
-    except Exception:
-        logfire.exception("Failed to convert messages to JSON, using fallback")
-        # Fallback: simple to_jsonable_python which might leave bytes as is,
-        # but we iterate to stringify bytes to avoid DB errors
-        data = to_jsonable_python(messages)
-        messages_json = _sanitize_json(data)
-
     # Look up user email from Clerk for convenience/debugging
     # Skip for placeholder/system user IDs — not real Clerk users
     user_email = None
@@ -400,12 +430,16 @@ async def save_agent_conversation(
         populate_existing=True,
         with_for_update=bool(agent_name == AGENT_NAME or expected_run_id or expected_decision_id),
     )
+    if existing and existing.agent_name != agent_name:
+        raise ValueError("Conversation belongs to another agent")
     prior_metadata = existing.metadata_ if existing is not None else None
-    if (
-        expected_run_id
-        and (prior_metadata or {}).get("web_chat_run", {}).get("id") != expected_run_id
+    if not expected_run_id and (public_run(prior_metadata) or {}).get("status") == "running":
+        raise ValueError("Conversation has an active web run")
+    if expected_run_id and (
+        not checkpoint_open(prior_metadata)
+        or (prior_metadata or {}).get("web_chat_run", {}).get("id") != expected_run_id
     ):
-        raise ValueError("Conversation run was superseded or deleted")
+        raise ValueError("Conversation run was superseded, finished or deleted")
     # A background turn may have started before a reviewer claimed this batch.
     # Never let that turn overwrite an active decision, or let a late approval
     # overwrite a newer turn after its claim expired.
@@ -421,12 +455,47 @@ async def save_agent_conversation(
     }
     merged_metadata = {**carried, **(metadata or {})}
 
+    # Legacy conversations continue in place, including any awaiting
+    # approval. The lead agent has its own transcript and review protocol.
+    transcript_id = existing.transcript_id if existing else None
+    if existing is None and agent_name == AGENT_NAME and not is_lead_conversation(merged_metadata):
+        transcript_id = uuid4().hex
+    indexed_messages = messages
+    if transcript_id and not checkpoint_open(merged_metadata):
+        output = getattr(result, "output", None)
+        deferred = output if isinstance(output, DeferredToolRequests) else None
+        if merged_metadata.get("partial"):
+            deferred = None
+        elif result is None:
+            deferred = synthetic_requests(messages)
+        usage = getattr(result, "usage", None)
+        await save_transcript(
+            session,
+            transcript_id,
+            messages,
+            usage=usage if isinstance(usage, RunUsage) else None,
+            deferred=deferred,
+        )
+        indexed_messages = summary_messages(messages, deferred)
+    try:
+        messages_json = ModelMessagesTypeAdapter.dump_python(indexed_messages, mode="json")
+    except Exception:
+        logfire.exception("Failed to convert messages to JSON, using fallback")
+        messages_json = _sanitize_json(to_jsonable_python(indexed_messages))
+
+    # The Relay receiver's fixed kickoff is hidden in chat.
+    visible = (
+        messages[1:] if merged_metadata.get("trigger_source") == "agent_messaging" else messages
+    )
     conversation = AgentConversation(
         id=conversation_id,
         agent_name=agent_name,
         clerk_user_id=clerk_user_id,
         user_email=user_email,
         messages=messages_json,
+        transcript_id=transcript_id,
+        search_text=search_text(visible) if transcript_id else None,
+        initiator_id=existing.initiator_id if existing else clerk_user_id,
         metadata_=merged_metadata or None,
     )
     if modality is not None:
@@ -468,8 +537,8 @@ async def persist_agent_run_result(
     Convenience function to persist an agent run result to the database.
     Handles session creation and error logging.
 
-    Uses result.all_messages() which includes the full conversation.
-    This replaces the existing conversation in DB (upsert behavior).
+    The native store appends or branches at the first differing message.
+    Save the discovery and approval index in that same transaction.
 
     IMPORTANT: Always creates a fresh DB session. Route sessions can go stale
     during long-running agent calls (Neon idle timeout), so reusing them risks
@@ -515,6 +584,7 @@ async def persist_agent_run_result(
                     conversation_id=conversation_id,
                     agent_name=agent_name,
                     messages=all_messages,
+                    result=result,
                     clerk_user_id=clerk_user_id,
                     metadata=metadata,
                     estimated_tokens=total_tokens,
@@ -594,6 +664,8 @@ async def list_user_conversations(
     pending_only: bool = False,
     modality: str | None = None,
     session: AsyncSession | None = None,
+    query_text: str = "",
+    native_only: bool = False,
 ) -> list[dict]:
     """
     List conversations for an agent, optionally filtered by user.
@@ -625,6 +697,47 @@ async def list_user_conversations(
         # calls), and finally to ``trigger_message_preview`` from metadata.
         user_filter = "AND clerk_user_id = :clerk_user_id" if clerk_user_id else ""
         modality_filter = "AND modality = :modality" if modality else ""
+        if native_only and modality == "sms":
+            modality_filter = "AND (modality = :modality OR metadata_ ->> 'trigger_source' = 'sms')"
+        native_filter = "AND transcript_id IS NOT NULL" if native_only or query_text else ""
+        # Settled native rows end in the explicit pending batch, when any.
+        # Skip new closed chats before LIMIT, so ordinary activity doesn't
+        # bury older decisions during the transition.
+        pending_filter = (
+            """
+            AND (transcript_id IS NULL OR (
+                COALESCE(metadata_ -> 'web_chat_run' ->> 'status', 'completed') = 'completed'
+                AND messages -> -1 -> 'parts' -> 0 ->> 'part_kind' = 'tool-call'
+            ))
+            """
+            if pending_only
+            else ""
+        )
+        # Bound parameters and literal substring matching. No wildcard or tool-argument matches.
+        search_filter = (
+            """
+            AND (strpos(lower(search_text), lower(:needle)) > 0
+                OR strpos(lower(user_email), lower(:needle)) > 0
+                OR strpos(lower(metadata_ ->> 'from_address'), lower(:needle)) > 0
+                OR strpos(lower(replace(metadata_ ->> 'trigger_source', '_', ' ')), lower(:needle)) > 0
+                OR strpos(lower(metadata_ ->> 'trigger_contact_name'), lower(:needle)) > 0
+                OR strpos(lower(contact_identifier), lower(:needle)) > 0
+                OR strpos(lower(modality), lower(:needle)) > 0)
+        """
+            if query_text
+            else ""
+        )
+        # A result can match in a later turn. Show that passage instead of
+        # making the team open each chat to discover what matched.
+        search_preview = (
+            """
+            CASE WHEN strpos(lower(search_text), lower(:needle)) > 0
+            THEN substr(search_text, greatest(strpos(lower(search_text), lower(:needle)) - 26, 1), 125)
+            END
+        """
+            if query_text
+            else "NULL"
+        )
         query = text(f"""
             SELECT
                 id,
@@ -638,7 +751,10 @@ async def list_user_conversations(
                 cost_total,
                 run_count,
                 contact_identifier,
+                {search_preview} as match_preview,
                 CASE
+                    WHEN transcript_id IS NOT NULL AND metadata_ -> 'web_chat_run' ->> 'status' = 'running'
+                    THEN LEFT(split_part(search_text, chr(10), 1), 100)
                     WHEN metadata_ ->> 'trigger_source' = 'agent_messaging' THEN
                         LEFT(messages -> 1 -> 'parts' -> 0 ->> 'content', 384)
                     WHEN modality = 'sms' THEN COALESCE(
@@ -660,7 +776,10 @@ async def list_user_conversations(
             WHERE agent_name = :agent_name
               {user_filter}
               {modality_filter}
-            ORDER BY updated_at DESC
+              {native_filter}
+              {pending_filter}
+              {search_filter}
+            ORDER BY updated_at DESC, id
             LIMIT :limit
             OFFSET :offset
         """)
@@ -670,6 +789,9 @@ async def list_user_conversations(
             params["clerk_user_id"] = clerk_user_id
         if modality:
             params["modality"] = modality
+
+        if query_text:
+            params["needle"] = query_text
 
         result = await s.execute(query, params)
         rows = result.fetchall()
@@ -722,7 +844,7 @@ async def list_user_conversations(
                     "user_email": row.user_email,
                     "modality": modality,
                     "title": title,
-                    "preview": preview,
+                    "preview": row.match_preview or preview,
                     "estimated_tokens": row.estimated_tokens or 0,
                     "cost_last_run": row.cost_last_run,
                     "cost_total": row.cost_total or 0,
@@ -766,23 +888,23 @@ async def delete_conversation(
     Raises:
         ValueError: If conversation not found
     """
-    from sqlalchemy import delete
-
     async with provide_session(session) as s:
-        stmt = delete(AgentConversation).where(
-            AgentConversation.id == conversation_id,
-        )
-        if clerk_user_id is not None:
-            stmt = stmt.where(AgentConversation.clerk_user_id == clerk_user_id)
-        result = await s.execute(stmt)
-        await s.commit()
-
-        # Check if any row was deleted
-        if result.rowcount == 0:
+        row = await s.get(AgentConversation, conversation_id, with_for_update=True)
+        if row is None or (clerk_user_id is not None and clerk_user_id != row.clerk_user_id):
             raise ValueError(f"Conversation not found: {conversation_id}")
+
+        await remove_conversation(s, row)
+        await s.commit()
 
         logfire.info(f"Deleted conversation {conversation_id} for user {clerk_user_id}")
         return True
+
+
+async def remove_conversation(session: AsyncSession, conversation: AgentConversation) -> None:
+    if conversation.transcript_id:
+        store = await transcript_store(session)
+        await store.delete(conversation.transcript_id, scope=AGENT_NAME)
+    await session.delete(conversation)
 
 
 # =============================================================================
@@ -937,7 +1059,11 @@ async def get_conversation_with_pending(
             return None
 
         messages = await get_conversation_messages(conversation_id, clerk_user_id, session=s)
-        pending = extract_pending_approval_from_messages(messages)
+        pending = (
+            extract_pending_approval_from_messages(messages)
+            if _run_settled(conversation.metadata_)
+            else []
+        )
 
         return {
             "conversation_id": conversation_id,

@@ -32,6 +32,7 @@ OPERATIONS = (
     ("GET", "/conversation/unknown"),
     ("GET", "/conversation/unknown/messages"),
     ("GET", "/conversations/history"),
+    ("POST", "/conversations/search"),
     ("GET", "/workflow/pending"),
     ("POST", "/conversation/unknown/approve"),
     ("DELETE", "/conversation/unknown"),
@@ -71,7 +72,7 @@ from fastapi import FastAPI
 from api.src.agent_conversations.routes import router
 app = FastAPI()
 app.include_router(router, prefix="/api/agent-conversations")
-assert len(app.openapi()["paths"]) == 5
+assert len(app.openapi()["paths"]) == 6
 """
     result = subprocess.run(
         [sys.executable, "-c", code],
@@ -533,3 +534,67 @@ async def test_general_agent_mcp_web_approval_round_trip(client, authorized, mon
         async with AsyncSessionFactory() as session:
             await session.execute(delete(AgentConversation).where(AgentConversation.id == cid))
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_new_search_excludes_historical_turns_but_keeps_old_approvals(
+    client, authorized, monkeypatch
+):
+    """File-writer retirement never revives a capability or strands old decisions."""
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+    from api.src.agent_conversations.models import remove_conversation
+    from api.src.sernia_ai import conversation_handler
+
+    monkeypatch.setenv("SERNIA_KNOWLEDGE_BACKEND", "postgres")
+    resume = AsyncMock(side_effect=AssertionError("Never restart the check on a file denial"))
+    monkeypatch.setattr(conversation_handler, "resume_general_decision", resume)
+    legacy, current = f"legacy-{uuid4()}", f"current-{uuid4()}"
+    needle = f"visible-{uuid4()}"
+    messages = [ModelRequest(parts=[UserPromptPart(needle)])]
+    old_call = ToolCallPart("workspace_edit_file", {"path": "test.md"}, tool_call_id="old")
+    prefix = PREFIXES[1]
+    try:
+        async with AsyncSessionFactory() as session:
+            session.add(
+                AgentConversation(
+                    id=legacy,
+                    agent_name="sernia",
+                    clerk_user_id="system:synthetic",
+                    metadata_={"trigger_source": "scheduled_check"},
+                    messages=ModelMessagesTypeAdapter.dump_python(
+                        [*messages, ModelResponse(parts=[old_call])], mode="json"
+                    ),
+                )
+            )
+            await save_agent_conversation(session, current, "sernia", messages, "system:synthetic")
+        for url in PREFIXES:
+            result = await client.post(
+                url + "/conversations/search", json={"query": needle.upper()}
+            )
+            assert result.status_code == 200
+            assert [r["conversation_id"] for r in result.json()["conversations"]] == [current]
+            assert (
+                await client.post(
+                    url + "/conversations/search", json={"query": needle, "modality": "sms"}
+                )
+            ).json()["count"] == 0
+
+        old = f"{prefix}/conversation/{legacy}"
+        pending = (await client.get(f"{prefix}/workflow/pending")).json()["conversations"]
+        assert legacy in {x["conversation_id"] for x in pending}
+        assert (await client.get(old + "/messages")).json()["pending"][0]["tool_call_id"] == "old"
+        approve = {"decisions": [{"tool_call_id": "old", "approved": True}]}
+        deny = {"decisions": [{"tool_call_id": "old", "approved": False}]}
+        assert (await client.post(old + "/approve", json=approve)).status_code == 409
+        assert (await client.post(old + "/approve", json=deny)).json()["pending"] == []
+        assert (await client.post(old + "/approve", json=deny)).status_code == 409
+        resume.assert_not_awaited()
+        assert not (await client.get(old + "/messages")).json()["pending"]
+        async with AsyncSessionFactory() as session:
+            assert (await session.get(AgentConversation, legacy)).transcript_id is None
+    finally:
+        async with AsyncSessionFactory() as session, session.begin():
+            for cid in (legacy, current):
+                if row := await session.get(AgentConversation, cid):
+                    await remove_conversation(session, row)

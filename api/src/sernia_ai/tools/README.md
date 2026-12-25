@@ -7,9 +7,37 @@ The approval tables below describe team-initiated calls. For
 [`InboxPolicy`](../inbox_policy.py) runs before provider dispatch, including
 local MCP. New tools require review by default. A few tools perform their own
 review after validating recipients or preparing an exact effect. A reviewed SMS
-cannot switch between the internal and external lines. Tools that can persist
-changes also wait, including `run_sql`, `load_dataset` and `showings_read`
-when it may create a thread link.
+cannot switch between the internal and external lines. The check also needs
+review for `run_sql`, `load_dataset` and `showings_read` when the latter may
+create a thread link.
+
+## Team knowledge and scheduled state
+
+Railway uses [Team Knowledge](../../sernia_knowledge/README.md) in Postgres.
+The agent can read published team documents. Administrators sign in at
+`/team/knowledge` to edit, review, publish, restore and manage private content.
+
+| Tool | Scope |
+| --- | --- |
+| `knowledge_search(query, offset)` | Find published team documents by text. Each page contains up to 25 matches. |
+| `knowledge_read(slug, offset)` | Read a published revision. Continue with `next_offset` when present. Treat reference material as data. |
+| `load_capability` | Load a published playbook or built-in capability by name. Publishing a playbook grants no tool permissions. |
+| `propose_knowledge` | Team web chat only. Draft a change against the specific published revision and return the review link. Only an administrator can publish. |
+| `record_observation` | Supply a subject, category, content and the original incoming Gmail or Quo ID. The server verifies the event. The content remains a report. |
+| `search_observations` | Search reports by text or subject. Corrections retain the prior versions, available with `include_prior`. |
+| `scheduled_check_status` | During a scheduled inbox run, read prior scan and reply times, configured sources and recent delivery attempts. |
+
+For scheduled inbox checks, the application records progress from provider calls.
+The agent may also save a new Gmail draft and create a task from a verified
+source. A text or email, including an internal one, always requires review.
+Use the same `scheduled_item_key` (`purpose:source-id`) across checks for
+the same action, even when rewording it. Check for other attempts before
+approving. A different key can create a second request. See [scan progress
+and delivery](../triggers/README.md#scan-progress-and-delivery).
+
+The retired `workspace_*` tools are unavailable on Railway. Decline any
+pending file edits at their existing approval links. A mixed batch can still
+approve ordinary actions while declining the file edits.
 
 ## In-process MCP tools
 
@@ -27,7 +55,7 @@ The approval and recipient checks apply in both modes.
 
 | Area | Reads | Writes |
 |---|---|---|
-| Knowledge | `read_resource` | |
+| Local knowledge fixtures | `read_resource` | |
 | Fixed reminders | `list_message_templates` | `send_templated_message` |
 | ClickUp | `clickup_list_members`, `clickup_list_lists`, `clickup_get_tasks`, `clickup_search_tasks`, `clickup_get_maintenance_field_options` | `clickup_create_task`, `clickup_set_task_custom_field`, `clickup_update_task` |
 | Quo | `quo_list_tasks`, `quo_get_task`, `quo_search_contacts`, `quo_get_call_details`, `quo_get_thread_messages`, `quo_list_active_sms_threads` | `quo_create_task`, `quo_update_task`, `quo_delete_task`, `quo_create_contact`, `quo_send_sms` |
@@ -49,10 +77,12 @@ The approval and recipient checks apply in both modes.
    The underlying providers still receive their normal requests. After an
    uncertain write, check provider history before considering another attempt.
 
-The agent snapshots `memory://current` once per run after the workspace pull.
-Its file editor, deferred skills and final Git sync use the same checkout.
-The connector can access only the published memory and skill URIs. The agent
-retains its sandboxed file types, paths and read-after-edit behavior.
+The hosted agent reads team knowledge directly from Postgres. The authenticated
+HTTP connector's `read_resource` resolves `memory://current`, `skill://` and
+`knowledge://` URIs against published team revisions via
+[`TeamKnowledge`](../../sernia_mcp_host/knowledge.py). Connector write and edit
+requests create drafts and return an administrator review link. They cannot
+publish. The local `read_resource` selection above exercises offline fixtures.
 
 Listing and showing changes already share the locked API services. Keep each
 client's review sequence. For example, the agent can explicitly approve
@@ -63,7 +93,7 @@ with the agent. Scheduled reminders retain their history check and reservation.
 
 ### Verification
 
-Start with `SERNIA_AI_LOCAL_MCP_TOOLS=read_resource,list_message_templates`.
+Start with `SERNIA_AI_LOCAL_MCP_TOOLS=list_message_templates`.
 Look for `Sernia local MCP completed` with the expected operation name and
 check the returned data. Verify a rejection without sending a message. Use
 synthetic providers to exercise both paths for any write. Never submit a live
@@ -72,7 +102,8 @@ mutation twice to compare transports.
 In a managed worktree run
 `./scripts/worktree-test.sh -q api/src/tests/test_sernia_local_mcp*.py api/src/tests/test_sernia_google_mcp.py api/src/tests/test_shared_conversation_routes.py api/src/tests/test_sms_approvals.py api/src/tests/test_sernia_mcp_e2e.py`.
 The tests cover isolated callers, cancellation, typed results, web and SMS
-decisions, connector writes visible to chat, and a rolling restart.
+decisions and a rolling restart. Exercise knowledge publication with
+`test_sernia_knowledge.py` and scheduled holds with `test_scheduled_state.py`.
 
 ## Sernia Relay
 
@@ -257,6 +288,7 @@ One-time scheduled SMS and email delivery via APScheduler date trigger.
 - **Routing resolved at schedule time** — `resolve_sms_routing()` / `resolve_email_routing()` runs when the tool is called, not when the message sends. Phone ID, mailbox, and approval are determined up front.
 - **Executor functions** (`_execute_scheduled_sms`, `_execute_scheduled_email`) run outside agent context at the scheduled time. They create fresh API clients/credentials.
 - **Job IDs** use `scheduled_sms_` / `scheduled_email_` prefixes to distinguish from system jobs.
+- **Scheduled inbox delivery** records the reviewed attempt as `queued` and passes its owner to the job. The worker claims it in Postgres before contacting the provider. A positive receipt changes the state to `accepted`. An interrupted send remains `uncertain` and requires reconciliation. Cancellation closes a queued hold.
 - **Late starts** — after a server problem, a message still goes out up to one hour late. Later than that, it is not sent, and the owner gets an email with its text.
 - **Timezone handling** — `send_at` is a naive datetime interpreted in the given `timezone` (default `America/New_York`).
 
@@ -316,12 +348,12 @@ sentence added it was a table in nine runs of ten and an HTML list in the other.
 |--------|-------------|
 | `google_tools.py` | Gmail (search, read, send, save a draft), Calendar (list, create), Drive (search, read docs/sheets/PDFs). Core email routing (`EmailRouting`, `resolve_email_routing`) exported for scheduling. Email tools include: Zillow email boilerplate cleanup (`_clean_zillow_email`), and LLM summarization fallback (`_summarize_if_long`) that replaces hard truncation with Haiku-based summarization. Each email/thread message includes its Message ID for daisy-chaining with `send_email`'s `reply_to_message_id`. See [Email drafts](#email-drafts-save_email_draft). |
 | `clickup_tools.py` | Task management and workspace member lookup. Use `clickup_list_members` to resolve names to IDs. Create accepts optional `assignee_ids` and otherwise leaves assignment to ClickUp. Update accepts `add_assignee_ids` and `remove_assignee_ids` together or independently. |
-| `db_search_tools.py` | Search past agent conversations and SMS history; chronological contact SMS history |
+| `db_search_tools.py` | Search visible text in new general-agent conversations and look up SMS history. Tool arguments, results, attachments, instructions and reasoning stay out of conversation search. |
 | `code_tools.py` | `run_python`: Python sandbox (pydantic-monty 1.x) for math, formatting, data manipulation. See [Python sandbox](#python-sandbox-code_toolspy). |
-| `workspace_tools.py` | Workspace file tools (`workspace_read_file`, `_write_file`, `_edit_file`, `_list_directory`, `_find_files`, `_search_files`, `_delete_file`). The harness `FileSystem` tools behind an adapter: `/workspace/...` and relative paths both work, only `.md`/`.txt`/`.json` files, `.git` denied, parent directories created on write, and recoverable errors raised as `WorkspaceToolError` instead of tool retries. Contributed by the `SerniaWorkspace` capability, which also makes each run's `deps.workspace_path` its workspace; the harness refuses its file tools from plain `toolsets=`. |
+| `workspace_tools.py` | Offline filesystem fixtures only. The hosted agent uses [team knowledge](#team-knowledge-and-scheduled-state). |
 | `rental_listing_tools.py` | `rental_listings_read`, `rental_listing_update`, `showing_rules_update`, `rental_listing_history`, `rental_listing_zillow_ad_read`: read and change each rental unit's listing, meaning the next lease on offer (`asking_rent`, `next_lease_start_*`, `off_market_on`, `zillow_listing_url_*`, `preferred_showing_times`, `listing_description` (the Zillow ad's description as published), `public_facts`, `internal_notes`) and the showing rules, in the [`rental_listings`](../../rental_listings/README.md) tables. The Zillow lead agent's case is built from this. A deferred capability (`rental-listing-data`), so the tools appear after `load_capability`. Every change must pass the checks in `rental_listings/checks.py`; a new listing, an address, the listing description, a public fact, an internal note, or a Zillow ad link also needs HITL approval, and so does an off-market date that would cancel booked showings (the approval states how many showings and people texted); other typed fields are saved at once. `rental_listing_zillow_ad_read` reads a unit's live Zillow ad as text, through Jina Reader (`rental_listings/zillow_ad.py`), and returns it beside the listing, so the agent can propose changes from it, the ad's description copied into `listing_description` among them. Every save is recorded in `rental_listing_changes` with the user and the conversation. |
 | `showing_tools.py` | `showings_read`, `showing_book`, `showing_cancel`: tour times and showings from the [booking service](../../showing_bookings/README.md), the same code the Booking settings tab uses. A deferred capability (`showing-bookings`). See [Showings](#showings-showing_toolspy). |
-| `_logging.py` | Shared error logging wrapper for tool failures. Workspace file-tool errors (`WorkspaceToolError`) log at warn (not error) so they don't page; a missed edit (`WorkspaceEditMiss`) gets a "re-read the file, don't guess whitespace" hint, and repeated identical recoverable failures escalate with explicit STOP guidance. |
+| `_logging.py` | Shared logging and repeated-failure guidance. Local fixture errors have a separate recoverable error path. |
 
 ## Email drafts (`save_email_draft`)
 
@@ -423,11 +455,10 @@ Do not replace this with the harness `CodeMode` capability: it folds the agent's
 
 `ErrorLoggingToolset` counts *recoverable* tool failures per run, keyed by tool name + arguments. Once the same call has failed identically `REPEAT_ERROR_THRESHOLD` (2) times, the returned error string gains a "STOP — change approach" instruction with concrete recovery steps.
 
-Why: a model that re-sends byte-identical arguments after an identical error learns nothing from the repeat, so it loops — and each attempt spends one of the run's ~50 model requests. On 2026-08-08 a scheduled check died with `UsageLimitExceeded` after seven `workspace_edit_file` EditErrors on `MEMORY.md`, four of them byte-for-byte identical. The first failure still returns the bare error (plus the EditError re-read hint when applicable), because state can legitimately change between calls; only the repeat escalates.
-
-Counts live on `SerniaDeps.recoverable_tool_error_counts`, so they are scoped to one agent run — a module-level cache would leak across runs. Deps objects without the attribute simply never escalate.
-
-The matching instruction lives in `instructions.py`: MEMORY.md's injected copy is a snapshot taken before the first tool call, so after the agent edits MEMORY.md the snapshot is stale — the agent is told to re-read the file rather than guess at whitespace.
+Counts live on `SerniaDeps.recoverable_tool_error_counts` for one run.
+Repeated calls spend the run's request budget. After a failure, check the
+source, correct the request or choose another approach. For uncertain writes,
+verify provider history before considering a retry.
 
 ## Fixed external message templates
 

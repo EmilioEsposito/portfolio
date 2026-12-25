@@ -5,6 +5,7 @@ and the Zillow Leads Agent. The HTTP router serves the verified Sernia team.
 
 | File | Responsibility |
 | --- | --- |
+| `transcripts.py` | Native PydanticAI transcripts, deferred calls, previews and searchable text |
 | `models.py` | Conversation storage, pending approvals (`pending_approvals` for readers that name the conversations, such as the lead inbox), history, and persistence |
 | `routes.py` | Team conversation details, messages, history, pending queue, approval dispatch, and deletion |
 | `auth.py` | Verified-Sernia router gate and current-user identity helpers |
@@ -21,15 +22,14 @@ and the Zillow Leads Agent. The HTTP router serves the verified Sernia team.
 ## HTTP compatibility
 
 `api/index.py` mounts the same authenticated router at `/api/agent-conversations`
-and `/api/sernia-ai`. Existing web and mobile clients keep their current URLs;
-the new namespace is an additive alias. Request bodies, responses, shared-team
-access, and error status codes are unchanged.
+and `/api/sernia-ai`. Both URLs require the same verified team identity.
 
 | Method | Path under either prefix |
 | --- | --- |
 | GET | `/conversation/{conversation_id}` |
 | GET | `/conversation/{conversation_id}/messages` |
 | GET | `/conversations/history` |
+| POST | `/conversations/search` |
 | GET | `/workflow/pending` |
 | POST | `/conversation/{conversation_id}/approve` |
 | DELETE | `/conversation/{conversation_id}` |
@@ -40,11 +40,20 @@ conversation, which chat cannot continue) and the two sides of a hand-off,
 the general-agent chat it was handed to
 ([details](../zillow_leads/README.md#handing-a-lead-to-the-general-agent)).
 
-General chat, cancellation, context inspection, and general-agent settings remain
+General chat, cancellation and general-agent settings remain
 in `sernia_ai/routes.py` under `/api/sernia-ai`. Web Push keeps its existing
 `/api/sernia-ai/push` mount. Migration `0056_relay_threads` adds a link for each
 new Relay question. Answers are joined to the originating tool's output so an
 incoming delivery cannot replace a running turn or change a pending approval.
+
+The chat sidebar posts an optional query and modality to `/conversations/search`.
+It searches new team conversations, including text beyond the latest 50 titles.
+The API returns up to 50 matches in order of recent activity. A literal,
+case-insensitive match can come from visible conversation text, participant
+details or modality. The agent's search tool matches conversation text only.
+Neither search includes raw tool arguments, returns, attachments, reasoning or
+system instructions. Excerpts remain untrusted conversation data.
+The old Context preview and its endpoints have been removed.
 
 ## Approval ownership
 
@@ -81,7 +90,37 @@ Importing the shared router does not construct either agent. Ordinary history
 reads use stored messages; the existing SMS path loads its Quo adapter on demand.
 General execution code is imported only after selecting the general handler.
 
+On hosted systems, retired file edits can be denied through the original
+approval link. An all-file denial closes without running a model. Attempts
+to authorize a retired file tool return 409 before claiming the batch. An
+ordinary action in a mixed batch can still be approved when file calls are
+denied. All decisions are matched to the stored batch under the same lock.
+
 ## Storage details
+
+Migration `0061_sernia_transcripts` adds a nullable locator, first initiator
+and search text to `agent_conversations`. Pre-existing rows stay in place
+and remain available by direct link, in the administrative history and in the
+approval queue. Existing SMS threads also continue in place. The separate
+Zillow lead workflow retains its existing representation.
+
+New general-agent conversations use the harness's `PostgresConversationStore`.
+The harness creates and manages `sernia_conv_records`, `sernia_conv_entries`,
+`sernia_conv_messages` and `sernia_conv_branches` on first use. Include them
+with `agent_conversations` in database backups. Only the server resolves the
+opaque transcript locator. Store saves, revisions, index updates, billing and
+deletes use the same Postgres transaction.
+
+While a web run is in progress, `messages` holds its recoverable checkpoint.
+The terminal save writes the transcript and exact deferred calls, then reduces
+`messages` to previews and the current approval batch. Read the full history
+through `get_conversation_messages` or `conversation_snapshot`. Missing
+transcripts fail closed. An interrupted checkpoint remains readable without
+replaying a tool. Each approval begins with a fresh usage budget. Native
+usage accumulates, and billing counts only new responses.
+
+`test_sernia_transcripts.py` checks rollback, deletion, terminal checkpoints,
+search isolation, reviewer attribution, tool approval and per-run billing.
 
 - Demo callers filter by `clerk_user_id`; operational callers retain shared team
   access with `clerk_user_id=None`.
