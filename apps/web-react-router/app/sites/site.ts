@@ -38,6 +38,8 @@ export const SERNIA_PUBLIC_API_PREFIX = "/api/showing-bookings/public/";
 export const TEAM_API_PATHS = [
   // Sernia AI: chat, conversations, approvals, general agent settings and push notifications.
   "/api/sernia-ai/",
+  // Protected knowledge library, revisions and observations.
+  "/api/sernia-knowledge/",
   // Booking settings, calendar connections (Google sends the browser back to
   // /api/showing-bookings/calendar/callback), showing agents and showings. The
   // public booking API is under it too.
