@@ -280,6 +280,10 @@ export default function SoftwareFactoryPage() {
             repository.
           </p>
           <p>
+            A fix can miss the cause. If the error happens again in code that has the fix, the worker
+            gets a second try. If that does not stop it either, it comes to me.
+          </p>
+          <p>
             The first two errors, on December 24 and 25, had already been fixed by then. The worker named
             the change that did it and stopped, in under two minutes each, for $0.38 and $0.24.
           </p>
