@@ -40,7 +40,7 @@ jobs:
       pull-requests: read
       statuses: read
       vulnerability-alerts: read
-    uses: EmilioEsposito/software-factory/.github/workflows/dependency_factory.yml@832d1554d5c2bd511165ddd46d548cbfaaff44d4
+    uses: EmilioEsposito/software-factory/.github/workflows/dependency_factory.yml@b342e699c833685352dbc5815be8aa5f1511445e
     with:
       packages: ${{ inputs.packages || '' }}
       one_at_a_time: ${{ inputs.one_at_a_time || false }}
