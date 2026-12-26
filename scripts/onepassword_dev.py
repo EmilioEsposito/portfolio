@@ -2,7 +2,7 @@
 # requires-python = "==3.13.*"
 # dependencies = ["onepassword-sdk==0.5.0"]
 # ///
-"""Service configuration for macOS and Codex Cloud. Never persist or log credentials."""
+"""Service configuration for macOS and cloud sessions. Never persist or log credentials."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ ENVIRONMENT = {"web": WEB, "api": BACKEND, "mcp": BACKEND}
 KEYCHAIN_ACCOUNT = "1password"
 
 # Only these optional settings belong to a specific Mac. Shared routing is
-# read from the backend Environment on both the Mac and Codex Cloud.
+# read from the backend Environment on both the Mac and in cloud sessions.
 LOCAL_API_SETTINGS = {
     "SERNIA_TEAM_PHONE_EXTENSION",
     "ESCALATION_CUSTOM_INSTRUCTIONS",
@@ -45,6 +45,32 @@ SECRETS = {
     "web": dev_config.REQUIRED["web"],
     "api": (dev_config.API_KEYS - LOCAL_API_SETTINGS) | {"AGENT_MESSAGING_KEY"},
     "mcp": dev_config.MCP_KEYS,
+}
+
+# Claude's cloud sessions read web pages and issues with an open network, so the launcher gives
+# them only keys that reach no real person, message or business record. A new key stays out until
+# it is added here.
+CLAUDE_KEYS = {
+    "CLERK_SECRET_KEY",
+    "VITE_CLERK_PUBLISHABLE_KEY",
+    "SESSION_SECRET_KEY",
+    "PORTFOLIO_OPENROUTER_API_KEY",
+    "SHOWING_TOKEN_KEY",
+    "TURNSTILE_SECRET_KEY",
+    "TURNSTILE_SITE_KEY",
+    "FASTMCP_SERVER_AUTH_CLERK_DOMAIN",
+    "FASTMCP_SERVER_AUTH_CLERK_CLIENT_ID",
+    "FASTMCP_SERVER_AUTH_CLERK_CLIENT_SECRET",
+}
+# The API does not start without these. No provider accepts them.
+MADE_UP = {
+    "GOOGLE_OAUTH_CLIENT_ID": "made-up-google-client-id",
+    "GOOGLE_OAUTH_CLIENT_SECRET": "made-up-google-client-secret",
+    "CLICKUP_API_KEY": "made-up-clickup-key",
+    "TWILIO_ACCOUNT_SID": "made-up-twilio-sid",
+    "TWILIO_AUTH_TOKEN": "made-up-twilio-token",
+    "SERNIA_TEAM_PHONE": "+14125550100",
+    "TWILIO_ESCALATION_FROM_NUMBER": "+14125550199",
 }
 
 
@@ -93,7 +119,9 @@ def service_token(environment: str) -> str:
     return token
 
 
-async def read_settings(client: Client, service: str, *, cloud: bool = False) -> dict[str, str]:
+async def read_settings(
+    client: Client, service: str, *, cloud: bool = False, claude: bool = False
+) -> dict[str, str]:
     expected = ENVIRONMENT[service]
     environments = await client.environments.list()
     grants = {WEB, BACKEND} if cloud else {expected}
@@ -105,7 +133,7 @@ async def read_settings(client: Client, service: str, *, cloud: bool = False) ->
     ):
         raise ConfigError("Unexpected 1Password development Environment grants.")
     if cloud and await client.vaults.list():
-        raise ConfigError("The Codex Cloud reader must have no vault access.")
+        raise ConfigError("The cloud reader must have no vault access.")
     entries = await client.environments.list_secrets(ids[expected], reveal=True)
     allowed = set().union(*(SECRETS[s] for s, env in ENVIRONMENT.items() if env == expected))
     names = {entry.name for entry in entries}
@@ -121,6 +149,10 @@ async def read_settings(client: Client, service: str, *, cloud: bool = False) ->
     values = {e.name: e.value for e in entries if e.name in selected}
     if cloud:
         values.pop("AGENT_MESSAGING_KEY", None)
+    if claude:
+        values = {k: v for k, v in values.items() if k in CLAUDE_KEYS}
+        if service == "api":
+            values.update(MADE_UP)
     if any(not v.strip(" *=\n\t") or "\0" in v for v in values.values()):
         raise ConfigError("An empty or invalid setting was returned.")
     if service in ("api", "web") and not re.fullmatch(
@@ -141,19 +173,20 @@ async def read_settings(client: Client, service: str, *, cloud: bool = False) ->
 async def fetch(service: str) -> dict[str, str]:
     from onepassword import Client
 
-    cloud = dev_config.codex_cloud(dict(os.environ))
+    cloud = dev_config.cloud_session(dict(os.environ))
     if cloud:
         token = os.environ.pop(dev_config.CLOUD_TOKEN, "")
         if not token.startswith("ops_"):
-            raise ConfigError(f"Missing or invalid {dev_config.CLOUD_TOKEN} in Codex Cloud.")
+            raise ConfigError(f"Missing or invalid {dev_config.CLOUD_TOKEN} in this cloud session.")
     else:
         token = service_token(ENVIRONMENT[service])
     client = await Client.authenticate(
         auth=token,
-        integration_name="Portfolio Codex Cloud" if cloud else "Portfolio local development",
+        integration_name="Portfolio cloud session" if cloud else "Portfolio local development",
         integration_version="1.0.0",
     )
-    return await read_settings(client, service, cloud=cloud)
+    claude = dev_config.claude_cloud(dict(os.environ))
+    return await read_settings(client, service, cloud=cloud, claude=claude)
 
 
 def local_api_settings(primary: Path) -> dict[str, str]:
@@ -231,11 +264,11 @@ def main() -> int:
         or action not in ("check", "start", "migrate", "python")
         or (action in ("migrate", "python") and service != "api")
         or (action == "python") != bool(python_args)
-        or dev_config.other_hosted(dict(os.environ))
+        or dev_config.deployed(dict(os.environ))
     ):
         return 2
     try:
-        cloud = dev_config.codex_cloud(dict(os.environ))
+        cloud = dev_config.cloud_session(dict(os.environ))
         checkout = None if cloud else worktree.Checkout.find(dev_config.ROOT)
         local = checkout_settings(service, checkout)
         host = {k: v for k, v in os.environ.items() if k in dev_config.BASELINE}
@@ -251,6 +284,9 @@ def main() -> int:
             }
         else:
             env = dev_config.environment(service, {**values, **local}, host, "1password")
+        if service == "api" and dev_config.claude_cloud(dict(os.environ)):
+            names = ", ".join(sorted(MADE_UP))
+            print(f"api: made up in Claude cloud sessions: {names}", flush=True)
         if service == "api" and not cloud and os.getenv("SERNIA_AI_LOCAL_MCP_TOOLS"):
             env["SERNIA_AI_LOCAL_MCP_TOOLS"] = os.environ["SERNIA_AI_LOCAL_MCP_TOOLS"]
         if embed_mcp(service, cloud):

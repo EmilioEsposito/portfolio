@@ -102,11 +102,18 @@ def codex_cloud(host: dict[str, str]) -> bool:
     return bool(host.get("CODEX_ENVIRONMENT_ID")) or host.get("CODEX_CLOUD") == "1"
 
 
-def other_hosted(host: dict[str, str]) -> bool:
-    return (
-        host.get("CLAUDE_CODE_REMOTE") == "true"
-        or "RAILWAY_ENVIRONMENT_NAME" in host
-        or any(k.startswith("RAILWAY_") and k.endswith("_ID") for k in host)
+def claude_cloud(host: dict[str, str]) -> bool:
+    return host.get("CLAUDE_CODE_REMOTE") == "true"
+
+
+def cloud_session(host: dict[str, str]) -> bool:
+    """An agent's own container, with its own checkout and database."""
+    return codex_cloud(host) or claude_cloud(host)
+
+
+def deployed(host: dict[str, str]) -> bool:
+    return "RAILWAY_ENVIRONMENT_NAME" in host or any(
+        k.startswith("RAILWAY_") and k.endswith("_ID") for k in host
     )
 
 
@@ -114,12 +121,12 @@ def uses_onepassword(root: Path, source: str, host: dict[str, str]) -> bool:
     """An explicit source wins. Only local checkouts consult the clone's shared Git config."""
     if source != "auto":
         return source == "1password"
-    if codex_cloud(host):
+    if cloud_session(host):
         # Keep unmigrated workspaces working. A partial setup must never fall back.
         return CLOUD_TOKEN in host or CLOUD_SETTINGS in host
     if CLOUD_TOKEN in host or CLOUD_SETTINGS in host:
-        raise ConfigError("Cloud bindings need CODEX_ENVIRONMENT_ID or CODEX_CLOUD=1.")
-    if other_hosted(host) or host.get("CI") in ("1", "true") or not (root / ".git").exists():
+        raise ConfigError("Cloud bindings need a Codex Cloud or Claude cloud session.")
+    if deployed(host) or host.get("CI") in ("1", "true") or not (root / ".git").exists():
         return False
     result = subprocess.run(
         [
@@ -254,11 +261,7 @@ def resolve(
     service: str, source: str, host: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
     if source == "auto":
-        source = (
-            "railway"
-            if (codex_cloud(host) or host.get("CLAUDE_CODE_REMOTE") == "true")
-            else "local"
-        )
+        source = "railway" if cloud_session(host) else "local"
     if source == "railway":
         values = fetch(service, host)
     else:
@@ -266,7 +269,7 @@ def resolve(
         allowed = API_KEYS if service == "api" else WEB_KEYS
         values = {k: v for k, v in host.items() if k in allowed}
     if (ROOT / ".git").is_file() and not (
-        codex_cloud(host) or other_hosted(host) or host.get("CI") in ("1", "true")
+        cloud_session(host) or deployed(host) or host.get("CI") in ("1", "true")
     ):
         if __package__:
             from scripts import worktree
@@ -409,7 +412,7 @@ def launch(
     if action == "python":
         if service != "api" or not python_args:
             raise ConfigError("Supply API Python arguments after --.")
-        if not (codex_cloud(dict(os.environ)) or other_hosted(dict(os.environ))):
+        if not (cloud_session(dict(os.environ)) or deployed(dict(os.environ))):
             env.update({key: os.environ[key] for key in SCRIPT_INPUTS if key in os.environ})
         command = [str(ROOT / ".venv/bin/python"), *python_args]
         cwd = ROOT
@@ -475,8 +478,8 @@ def launch(
 
 def onepassword(service: str, action: str, host: dict[str, str], *python_args: str) -> int:
     """Pass only the selected reader's inputs to the locked SDK script."""
-    if other_hosted(host) or (action == "migrate" and service != "api"):
-        raise ConfigError("1Password startup requires local development or Codex Cloud.")
+    if deployed(host) or (action == "migrate" and service != "api"):
+        raise ConfigError("1Password startup requires local development or a cloud session.")
     command = [
         "uv",
         "run",
@@ -493,17 +496,19 @@ def onepassword(service: str, action: str, host: dict[str, str], *python_args: s
         for k, v in host.items()
         if k in BASELINE or k in {"VITE_PORT", "BACKEND_PORT", "PORT", "MCP_PORT"}
     }
-    if service == "api" and not codex_cloud(host):
+    if service == "api" and not cloud_session(host):
         if action == "python":
             clean.update({k: host[k] for k in SCRIPT_INPUTS if k in host})
         if host.get("PORTFOLIO_EMBED_MCP") == "1":
             clean["PORTFOLIO_EMBED_MCP"] = "1"
         if host.get("SERNIA_AI_LOCAL_MCP_TOOLS"):
             clean["SERNIA_AI_LOCAL_MCP_TOOLS"] = host["SERNIA_AI_LOCAL_MCP_TOOLS"]
-    if codex_cloud(host):
+    if cloud_session(host):
         if not host.get(CLOUD_TOKEN, "").startswith("ops_"):
-            raise ConfigError(f"Missing or invalid {CLOUD_TOKEN} in Codex Cloud.")
-        clean["CODEX_CLOUD"] = "1"
+            raise ConfigError(f"Missing or invalid {CLOUD_TOKEN} in this cloud session.")
+        # The reader gives a Claude session fewer keys, so that marker wins.
+        marker = {"CLAUDE_CODE_REMOTE": "true"} if claude_cloud(host) else {"CODEX_CLOUD": "1"}
+        clean.update(marker)
         clean[CLOUD_TOKEN] = host[CLOUD_TOKEN]
         if service == "api" and "PORTFOLIO_DATABASE_URL" in host:
             clean["PORTFOLIO_DATABASE_URL"] = host["PORTFOLIO_DATABASE_URL"]
