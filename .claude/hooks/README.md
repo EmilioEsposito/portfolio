@@ -72,13 +72,6 @@ several files, and the script reads both. Ruff uses the nearest configuration, s
 `apps/sernia_mcp/` keeps its own. It always exits 0 and never blocks an edit. Files
 written from the shell are not covered; `scripts/check.sh` reports those.
 
-## Checks before finishing (`check-on-stop.sh`) — Stop
-
-In Claude Code cloud sessions, runs [`scripts/check.sh`](../../scripts/check.sh) when the
-agent tries to end its turn, and sends failures back to it. After three failed tries it
-lets the turn end and says the work is not verified. Local sessions skip it, because each
-pause for a question would wait for the checks.
-
 ## Worktree provisioning (`worktree-provision.sh`) — SessionStart
 
 Runs `scripts/worktree-provision.sh <checkout> --once` for the checkout the session works
@@ -99,6 +92,10 @@ provisioner, and exits 0 outside a Git checkout or where the script is absent.
    or `deny`) and `permissionDecisionReason`, or print nothing to leave the call to
    normal permissions
 5. Register in `.claude/settings.json` under `hooks.PreToolUse`
+
+Do not run checks in a `Stop` hook. It runs whenever the agent ends its turn, also when it has a
+question, and a failure sends it back to work. It could then delete code that the next step
+needs, before anybody has answered.
 
 ## Testing Hooks
 

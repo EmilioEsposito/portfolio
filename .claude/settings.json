@@ -184,17 +184,6 @@
           }
         ]
       }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-on-stop.sh",
-            "timeout": 600
-          }
-        ]
-      }
     ]
   },
   "enabledPlugins": {
