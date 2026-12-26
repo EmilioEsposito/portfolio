@@ -194,6 +194,50 @@ async def test_old_and_new_urls_read_the_same_shared_history(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored",
+    [r'{"body": "Unit \q is ready"}', '{"body": "Unit 3 is rea'],
+    ids=["invalid escape", "cut off"],
+)
+@pytest.mark.parametrize("tool", ["record_test_decision", handle.SEND_REPLY, handle.ASK_TEAM])
+async def test_invalid_arguments_can_be_read_but_not_approved(
+    client, authorized, conversations, monkeypatch, tool, stored
+):
+    from api.src.sernia_ai import conversation_handler
+
+    send, resume = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(handle, "send_reply", send)
+    monkeypatch.setattr(conversation_handler, "resume_general_decision", resume)
+    cid = conversations[0 if tool == "record_test_decision" else 1]
+    call = ToolCallPart(tool, stored, tool_call_id="pending-test")
+    async with AsyncSessionFactory() as session:
+        await save_agent_conversation(
+            session,
+            cid,
+            "sernia",
+            [ModelRequest(parts=[UserPromptPart("Synthetic inquiry")]), ModelResponse([call])],
+        )
+    waiting = [{"tool_call_id": "pending-test", "tool_name": tool, "args": stored}]
+
+    async def shown():
+        for suffix in ("", "/messages"):
+            response = await client.get(f"{PREFIXES[0]}/conversation/{cid}{suffix}")
+            assert response.status_code == 200, response.text
+            assert response.json()["pending"] == waiting
+
+    await shown()
+    for override in (None, {"body": "Edited reply"}):
+        decision = {"tool_call_id": "pending-test", "approved": True, "override_args": override}
+        response = await client.post(
+            f"{PREFIXES[0]}/conversation/{cid}/approve", json={"decisions": [decision]}
+        )
+        assert response.status_code == 404, response.text
+    send.assert_not_called()
+    resume.assert_not_called()
+    await shown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("prefix", PREFIXES)
 async def test_delete_keeps_the_same_shared_team_behavior(
     client, authorized, conversations, prefix

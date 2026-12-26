@@ -999,7 +999,9 @@ async def pending_approvals(session: AsyncSession, ids: list[str]) -> dict[str, 
     return await _pending_approvals(session, ids)
 
 
-def extract_pending_approval_from_messages(messages: list[ModelMessage]) -> list[dict]:
+def extract_pending_approval_from_messages(
+    messages: list[ModelMessage], *, for_display: bool = False
+) -> list[dict]:
     """
     Extract all pending approval info from stored messages.
 
@@ -1011,8 +1013,14 @@ def extract_pending_approval_from_messages(messages: list[ModelMessage]) -> list
     - First run: [ModelRequest(user), ModelResponse(ToolCallPart)] - pending
     - After approval: [ModelRequest(user), ModelResponse(ToolCallPart), ModelRequest(ToolReturnPart), ModelResponse(text)] - not pending
 
+    Arguments that are not valid JSON raise ``ValueError``, which is what keeps such
+    a call from being approved. ``for_display`` returns their stored text instead, as
+    the pending list does. Never decide or run a call from that result.
+
     Returns a list of pending approvals (empty if none).
     """
+    read_args = _stored_args if for_display else json.loads
+
     # Collect all tool_call_ids that have been returned (executed)
     returned_tool_ids: set[str] = set()
     for msg in messages:
@@ -1032,7 +1040,7 @@ def extract_pending_approval_from_messages(messages: list[ModelMessage]) -> list
                             {
                                 "tool_call_id": part.tool_call_id,
                                 "tool_name": part.tool_name,
-                                "args": json.loads(part.args)
+                                "args": read_args(part.args)
                                 if isinstance(part.args, str)
                                 else part.args,
                             }
@@ -1060,7 +1068,7 @@ async def get_conversation_with_pending(
 
         messages = await get_conversation_messages(conversation_id, clerk_user_id, session=s)
         pending = (
-            extract_pending_approval_from_messages(messages)
+            extract_pending_approval_from_messages(messages, for_display=True)
             if _run_settled(conversation.metadata_)
             else []
         )
