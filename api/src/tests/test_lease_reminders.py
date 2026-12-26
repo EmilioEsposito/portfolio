@@ -19,6 +19,7 @@ from sqlalchemy import delete, select
 from api.src.agent_conversations.delivery import AutoApprovedSend
 from api.src.agent_conversations.identity import AGENT_NAME
 from api.src.agent_conversations.models import AgentConversation, save_agent_conversation
+from api.src.apscheduler_service import service
 from api.src.database.database import AsyncSessionFactory
 from api.src.google.gmail import service as gmail
 from api.src.sernia_ai.config import QUO_INTERNAL_COMPANY
@@ -400,3 +401,65 @@ async def test_expanded_window_catches_up_only_residents_without_an_existing_tex
     assert [p["to"] for p in env.posts] == [[TEAM], [THREE]]
     assert env.posts[-1]["content"] == template
     assert env.mail.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("interrupted", "tool_name"),
+    [
+        (TEAM, "lease_review_sms"),
+        ("email", "lease_review_email"),
+        (ONE, "send_templated_message"),
+    ],
+)
+async def test_a_shutdown_during_a_reserved_send_is_reported(
+    env, monkeypatch, interrupted, tool_name
+):
+    """No later check repeats a reserved send, so somebody has to look whether it arrived."""
+    env.contacts = [tenant(env.unit, ONE, env.end)]
+    sending = asyncio.Event()
+
+    async def never_accepted(*args, **kwargs):
+        sending.set()
+        await asyncio.Event().wait()
+
+    answer = env.http
+
+    async def http(req):
+        if req.method == "POST" and json.loads(req.content)["to"] == [interrupted]:
+            await never_accepted()
+        return answer(req)
+
+    monkeypatch.setattr(env, "http", http)
+    if interrupted == "email":
+        monkeypatch.setattr(mod, "send_email", never_accepted)
+
+    async def reminders(conversation_id):
+        env.run_ids.add(conversation_id)
+        await mod.run_lease_reminders(conversation_id)
+
+    monkeypatch.setattr(runner, "run_lease_reminders", reminders)
+    told = []
+
+    async def tell_owner(event):
+        await asyncio.sleep(0.05)  # the email takes a moment, and shutdown has to wait for it
+        told.append(event.exception)
+
+    monkeypatch.setattr(service, "handle_job_error", tell_owner)
+    monkeypatch.setattr(service, "_scheduler", None)
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT_NAME", raising=False)
+    scheduler = service.get_scheduler()
+    scheduler.start()
+    scheduler.add_job(run_scheduled_checks)
+    await asyncio.wait_for(sending.wait(), timeout=20)
+    await service.stop_scheduler(scheduler)
+
+    assert [type(error) for error in told] == [asyncio.CancelledError]
+    assert not env.inbox.called
+    async with AsyncSessionFactory() as db:
+        reserved = await db.scalars(
+            select(AutoApprovedSend.tool_name).where(
+                AutoApprovedSend.conversation_id.in_(env.run_ids)
+            )
+        )
+        assert tool_name in set(reserved)

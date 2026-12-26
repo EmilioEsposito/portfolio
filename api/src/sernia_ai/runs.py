@@ -28,6 +28,7 @@ Delivery rules, applied identically on every path:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -41,6 +42,7 @@ from api.src.agent_conversations.identity import AGENT_NAME
 from api.src.agent_conversations.models import persist_agent_run_result, save_agent_conversation
 from api.src.agent_conversations.push.service import notify_chat_response, notify_pending_approval
 from api.src.agent_conversations.relay import add_relay_preview
+from api.src.apscheduler_service.service import stopped_by_shutdown
 from api.src.database.database import AsyncSessionFactory
 from api.src.open_phone.service import send_message
 from api.src.sernia_ai.checkpoints import checkpoint
@@ -52,6 +54,7 @@ from api.src.sernia_ai.memory.git_sync import commit_and_push
 from api.src.sernia_ai.model_config import resolve_active_run_kwargs
 from api.src.sernia_ai.sms_approvals import STATE_KEY, approval_prompt, new_sms_approval
 from api.src.utils.background_tasks import create_logged_task
+from api.src.utils.logfire_config import cancellation_is_routine
 
 
 @dataclass(frozen=True)
@@ -333,7 +336,10 @@ async def run_and_finalize(
 
     The non-streaming paths (SMS and background triggers) use this. A failed
     run is logged and never raises — these run as background tasks with no
-    caller to report to.
+    caller to report to. A cancelled run is saved like a failed one and stays
+    cancelled, so that a scheduled job reports it. The exception is a scheduled
+    check whose agent is interrupted by the server's shutdown: it counts as a
+    failed run, because the next check reads from where the last full one ended.
 
     Args:
         keep_failed_run: Save the partial conversation when the run crashes.
@@ -343,12 +349,21 @@ async def run_and_finalize(
             thing for that merge to repair.
     """
     conversation_id = deps.conversation_id
+    job = asyncio.current_task()
+
+    def next_check_covers_it() -> bool:
+        return deps.scheduled_inbox and stopped_by_shutdown(job)
+
     await _release_connection(deps)
     with capture_run_messages() as captured:
         try:
-            result = await run_agent(
-                prompt, deps=deps, trigger_source=trigger_source, message_history=message_history
-            )
+            with cancellation_is_routine.set(next_check_covers_it):
+                result = await run_agent(
+                    prompt,
+                    deps=deps,
+                    trigger_source=trigger_source,
+                    message_history=message_history,
+                )
         except Exception:
             logfire.exception(
                 "sernia run: agent run failed",
@@ -362,6 +377,24 @@ async def run_and_finalize(
                     clerk_user_id=clerk_user_id,
                     metadata=metadata,
                 )
+            return None
+        except asyncio.CancelledError:
+            # Ask before the save, which a later shutdown could interrupt.
+            routine = next_check_covers_it()
+            # Show how far the run got; never replay it.
+            if keep_failed_run:
+                await save_failed_run(
+                    captured,
+                    conversation_id=conversation_id,
+                    clerk_user_id=clerk_user_id,
+                    metadata=metadata,
+                )
+            if not routine:
+                raise
+            logfire.warn(
+                "sernia run: scheduled check stopped by a server shutdown",
+                conversation_id=conversation_id,
+            )
             return None
 
     return await finalize_run(

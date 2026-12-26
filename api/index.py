@@ -58,6 +58,7 @@ from api.src.apscheduler_service.service import (
     get_scheduler,
     register_hello_apscheduler_jobs,
     remove_retired_jobs,
+    stop_scheduler,
 )
 from api.src.clickup.service import register_clickup_apscheduler_jobs
 from api.src.contact.routes import router as contact_router
@@ -254,7 +255,7 @@ async def lifespan(app: FastAPI):
             get_scheduler() if getattr(app.state, "apscheduler_startup_task", None) else None
         )
         if scheduler is not None and scheduler.running:
-            scheduler.shutdown(wait=False)  # Don't wait for jobs to complete
+            await stop_scheduler(scheduler)
     except Exception as e:
         logfire.warn(f"APScheduler shutdown error: {e}")
 
