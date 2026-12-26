@@ -96,6 +96,9 @@ one of these as blocking.
 Keep PRs focused. Include the validation you ran and the web preview URL:
 `https://react-router-portfolio-pr-<PR_NUMBER>.up.railway.app/`.
 Follow [PR environments](.github/PR_ENVIRONMENTS.md) for provisioning and cleanup.
+Do not update a branch only because it is behind `main`: that reruns every check and cancels the
+approval. Update it when GitHub reports a conflict, or when `main` got a new migration or lockfile
+and your change has one too. The tests on `main` catch other clashes after the merge.
 Merging to `main` deploys to production. Preserve service deploy configuration and
 unrelated staged provider changes.
 
