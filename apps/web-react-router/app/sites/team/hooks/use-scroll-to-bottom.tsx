@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { scrollWithinEnd } from "~/sites/team/lib/keep-in-view";
 
 export function useScrollToBottom<T extends HTMLElement>(): [
   RefObject<T | null>,
@@ -60,6 +61,7 @@ export function useScrollToBottom<T extends HTMLElement>(): [
           ? null
           : new ResizeObserver(() => {
               if (wasNearBottom) container.scrollTop = container.scrollHeight;
+              else scrollWithinEnd(container);
             });
       resizeObserver?.observe(container);
 
