@@ -10,13 +10,13 @@ import os
 import re
 import time
 from dataclasses import replace
-from datetime import datetime
 
 import httpx
 from pydantic_ai import FunctionToolset, RunContext
 from sernia_mcp.clients.tls import observe_tls
 from sernia_mcp.core.clickup import format_assignees as _format_assignees
 from sernia_mcp.core.clickup.catalog import ClickUpReads, MaintenanceFields, format_custom_fields
+from sernia_mcp.core.clickup.dates import due_day, due_ms
 from sernia_mcp.core.clickup.writes import ClickUpWrites
 
 from api.src.sernia_ai.config import (
@@ -237,7 +237,7 @@ async def get_task(ctx: RunContext[SerniaDeps], task_id: str) -> str:
     due_date = task.get("due_date")
     due_str = "no due date"
     if due_date:
-        due_str = datetime.fromtimestamp(int(due_date) / 1000).strftime("%Y-%m-%d")
+        due_str = due_day(due_date)
     list_info = task.get("list") or {}
 
     lines = [
@@ -406,7 +406,7 @@ def _writes(ctx: RunContext[SerniaDeps] | None) -> ClickUpWrites:
         request=_clickup_request,
         error=lambda resp: f"ClickUp API error (HTTP {resp.status_code}): {resp.text[:300]}",
         invalid=str,
-        due_ms=lambda value: int(datetime.fromisoformat(value).timestamp() * 1000),
+        due_ms=due_ms,
         check_fields=None if checked else _check_fields,
         check_task=None if checked else _check_task,
     )

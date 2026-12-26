@@ -758,7 +758,7 @@ async def test_clickup_writes_preserve_field_checks_and_unassigned_tasks(deps, c
                 "Fix sink",
                 custom_fields=[{"id": "CF1", "value": "Café"}],
                 assignee_ids=[8],
-                due_date="2027-02-01T14:00:00-05:00",
+                due_date="2027-02-01",
             ),
             await clickup.update_task(
                 ctx,
@@ -784,6 +784,9 @@ async def test_clickup_writes_preserve_field_checks_and_unassigned_tasks(deps, c
     assert "both added and removed" in direct[0][4]
     writes = [row for row in seen if row[0] in {"POST", "PUT"}]
     assert len(writes) == 10
+    # Noon in Pittsburgh, so ClickUp keeps the day.
+    noon = datetime(2027, 2, 1, 17, tzinfo=UTC)
+    assert writes[1][2]["due_date"] == int(noon.timestamp() * 1000)
     assert writes[2][2]["due_date"] is None
     assert writes[2][2]["assignees"] == {"add": [1], "rem": [7]}
     assert writes[3][2]["value"] is False and type(writes[4][2]["value"]) is int

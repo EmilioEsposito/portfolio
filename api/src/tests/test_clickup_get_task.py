@@ -32,7 +32,7 @@ async def test_get_task_formats_the_task():
         "name": "Furnace making loud sounds",
         "status": {"status": "to do"},
         "priority": None,
-        "due_date": None,
+        "due_date": "1798448400000",
         "assignees": [{"username": "Peppino", "id": 94066437}],
         "list": {"id": "901312027371", "name": "Maintenance"},
         "url": "https://app.clickup.com/t/17tm4679y54",
@@ -61,6 +61,7 @@ async def test_get_task_formats_the_task():
     mock_request.assert_awaited_once_with("GET", "/task/17tm4679y54")
     assert "Furnace making loud sounds (id: 17tm4679y54)" in result
     assert "Status: to do" in result
+    assert "Due: 2026-12-28" in result
     assert "Peppino (id: 94066437)" in result
     assert "Tenant reports a banging noise." in result
     assert "Property Address: 332 S Mathilda St" in result
