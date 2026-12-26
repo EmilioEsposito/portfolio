@@ -204,8 +204,8 @@ export default function SoftwareFactoryPage() {
         <p className="mt-5 text-lg leading-8 text-muted-foreground">
           A software factory takes work from a queue and carries it to production with little help
           from people. Scripts and AI agents make the changes, and tests and reviews decide which ones
-          ship. I run a small one that fixes security alerts in the packages this site depends on, and
-          errors in production.
+          ship. I run a small one that fixes security alerts in the packages this site depends on and
+          errors in production, and works on GitHub issues that I give it.
         </p>
         <p className={`mt-4 ${prose}`}>There are two kinds of factories, and mine has both:</p>
         <ul className={`mt-2 space-y-2 ${prose}`}>
@@ -298,6 +298,15 @@ export default function SoftwareFactoryPage() {
         </div>
       </Section>
 
+      <Section id="issues-title" title="Issues that I pick">
+        <p className={`mt-2 max-w-3xl ${prose}`}>
+          I can also give the worker a GitHub issue, by adding the label “factory” to it, even from my
+          phone. A script checks that I wrote the issue and that I added the label. A stranger’s issue
+          could contain orders for the agent, so it never becomes a task this way. The change then takes
+          the same path as any other, and I read it before it ships.
+        </p>
+      </Section>
+
       <Section id="upgrade-title" title="One real upgrade">
         <p className={`mt-2 max-w-3xl ${prose}`}>
           <code>soupsieve</code> finds HTML elements by CSS selector for Beautiful Soup, and two Python
@@ -372,6 +381,14 @@ export default function SoftwareFactoryPage() {
           className={`inline-flex items-center gap-2 ${link}`}
         >
           Read how errors are picked <ExternalLink aria-hidden="true" className="size-4" />
+        </a>
+        <a
+          href={`${FACTORY}/blob/main/docs/issue_task.md`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`inline-flex items-center gap-2 ${link}`}
+        >
+          Read how an issue becomes a task <ExternalLink aria-hidden="true" className="size-4" />
         </a>
       </footer>
     </main>

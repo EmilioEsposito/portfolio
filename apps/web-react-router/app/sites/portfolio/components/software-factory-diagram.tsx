@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Bot, Globe, ShieldAlert, Terminal, TriangleAlert, UserRound } from "lucide-react";
+import { Bot, CircleDot, Globe, ShieldAlert, Terminal, TriangleAlert, UserRound } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 
@@ -27,6 +27,7 @@ interface Step {
 const steps = {
   alert: { title: "Security alert", text: "Dependabot finds a known flaw in a package", icon: ShieldAlert },
   error: { title: "Error in production", text: "Logfire records a failure", icon: TriangleAlert },
+  issue: { title: "GitHub issue", text: "I give it the label “factory”", icon: CircleDot },
   sorting: { title: "Sorting", text: "Every day, by fixed rules", actor: "script" },
   update: { title: "Version update", text: "Compared with npm or PyPI", actor: "script" },
   tests: { title: "Tests", text: "The whole suite", actor: "script" },
@@ -41,7 +42,7 @@ type StepId = keyof typeof steps;
 type Point = [x: number, y: number];
 type Box = [x: number, y: number, width: number, height: number];
 type LineId =
-  | "alert-sorting" | "error-sorting" | "sorting-update" | "sorting-worker" | "sorting-me"
+  | "alert-sorting" | "error-sorting" | "issue-worker" | "sorting-update" | "sorting-worker" | "sorting-me"
   | "update-tests" | "tests-production" | "tests-worker"
   | "worker-checks" | "checks-reviewer" | "reviewer-me" | "me-production"
   // A problem in the checks or the review joins one line, which ends at the worker and at me.
@@ -73,11 +74,12 @@ interface Layout {
 }
 
 const wide: Layout = {
-  size: [1000, 398],
+  size: [1000, 450],
   type: { title: "text-[14px]", text: "text-[12.5px]", label: 13 },
   steps: {
     alert: [2, 2, 156, 82],
     error: [22, 240, 136, 84],
+    issue: [22, 344, 136, 74],
     sorting: [2, 124, 156, 72],
     update: [262, 34, 150, 74],
     tests: [440, 34, 160, 74],
@@ -94,9 +96,10 @@ const wide: Layout = {
   lines: {
     "alert-sorting": [[80, 84], [80, 124]],
     "error-sorting": [[90, 240], [90, 196]],
+    "issue-worker": [[158, 381], [213, 381], [213, 270], [262, 270]],
     "sorting-update": [[158, 150], [176, 150], [176, 71], [262, 71]],
     "sorting-worker": [[158, 174], [176, 174], [176, 246], [262, 246]],
-    "sorting-me": [[10, 196], [10, 388], [952, 388], [952, 288]],
+    "sorting-me": [[10, 196], [10, 440], [952, 440], [952, 288]],
     "update-tests": [[412, 71], [440, 71]],
     "tests-production": [[600, 71], [850, 71]],
     "tests-worker": [[520, 108], [520, 146], [278, 146], [278, 204]],
@@ -111,7 +114,7 @@ const wide: Layout = {
   labels: {
     routine: { text: ["routine"], at: [213, 63], anchor: "middle" },
     major: { text: ["new major", "version,", "or an error"], at: [213, 208], anchor: "middle" },
-    rest: { text: ["everything else"], at: [22, 380] },
+    rest: { text: ["everything else"], at: [22, 434] },
     "tests-pass": { text: ["pass"], at: [731, 63], anchor: "middle" },
     "tests-fail": { text: ["fail"], at: [400, 139], anchor: "middle" },
     "checks-pass": { text: ["pass"], at: [620, 238], anchor: "middle" },
@@ -125,54 +128,56 @@ const wide: Layout = {
 };
 
 const narrow: Layout = {
-  size: [336, 680],
+  size: [336, 726],
   type: { title: "text-[13px]", text: "text-[11px]", label: 11 },
   steps: {
     alert: [2, 2, 162, 58],
     error: [172, 2, 162, 58],
+    issue: [104, 134, 122, 54],
     sorting: [2, 78, 332, 42],
-    update: [8, 200, 98, 84],
-    tests: [8, 310, 98, 64],
-    worker: [134, 200, 116, 82],
-    checks: [134, 304, 116, 94],
-    reviewer: [134, 424, 116, 80],
-    me: [134, 532, 116, 52],
-    production: [2, 630, 332, 48],
+    update: [8, 246, 98, 84],
+    tests: [8, 356, 98, 64],
+    worker: [134, 246, 116, 82],
+    checks: [134, 350, 116, 94],
+    reviewer: [134, 470, 116, 80],
+    me: [134, 578, 116, 52],
+    production: [2, 676, 332, 48],
   },
   lanes: {
-    dark: { box: [2, 156, 110, 232], title: [10, 174], text: [10, 189] },
-    light: { box: [126, 156, 190, 442], title: [134, 174], text: [134, 189] },
+    dark: { box: [2, 202, 110, 232], title: [10, 220], text: [10, 235] },
+    light: { box: [126, 202, 190, 442], title: [134, 220], text: [134, 235] },
   },
   lines: {
     "alert-sorting": [[83, 60], [83, 78]],
     "error-sorting": [[253, 60], [253, 78]],
-    "sorting-update": [[97, 120], [97, 200]],
-    "sorting-worker": [[242, 120], [242, 200]],
-    "sorting-me": [[327, 120], [327, 570], [250, 570]],
-    "update-tests": [[57, 284], [57, 310]],
-    "tests-production": [[57, 374], [57, 630]],
-    "tests-worker": [[106, 342], [119, 342], [119, 241], [134, 241]],
-    "worker-checks": [[192, 282], [192, 304]],
-    "checks-reviewer": [[192, 398], [192, 424]],
-    "reviewer-me": [[192, 504], [192, 532]],
-    "me-production": [[192, 584], [192, 630]],
-    "checks-problem": [[250, 351], [305, 351]],
-    "reviewer-problem": [[250, 464], [305, 464]],
-    problem: [[250, 241], [305, 241], [305, 549], [250, 549]],
+    "issue-worker": [[226, 161], [242, 161]],
+    "sorting-update": [[97, 120], [97, 246]],
+    "sorting-worker": [[242, 120], [242, 246]],
+    "sorting-me": [[327, 120], [327, 616], [250, 616]],
+    "update-tests": [[57, 330], [57, 356]],
+    "tests-production": [[57, 420], [57, 676]],
+    "tests-worker": [[106, 388], [119, 388], [119, 287], [134, 287]],
+    "worker-checks": [[192, 328], [192, 350]],
+    "checks-reviewer": [[192, 444], [192, 470]],
+    "reviewer-me": [[192, 550], [192, 578]],
+    "me-production": [[192, 630], [192, 676]],
+    "checks-problem": [[250, 397], [305, 397]],
+    "reviewer-problem": [[250, 510], [305, 510]],
+    problem: [[250, 287], [305, 287], [305, 595], [250, 595]],
   },
   labels: {
     routine: { text: ["routine"], at: [90, 141], anchor: "end" },
-    major: { text: ["new major version,", "or an error"], at: [235, 135], anchor: "end" },
-    rest: { text: ["the rest"], at: [320, 141], anchor: "end" },
-    "tests-pass": { text: ["pass"], at: [63, 408] },
-    "tests-fail": { text: ["fail"], at: [104, 302], anchor: "end", onDark: true },
-    "checks-pass": { text: ["pass"], at: [198, 415] },
-    "checks-fail": { text: ["fail"], at: [255, 346] },
-    changes: { text: ["asks for", "changes"], at: [255, 446] },
-    back: { text: ["twice", "at most"], at: [255, 223] },
-    then: { text: ["then", "to me"], at: [255, 531] },
-    approves: { text: ["approves"], at: [198, 522] },
-    merge: { text: ["merge"], at: [198, 618] },
+    major: { text: ["new major", "version,", "or an error"], at: [249, 134] },
+    rest: { text: ["the rest"], at: [320, 188], anchor: "end" },
+    "tests-pass": { text: ["pass"], at: [63, 454] },
+    "tests-fail": { text: ["fail"], at: [104, 348], anchor: "end", onDark: true },
+    "checks-pass": { text: ["pass"], at: [198, 461] },
+    "checks-fail": { text: ["fail"], at: [255, 392] },
+    changes: { text: ["asks for", "changes"], at: [255, 492] },
+    back: { text: ["twice", "at most"], at: [255, 269] },
+    then: { text: ["then", "to me"], at: [255, 577] },
+    approves: { text: ["approves"], at: [198, 568] },
+    merge: { text: ["merge"], at: [198, 664] },
   },
 };
 
@@ -275,7 +280,8 @@ export default function SoftwareFactoryDiagram() {
       <Drawing layout={wide} className="mt-4 hidden w-full @4xl:block" />
       <Drawing layout={narrow} className="mx-auto mt-4 block w-full max-w-md @4xl:hidden" />
       <figcaption className="sr-only">
-        Work starts with a security alert or an error in production, and a script sorts both. For a
+        Work starts with a security alert, an error in production or a GitHub issue. A script sorts
+        the alerts and the errors. An issue goes straight to the worker when I give it a label. For a
         routine alert, it updates the version and runs the
         tests. If they pass, the update goes to production and nobody reads it. If they fail, the
         worker gets it. An error, or an alert that needs a new major version, also goes to the worker,
