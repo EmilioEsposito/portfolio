@@ -27,7 +27,7 @@ setup_remote_node() {
       tar -xJf "$archive" -C "$prefix" --strip-components=1
     )
   fi
-  node scripts/check-node-trust.cjs
+  node scripts/check-node-trust.cjs --development
   wanted="$(node -p "require('./package.json').packageManager.split('+')[0].slice(5)")"
   if [[ "$(pnpm --version 2>/dev/null)" != "$wanted" ]]; then
     # Hosted shells can export an uppercase prefix that wins over npm_config_prefix.
