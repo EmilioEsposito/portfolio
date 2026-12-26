@@ -88,16 +88,18 @@ def test_the_packages_that_wait_for_the_owner():
         names |= {package["name"] for package in locked}
     # Who gets in, what needs an approval, and what is sent to people.
     owners = {
-        *("@clerk/react-router", "@clerk/backend", "clerk-backend-api", "authlib", "pyjwt", "jose"),
+        *("@clerk/react-router", "@clerk/backend", "clerk-backend-api", "authlib", "pyjwt"),
         *("joserfc", "cryptography", "itsdangerous", "cookie", "dompurify", "starlette", "fastapi"),
-        *("mcp", "fastmcp", "@modelcontextprotocol/sdk", "pydantic-ai-slim", "ai", "@ai-sdk/react"),
+        *("mcp", "fastmcp", "pydantic-ai-slim", "ai", "@ai-sdk/react"),
         *("twilio", "svix", "pywebpush", "google-auth", "google-api-python-client"),
     }
     others = {
         *("class-variance-authority", "soupsieve", "minimatch", "zod", "vite", "tailwindcss"),
-        *("react", "react-router", "pypdf", "sqlalchemy", "httpx", "@hono/node-server"),
+        *("react", "react-router", "pypdf", "sqlalchemy", "httpx"),
     }
     assert owners | others <= names
+    # Nothing here uses these now, but they would have to wait, too.
+    owners |= {"@modelcontextprotocol/sdk", "jose"}
     waits = re.compile("|".join(SETTINGS["agents"]["owner_packages"]))
     assert {name for name in owners | others if waits.search(name)} == owners
 

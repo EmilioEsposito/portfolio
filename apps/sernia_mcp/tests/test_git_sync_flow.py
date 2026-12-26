@@ -80,23 +80,6 @@ def two_repos(tmp_path, monkeypatch):
     return {"remote": remote, "local": local}
 
 
-def _override_remote_url(local: Path) -> None:
-    """The git_sync code resets origin URL to https://<PAT>@github.com/<REPO>.
-
-    For tests we need to override that with the file-system path of the bare
-    remote so git can actually fetch/push. Patch the module-level helper.
-    """
-    import sernia_mcp.clients.git_sync as gs
-
-    remote_path = local.parent / "remote.git"
-
-    def _local_remote_url(_pat: str) -> str:
-        return str(remote_path)
-
-    # Monkeypatching at the module level — caller is responsible for cleanup.
-    gs._remote_url = _local_remote_url  # type: ignore[assignment]
-
-
 @pytest.fixture
 def patched_remote(two_repos, monkeypatch):
     """Patch ``_remote_url`` to point at the local bare remote."""

@@ -4,7 +4,7 @@ import time
 from typing import Annotated, Any
 
 import logfire
-from clerk_backend_api import AuthenticateRequestOptions, Clerk, RequestState, Session, User
+from clerk_backend_api import AuthenticateRequestOptions, Clerk, RequestState, User
 from fastapi import Depends, HTTPException, Request, status
 from sernia_mcp.core.identity import is_clerk_test_email
 
@@ -65,24 +65,6 @@ async def is_signed_in(request: Request) -> bool:
             detail="User is not signed in.",
         )
     return auth_state.is_signed_in
-
-
-async def get_auth_session(request: Request) -> Session:
-    """
-    FastAPI dependency that validates the JWT token and returns the Clerk session.
-    Raises 401 if token is invalid or missing.
-    """
-    auth_state = await get_auth_state(request)
-
-    if not auth_state.is_signed_in:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User is not signed in.",
-        )
-
-    session_id = auth_state.payload["sid"]
-    session = await clerk_client.sessions.get_async(session_id=session_id)
-    return session
 
 
 async def get_auth_user(request: Request) -> User:

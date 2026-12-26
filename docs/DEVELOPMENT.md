@@ -87,11 +87,12 @@ These commands use the selected database, so keep it separate from operational d
 
 This repository is public, so tests and examples use fictional phone numbers (`+1 412 555 01xx`). Live tests that need a real Quo thread or an internal phone read it from the environment and skip when it is unset: `TEST_QUO_CALL_THREAD_PHONE`, `TEST_QUO_GROUP_THREAD_PHONES` (two numbers, comma-separated), `TEST_INTERNAL_SMS_PHONE` and `TEST_INTERNAL_SMS_PHONE_2`. Supply them only to a deliberately selected `pnpm api:python -m pytest -m live ...` command. Keep real recipients out of Git.
 
-[`scripts/check.sh`](../scripts/check.sh) runs the lint, type and unit checks for the areas that differ from `origin/main`. Add `--full` for every area, the backend suite and the web build. The frontend checks on their own:
+[`scripts/check.sh`](../scripts/check.sh) runs the lint, type and unit checks for the areas that differ from `origin/main`, and looks for code there that nothing uses. Add `--full` for every area, the backend suite and the web build. The frontend checks on their own:
 
 ```bash
 pnpm --filter web-react-router typecheck
 pnpm --filter web-react-router test
+pnpm --filter web-react-router unused
 pnpm build
 ```
 

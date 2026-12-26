@@ -1,0 +1,13 @@
+// Finds code and packages of the web app that nothing uses. scripts/check.sh and the Tests workflow
+// run it. If something has to stay, add it here and say why.
+{
+  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+  // The browser tests load the fixtures by their file name.
+  "entry": ["test/**/*.test.{ts,mjs}", "test/e2e/*-fixture.tsx"],
+  "project": ["**/*.{ts,tsx,js,mjs,css}"],
+  // These are copied from shadcn/ui as a whole, and not every part is used.
+  "ignore": ["app/components/ui/**"],
+  // React Router writes these types when the type check runs, so a fresh checkout has none.
+  "ignoreUnresolved": ["/\\+types/"],
+  "ignoreExportsUsedInFile": true
+}

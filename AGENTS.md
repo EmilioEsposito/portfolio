@@ -64,8 +64,8 @@ what you could not check.
 
 - Mock external calls. Mark tests that reach a real provider or model `live`; they are
   excluded by default. Tests that need ignored fixtures skip when those are absent.
-- Never send real SMS to external contacts from tests. Only explicitly intended live
-  `send_internal_sms` tests may use the configured internal recipients.
+- Never send real SMS to external contacts from tests. Only a test that is marked `live` for this
+  purpose may send one, and only to the configured internal recipients.
 - Backend tests go in `api/src/tests/`, connector tests in `apps/sernia_mcp/tests/`, web
   tests in `apps/web-react-router/test/`. Pytest collects only `test_*.py`, because
   service modules contain functions named `test_*`.

@@ -92,6 +92,7 @@ dev = [
     "ipykernel",
     "ruff>=0.15.20",
     "pytest-xdist==3.8.0",
+    "vulture>=2.16",
 ]
 
 [tool.uv.sources]
@@ -118,6 +119,23 @@ constraint-dependencies = [
     "docutils>=0.23.1",
     "soupsieve>=4.0",
     "tornado>=6.6.1",
+]
+
+[tool.vulture]
+# scripts/check_unused_python.sh reports functions and classes that nothing uses.
+paths = ["api", "apps/sernia_mcp", "logfire", "scripts", "conftest.py"]
+exclude = [
+    "*/.venv/*",
+    "*/migrations/versions/*",
+    "*/tools/code_prelude.py", # the code sandbox reads this file and runs it
+]
+ignore_decorators = ["@*"] # a framework calls these, such as routes, agent tools and fixtures
+# Each of these looks unused, but something else needs it.
+ignore_names = [
+    "pytest_*",    # pytest calls these hooks
+    "wait_for_db", # api/start.sh calls it
+    "Example",     # without these two models, Alembic's next migration would drop their tables
+    "Example2",
 ]
 
 [tool.ruff]

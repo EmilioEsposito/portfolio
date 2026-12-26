@@ -395,12 +395,3 @@ def test_the_notice_job_is_registered_only_by_the_scheduler_startup():
     assert calls_named(startup, "register_showing_notices") == everywhere
     # That startup task runs only when background automation is on.
     assert "if background_automation_enabled():" in index
-
-
-def from_package_imports(tree: ast.AST) -> list[tuple[str, str]]:
-    """``from package import a, b`` lines, as (package, names)."""
-    return [
-        (node.module, ",".join(alias.name for alias in node.names))
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module
-    ]
