@@ -6,7 +6,8 @@
  * Each server gets a clean environment built here, not the shell's: no
  * secret reaches it, Quo and Google are never configured, Turnstile uses
  * Cloudflare's test keys (which the API answers itself outside production),
- * and the send mode stays capture.
+ * and the send mode stays capture. The one exception is the signed-in run
+ * (SIGNED_IN below), whose servers get the key of a Clerk test app.
  */
 import { fileURLToPath } from "node:url";
 
@@ -26,9 +27,32 @@ export const UNIT = "900-01";
 /** The fictional team number the API hands out after the bot check. */
 export const TEAM_PHONE = "+14125550100";
 
+/**
+ * The signed-in run, which has to be asked for: only team-signed-in.spec.ts
+ * runs, with the Clerk test app "Portfolio Factory" and its made-up user. A
+ * CLERK_SECRET_KEY in the shell alone does not turn it on, since it can belong
+ * to another Clerk app.
+ */
+export const SIGNED_IN = process.env.E2E_SIGNED_IN === "1";
+export const SIGNED_IN_CLERK_HOST = "warm-pheasant-1795.clerk.accounts.dev";
+export const SIGNED_IN_USER = { id: "user_3O0I29EYd5GaVX7ISN9ipceFosn", email: "factory-worker@serniacapital.com" };
+
+/** The test app's keys for both servers. */
+function signedInClerkKeys(): Record<string, string> {
+  const secret = process.env.CLERK_SECRET_KEY;
+  if (!secret) throw new Error("E2E_SIGNED_IN=1 needs CLERK_SECRET_KEY, the secret key of the Clerk test app.");
+  return {
+    CLERK_PUBLISHABLE_KEY: `pk_test_${Buffer.from(`${SIGNED_IN_CLERK_HOST}$`).toString("base64")}`,
+    CLERK_SECRET_KEY: secret,
+  };
+}
+
 function base(): Record<string, string> {
   const keep: Record<string, string> = {};
-  for (const name of ["PATH", "HOME", "TMPDIR", "LANG", "TZ"]) {
+  const names = ["PATH", "HOME", "TMPDIR", "LANG", "TZ"];
+  // The signed-in run's servers call Clerk, through whatever certificates this machine trusts.
+  if (SIGNED_IN) names.push("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE");
+  for (const name of names) {
     const value = process.env[name];
     if (value) keep[name] = value;
   }
@@ -63,6 +87,7 @@ export function apiEnvironment(): Record<string, string> {
     QUO_WEBHOOK_SECRET: "test-openphone-webhook",
     TWILIO_ESCALATION_FROM_NUMBER: "+14125550199",
     SERNIA_TEAM_PHONE: TEAM_PHONE,
+    ...(SIGNED_IN ? signedInClerkKeys() : {}),
   };
 }
 
@@ -80,11 +105,12 @@ const MADE_UP_CLERK_KEYS = {
   CLERK_TELEMETRY_DISABLED: "1",
 };
 
-/** The web server's environment: where the API is, the pages switched on, and made-up Clerk keys. */
+/** The web server's environment: where the API is, the pages switched on, and Clerk keys (made-up ones unless SIGNED_IN). */
 export function webEnvironment(): Record<string, string> {
   return {
     ...base(),
     ...MADE_UP_CLERK_KEYS,
+    ...(SIGNED_IN ? signedInClerkKeys() : {}),
     NODE_ENV: "production",
     PORT: String(WEB_PORT),
     BACKEND_PORT: String(API_PORT),
