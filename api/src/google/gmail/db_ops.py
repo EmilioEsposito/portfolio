@@ -137,31 +137,3 @@ async def get_email_by_message_id(session: AsyncSession, message_id: str) -> Ema
     except Exception as e:
         logfire.exception(f"Error fetching email message {message_id}: {str(e)}")
         raise
-
-
-async def get_emails_by_thread_id(session: AsyncSession, thread_id: str) -> list[EmailMessage]:
-    """
-    Retrieve all email messages in a thread.
-
-    Args:
-        session: SQLAlchemy async session
-        thread_id: Gmail thread ID
-
-    Returns:
-        List of EmailMessage instances in the thread
-    """
-    try:
-        logfire.info(f"Fetching email messages for thread: {thread_id}")
-        result = await session.execute(
-            select(EmailMessage)
-            .where(EmailMessage.thread_id == thread_id)
-            .order_by(EmailMessage.received_date)
-        )
-        messages = result.scalars().all()
-
-        logfire.info(f"Found {len(messages)} messages in thread {thread_id}")
-        return list(messages)
-
-    except Exception as e:
-        logfire.exception(f"Error fetching thread {thread_id}: {str(e)}")
-        return []

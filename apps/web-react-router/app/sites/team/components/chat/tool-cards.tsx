@@ -26,31 +26,12 @@ import {
   Loader2,
   Edit3,
   RotateCcw,
-  Zap,
 } from "lucide-react";
 
 export interface PendingApproval {
   toolCallId: string;
   toolName: string;
   args: Record<string, any>;
-}
-
-/**
- * Convert pending approvals from API format (snake_case array) to frontend format (camelCase single).
- * API returns: [{tool_call_id, tool_name, args}, ...] or empty array/null
- * Frontend expects: {toolCallId, toolName, args} or null
- * @deprecated Use convertAllPendingFromApi for multi-approval support
- */
-export function convertPendingFromApi(
-  pending: any[] | null
-): PendingApproval | null {
-  if (!pending || pending.length === 0) return null;
-  const first = pending[0];
-  return {
-    toolCallId: first.tool_call_id,
-    toolName: first.tool_name,
-    args: first.args || {},
-  };
 }
 
 /**
@@ -941,48 +922,5 @@ export function ToolResultCard({
         <p className="text-sm whitespace-pre-wrap">{answer.text}</p>
       </div>
     </>
-  );
-}
-
-/** Generic tool invocation display */
-export function ToolInvocationDisplay({
-  toolName,
-  args,
-  result,
-}: {
-  toolName: string;
-  args?: any;
-  result?: any;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const inputText = args ? JSON.stringify(args, null, 2) : "";
-  const outputText = result
-    ? typeof result === "string"
-      ? result
-      : JSON.stringify(result, null, 2)
-    : "";
-
-  return (
-    <div className="rounded-lg border border-border overflow-hidden bg-muted/20">
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted/50 transition-colors"
-      >
-        <Zap className="w-3.5 h-3.5 shrink-0" />
-        <span className="text-xs font-medium flex-1 text-left">Tool</span>
-        <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-          {toolName}
-        </Badge>
-        <span className="text-[10px] text-muted-foreground">
-          {isOpen ? "\u25BC" : "\u25B6"}
-        </span>
-      </button>
-      {isOpen && (
-        <div className="px-3 pb-2 space-y-1.5">
-          {inputText && <ToolDetailBox label="Input" content={inputText} />}
-          {outputText && <ToolDetailBox label="Output" content={outputText} />}
-        </div>
-      )}
-    </div>
   );
 }

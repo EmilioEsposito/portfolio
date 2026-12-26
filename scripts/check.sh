@@ -46,8 +46,10 @@ fi
 if changed '\.py$|(^|/)(pyproject\.toml|ruff\.toml|uv\.lock)$'; then
   check "ruff check" uv run ruff check .
   check "ruff format" uv run ruff format --check .
+  check "unused Python code" scripts/check_unused_python.sh
 fi
 if changed '^(apps/web-react-router|packages|patches)/|^(package\.json|pnpm-.*\.yaml)$'; then
+  check "unused web code" ./scripts/worktree-run.sh pnpm --filter web-react-router unused
   check "web typecheck" ./scripts/worktree-run.sh pnpm --filter web-react-router typecheck
   check "web tests" ./scripts/worktree-run.sh pnpm --filter web-react-router test
 fi

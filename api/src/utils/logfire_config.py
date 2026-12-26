@@ -157,7 +157,3 @@ def ensure_logfire_configured(
 
     _CONFIGURED = True
     _CONFIGURED_MODE = mode
-
-
-def is_logfire_configured() -> bool:
-    return _CONFIGURED

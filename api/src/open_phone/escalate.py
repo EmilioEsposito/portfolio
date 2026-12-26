@@ -1,5 +1,4 @@
 import os
-import re  # Added for normalization function
 from typing import Literal
 
 # from twilio.rest import Client # removed to reduce bundle size
@@ -20,9 +19,6 @@ from api.src.open_phone.escalation_policy import (
 from api.src.open_phone.escalation_policy import (
     ai_instructions as ai_instructions,
 )
-from api.src.open_phone.escalation_policy import (
-    explicit_keywords,
-)
 from api.src.utils.phone_config import optional_phone_list, required_us_phone
 
 # --- Twilio Configuration ---
@@ -38,24 +34,6 @@ if not TWILIO_AUTH_TOKEN:
 # twilio_client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN) # removed to reduce bundle size
 
 
-# Explicit keywords Escalation
-
-negation_prefixes = [
-    "notan",
-    "nota",
-    "not",
-    "non",
-]
-
-# sort keywords by length, longest first
-explicit_keywords.sort(key=len, reverse=True)
-negation_phases = [
-    negation_prefix + explicit_keyword
-    for negation_prefix in negation_prefixes
-    for explicit_keyword in explicit_keywords
-]
-
-
 # Phone numbers come from settings, not this public file (see
 # api/src/utils/phone_config.py). Senders whose messages never escalate:
 never_escalate_from_numbers = optional_phone_list("ESCALATION_IGNORED_SENDERS")
@@ -68,18 +46,6 @@ ESCALATE_FROM_NUMBER = required_us_phone("TWILIO_ESCALATION_FROM_NUMBER")
 
 # Default escalation recipients, resolved from the contacts DB by slug.
 DEFAULT_ESCALATION_CONTACT_SLUGS = ["emilio", "peppino"]
-
-
-# --- Normalization function ---
-def normalize_text_for_keyword_search(text: str) -> str:
-    if not text:
-        return ""
-    # Lowercase and remove all non-alphanumeric characters
-    text = re.sub(r"[^a-z0-9]", "", text.lower())
-    # remove negation phrases
-    for negation_phrase in negation_phases:
-        text = text.replace(negation_phrase, "")
-    return text
 
 
 async def ai_assess_for_escalation(
@@ -169,14 +135,7 @@ async def analyze_for_twilio_escalation(
     except Exception as e:
         logfire.error(f"AI Error assessing for escalation: {e}")
 
-    # Keyword fallback disabled — was too noisy with false positives
-    # if not should_escalate and any(
-    #     keyword in normalize_text_for_keyword_search(event_message_text)
-    #     for keyword in explicit_keywords
-    # ):
-    #     should_escalate = True
-    #     reason = f"Keyword fallback escalation triggered for event_id={event_id}"
-    #     logfire.info(f"Explicit keyword escalation triggered. event_id={event_id} message_text={event_message_text}")
+    # There is no fallback on keywords, because it had too many false positives.
 
     event_message_text = (
         f"URGENT! {event_from_number} said: {event_message_text}"  # Prepend identifier
