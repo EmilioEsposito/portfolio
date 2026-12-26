@@ -1,10 +1,12 @@
 """Regression coverage for internal replies hidden by shared-line-only reads."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from sernia_mcp.core.errors import ExternalServiceError
 from sernia_mcp.core.quo import contacts as q
 
 A = "+14125550101"
@@ -60,6 +62,36 @@ async def test_direct_history_uses_contact_sending_line(monkeypatch, internal, i
     assert set(paths) == {"/v1/messages", "/v1/calls"}
     assert "Repair completed today" in result
     assert ("Inbox: Sernia AI Intern" if use_ai else "Inbox: Sernia Capital Team") in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["/v1/messages", "/v1/calls"])
+async def test_failed_read_waits_for_the_other_before_closing_the_client(monkeypatch, failing):
+    """A read that outlives the client loses its connection and is sent again."""
+    monkeypatch.setattr(q, "get_all_contacts", AsyncMock(return_value=[]))
+    both_started = asyncio.Barrier(2)
+    events = []
+
+    class Transport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            await both_started.wait()
+            if request.url.path == failing:
+                return httpx.Response(500)
+            await asyncio.sleep(0.05)
+            events.append("slower read finished")
+            return httpx.Response(200, json={"data": []})
+
+        async def aclose(self):
+            events.append("client closed")
+
+    monkeypatch.setattr(
+        q,
+        "build_quo_client",
+        lambda: httpx.AsyncClient(base_url="https://api.openphone.com", transport=Transport()),
+    )
+    with pytest.raises(ExternalServiceError, match="500"):
+        await q.get_thread_messages_core(A)
+    assert events == ["slower read finished", "client closed"]
 
 
 @pytest.mark.asyncio
