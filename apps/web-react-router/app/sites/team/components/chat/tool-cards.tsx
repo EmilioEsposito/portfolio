@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { Fragment, useLayoutEffect, useState, type ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
 import {
@@ -9,13 +9,15 @@ import {
 } from "~/components/ui/card";
 import { Label } from "~/components/ui/label";
 import { cn } from "~/lib/utils";
+import { approvalEffect, approvalRows } from "~/sites/team/lib/approval-details";
 import { LEAD_NEEDS_A_PERSON, LEAD_REPLY } from "~/sites/team/lib/lead-hand-off";
+import type { ChatDecision } from "~/sites/team/lib/sernia-chat-recovery";
+import { describeCall } from "~/sites/team/lib/team-home";
 import { MessageEditSheet } from "~/sites/team/components/chat/message-edit-sheet";
 import {
   htmlFromArgs,
   messageFromArgs,
   overrideArgs,
-  relayAction,
   unreadableArgs,
   type MessageEdit,
 } from "~/sites/team/lib/approval-edits";
@@ -74,9 +76,25 @@ export interface ApprovalDecisionPayload {
   override_args?: Record<string, any>;
 }
 
+/** A decision that did not go through, or may not have. */
+export class ApprovalError extends Error {
+  constructor(
+    message: string,
+    /** Refused before anything ran: the decision was not taken. */
+    readonly refused: boolean,
+    /** The API said so itself. Otherwise the connection broke, and the work may be going on. */
+    readonly answered: boolean,
+  ) {
+    super(message);
+  }
+}
+
 /**
  * POST a batch of approve/deny decisions to the Sernia approve endpoint.
  * Shared between the approval card and the main chat input's "deny with feedback" path.
+ *
+ * The answer comes once the approved work is done, which can take minutes.
+ * Fails with an ApprovalError.
  *
  * When `userMessage` is provided, the backend bundles it with the ToolReturnParts
  * into a single ModelRequest (see PydanticAI CallToolsNode), so the user's reply
@@ -88,46 +106,40 @@ export async function submitApprovalDecisions(params: {
   getToken: () => Promise<string | null>;
   decisions: ApprovalDecisionPayload[];
   userMessage?: string;
+  signal?: AbortSignal;
 }): Promise<any> {
-  const token = await params.getToken();
-  const url = `${params.apiBase}/conversation/${params.conversationId}/approve`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      decisions: params.decisions,
-      ...(params.userMessage ? { user_message: params.userMessage } : {}),
-    }),
-  });
-  if (!res.ok) {
-    const error = await res.json().catch(() => ({}));
-    throw new Error(error.detail || "Failed to process approval");
+  const broken = () =>
+    new ApprovalError("Couldn't confirm that your decision arrived. Check your connection and try again.", false, false);
+  let res: Response;
+  try {
+    const token = await params.getToken();
+    res = await fetch(`${params.apiBase}/conversation/${params.conversationId}/approve`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        decisions: params.decisions,
+        ...(params.userMessage ? { user_message: params.userMessage } : {}),
+      }),
+      signal: params.signal,
+    });
+  } catch {
+    throw broken();
   }
-  return res.json();
+  const body = await res.json().catch(() => null);
+  if (res.ok && body) return body;
+  // The proxy gave up waiting for the API, which carries on.
+  if (res.status === 502 || res.status === 504) throw broken();
+  if (typeof body?.detail === "string") throw new ApprovalError(body.detail, res.status < 500, true);
+  if (res.status >= 400 && res.status < 500) throw new ApprovalError("Failed to process approval", true, true);
+  throw broken();
 }
 
-/** Get a short summary for a tool call (e.g., recipient for emails/sms) */
-function getToolSummary(p: PendingApproval): string {
-  if (p.toolName === "agent_share") return relayAction(p.args);
-  if (unreadableArgs(p.args) !== null) return p.toolName;
-  if (p.toolName === "quo_create_contact") {
-    return [p.args.first_name, p.args.last_name].filter(Boolean).join(" ");
-  }
-  if (p.toolName === "quo_update_contact") return `Update ${p.args.id}`;
-  // For email tools, show recipient
-  if (p.args?.to) {
-    const to = Array.isArray(p.args.to) ? p.args.to.join(", ") : p.args.to;
-    return `To: ${to}`;
-  }
-  // For SMS tools, show phone
-  if (p.args?.phone_number || p.args?.to_phone_number) {
-    return `To: ${p.args.phone_number || p.args.to_phone_number}`;
-  }
-  // For other tools, show tool name
-  return p.toolName;
+/** What a waiting call does, as its card's title. */
+function callTitle(p: PendingApproval): string {
+  return describeCall({ tool_call_id: p.toolCallId, tool_name: p.toolName, args: p.args }).action;
 }
 
 /**
@@ -162,17 +174,27 @@ function EmailHtmlPreview({ html, text }: { html: string; text: string }) {
   );
 }
 
+/** What the page says on closing a request whose run stopped partway. The agent reads it. */
+const INTERRUPTED_REASON =
+  "The earlier decision was interrupted before its result was saved, so the action may already have run. Check its result before trying it again.";
+
 /**
- * Tool approval card with support for multiple pending approvals.
- * Shows all pending requests with individual approve/deny controls.
- * PydanticAI requires results for all deferred tool calls, so all must be decided.
+ * The calls waiting for a person, and their answer. One call is one card with
+ * one press. Several are decided one by one and submitted together, because
+ * PydanticAI requires results for all deferred tool calls.
+ *
+ * `decision` is an answer already given, whose work goes on without this page
+ * or stopped partway: the card then says so in place of asking again.
  */
 export function ToolApprovalCard({
   pending,
   allPending,
   conversationId,
+  decision,
   onApprovalComplete,
   onProcessingChange,
+  onSubmit,
+  onSubmitError,
   isProcessing,
   getToken,
   apiBase,
@@ -180,8 +202,12 @@ export function ToolApprovalCard({
   pending: PendingApproval;
   allPending?: PendingApproval[];
   conversationId: string;
+  decision?: ChatDecision | null;
   onApprovalComplete: (result: any) => void;
   onProcessingChange?: (processing: boolean) => void;
+  /** Called with what is being submitted. Its signal can give up waiting for the answer. */
+  onSubmit?: (decisions: ApprovalDecisionPayload[]) => AbortSignal;
+  onSubmitError?: (error: ApprovalError) => void;
   isProcessing: boolean;
   getToken: () => Promise<string | null>;
   apiBase: string;
@@ -189,14 +215,6 @@ export function ToolApprovalCard({
   const pendingList = allPending && allPending.length > 0 ? allPending : [pending];
   const hasMultiple = pendingList.length > 1;
   const hasRetired = pendingList.some((item) => item.toolName.startsWith("workspace_"));
-  const agentReview =
-    !hasMultiple && pending.toolName === "agent_share" && unreadableArgs(pending.args) === null;
-  const createContact = !hasMultiple && pending.toolName === "quo_create_contact";
-  const updateContact = !hasMultiple && pending.toolName === "quo_update_contact";
-  const approvedLabel = agentReview
-    ? (pending.args.action === "reply" ? "Confirm reply" :
-      pending.args.action === "send" ? "Confirm message" : "Confirm board update")
-    : createContact ? "Create contact" : updateContact ? "Update contact" : "Approve";
 
   // Track individual decisions for each pending approval
   const [decisions, setDecisions] = useState<Record<string, ApprovalItemDecision>>(() => {
@@ -242,6 +260,7 @@ export function ToolApprovalCard({
         conversationId,
         getToken,
         decisions: decisionList,
+        signal: onSubmit?.(decisionList),
       });
       onApprovalComplete({
         ...result,
@@ -254,46 +273,78 @@ export function ToolApprovalCard({
     } catch (err) {
       console.error("Approval error:", err);
       setReviewError(err instanceof Error ? err.message : "Could not confirm the result. Reload the conversation.");
-      if (agentReview) setItemDecision(pending.toolCallId, null);
+      if (!hasMultiple) setItemDecision(pendingList[0].toolCallId, null);
+      if (err instanceof ApprovalError) onSubmitError?.(err);
     } finally {
       setProcessing(false);
       onProcessingChange?.(false);
     }
   };
 
+  const payload = (p: PendingApproval, approved: boolean): ApprovalDecisionPayload => ({
+    tool_call_id: p.toolCallId,
+    approved,
+    override_args: overrideArgs(p.args, decisions[p.toolCallId]),
+    reason: approved ? undefined : "Denied by user",
+  });
+
   const handleSubmitAll = async () => {
     if (!allDecided) return;
-    await submitDecisions(
-      pendingList.map((p) => {
-        const d = decisions[p.toolCallId];
-        return {
-          tool_call_id: p.toolCallId,
-          approved: d.approved === true,
-          override_args: overrideArgs(p.args, d),
-          reason: d.approved ? undefined : "Denied by user",
-        };
-      }),
+    await submitDecisions(pendingList.map((p) => payload(p, decisions[p.toolCallId].approved === true)));
+  };
+
+  // A single request is decided and submitted with one press.
+  const decide = (approved: boolean) => {
+    setItemDecision(pendingList[0].toolCallId, approved);
+    void submitDecisions([payload(pendingList[0], approved)]);
+  };
+
+  const denyAll = (reason: string) =>
+    submitDecisions(
+      pendingList.map((item) => ({ tool_call_id: item.toolCallId, approved: false, reason })),
     );
-  };
 
-  // Quick actions for single item or batch
-  const handleQuickApproveAll = () => {
+  // Quick actions for a batch
+  const setAll = (approved: boolean) => {
     const updated: Record<string, ApprovalItemDecision> = {};
     for (const p of pendingList) {
-      updated[p.toolCallId] = { ...decisions[p.toolCallId], approved: true };
-    }
-    setDecisions(updated);
-  };
-
-  const handleQuickDenyAll = () => {
-    const updated: Record<string, ApprovalItemDecision> = {};
-    for (const p of pendingList) {
-      updated[p.toolCallId] = { ...decisions[p.toolCallId], approved: false };
+      updated[p.toolCallId] = { ...decisions[p.toolCallId], approved };
     }
     setDecisions(updated);
   };
 
   const isDisabled = processing || isProcessing;
+  const error = reviewError && <p role="alert" className="text-sm font-medium">{reviewError}</p>;
+
+  if (decision && decision.status !== "interrupted") {
+    return <DecisionProgress items={pendingList} decision={decision} />;
+  }
+
+  if (decision) {
+    const denied = pendingList.every((item) => decision.denied_ids.includes(item.toolCallId));
+    return (
+      <ReviewCard eyebrow="Stopped partway" title={requestsTitle(pendingList)}>
+        <p className="text-sm">
+          {denied
+            ? "This was denied, but Sernia AI stopped before it could finish. Close it to carry on."
+            : "Sernia AI stopped before it could save the result, so this may already have happened. Check first, then close it."}
+        </p>
+        {pendingList.map((item) => (
+          <ApprovalDetails key={item.toolCallId} item={item} title={hasMultiple} />
+        ))}
+        {error}
+        <Button
+          variant="outline"
+          className="h-11 w-full gap-1.5"
+          disabled={isDisabled}
+          onClick={() => void denyAll(INTERRUPTED_REASON)}
+        >
+          {processing && <Loader2 className="w-4 h-4 animate-spin" />}
+          Close {hasMultiple ? "requests" : "request"}
+        </Button>
+      </ReviewCard>
+    );
+  }
 
   if (pendingList.every((item) => item.toolName.startsWith("workspace_"))) {
     return (
@@ -307,12 +358,10 @@ export function ToolApprovalCard({
               <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all text-xs">{unreadableArgs(item.args) ?? JSON.stringify(item.args, null, 2)}</pre>
             </details>
           ))}
-          <Button size="sm" variant="outline" disabled={isDisabled} onClick={() => submitDecisions(
-            pendingList.map((item) => ({
-              tool_call_id: item.toolCallId, approved: false, reason: "Dismissed retired file request",
-            })),
-          )}>Dismiss {hasMultiple ? "file requests" : "file request"}</Button>
-          {reviewError && <p role="alert">{reviewError}</p>}
+          <Button size="sm" variant="outline" disabled={isDisabled} onClick={() => void denyAll("Dismissed retired file request")}>
+            Dismiss {hasMultiple ? "file requests" : "file request"}
+          </Button>
+          {error}
         </CardContent>
       </Card>
     );
@@ -336,95 +385,159 @@ export function ToolApprovalCard({
             )
           }
         />
-        {reviewError && <p role="alert" className="text-sm font-medium">{reviewError}</p>}
+        {error}
       </>
     );
   }
 
-  return (
-    <Card className={cn("border-2 border-amber-500", !agentReview && "bg-amber-50 dark:bg-amber-950/20")}>
-      <CardHeader className={cn("pb-2", agentReview && "px-3 pt-3")}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-5 h-5 text-amber-500" />
-            <CardTitle className="text-sm font-medium">
-              {agentReview ? "Review before sharing" : "Approval Required"}
-              {hasMultiple && (
-                <span className="ml-1 text-xs text-amber-600 dark:text-amber-400">
-                  ({decidedCount}/{pendingList.length} decided)
-                </span>
-              )}
-            </CardTitle>
-          </div>
-          {!hasMultiple && !agentReview && <Badge variant="outline">{pending.toolName}</Badge>}
-        </div>
-      </CardHeader>
-      <CardContent className={cn("space-y-3", agentReview && "px-3 pb-3")}>
-        {hasRetired && <p className="text-sm">File edits have been retired. Deny them before submitting your other decisions.</p>}
-        {/* Individual approval items */}
-        {pendingList.map((p, idx) => (
-          <ApprovalItem
-            key={p.toolCallId}
-            item={p}
-            index={idx}
-            decision={decisions[p.toolCallId]}
-            isExpanded={expandedId === p.toolCallId}
-            onToggleExpand={() => setExpandedId(expandedId === p.toolCallId ? null : p.toolCallId)}
-            onSetDecision={(approved) => setItemDecision(p.toolCallId, approved)}
-            onSetEdit={(edit) => setItemEdit(p.toolCallId, edit)}
-            disabled={isDisabled}
-            showIndex={hasMultiple}
-          />
-        ))}
-
-        {reviewError && <p role="alert" className="text-sm font-medium">{reviewError}</p>}
-        {/* Quick actions and submit */}
-        <div className="flex flex-wrap gap-2 pt-2 border-t">
-          {hasMultiple && (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleQuickApproveAll}
-                disabled={isDisabled || hasRetired}
-                className="gap-1 text-xs"
-              >
-                <CheckCircle2 className="w-3 h-3" />
-                Approve All
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleQuickDenyAll}
-                disabled={isDisabled}
-                className="gap-1 text-xs"
-              >
-                <XCircle className="w-3 h-3" />
-                Deny All
-              </Button>
-              <div className="flex-1" />
-            </>
-          )}
+  if (!hasMultiple) {
+    const [item] = pendingList;
+    const choice = decisions[item.toolCallId];
+    const working = processing ? choice.approved : null;
+    return (
+      <ReviewCard
+        eyebrow={isRelay(item) ? "Review before sharing" : "Needs your approval"}
+        title={callTitle(item)}
+      >
+        <ApprovalDetails
+          item={item}
+          edit={choice}
+          onSetEdit={(edit) => setItemEdit(item.toolCallId, edit)}
+          disabled={isDisabled}
+        />
+        {error}
+        <div className="flex gap-2">
+          <Button className="h-11 min-w-0 flex-1 gap-1.5 px-3" disabled={isDisabled} onClick={() => decide(true)}>
+            {working === true ? <Loader2 className="w-4 h-4 shrink-0 animate-spin" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+            {approveLabel(item)}
+          </Button>
           <Button
-            size="sm"
-            onClick={handleSubmitAll}
-            disabled={isDisabled || !allDecided}
-            className="gap-1"
+            variant="outline"
+            className="h-11 shrink-0 gap-1.5 bg-background px-5"
+            disabled={isDisabled}
+            onClick={() => decide(false)}
           >
-            {processing ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4" />
-            )}
-            {processing ? "Processing..." : hasMultiple ? "Submit Decisions"
-              : !allDecided ? "Choose Action"
-              : decisions[pending.toolCallId]?.approved ? approvedLabel
-              : agentReview || createContact || updateContact ? "Confirm denial" : "Deny"}
+            {working === false ? <Loader2 className="w-4 h-4 animate-spin" /> : <XCircle className="w-4 h-4" />}
+            Deny
           </Button>
         </div>
-      </CardContent>
+      </ReviewCard>
+    );
+  }
+
+  return (
+    <ReviewCard
+      eyebrow={`${decidedCount} of ${pendingList.length} decided`}
+      title={`${pendingList.length} requests need your approval`}
+    >
+      {hasRetired && <p className="text-sm">File edits have been retired. Deny them before submitting your other decisions.</p>}
+      {pendingList.map((p, idx) => (
+        <ApprovalItem
+          key={p.toolCallId}
+          item={p}
+          index={idx}
+          decision={decisions[p.toolCallId]}
+          isExpanded={expandedId === p.toolCallId}
+          onToggleExpand={() => setExpandedId(expandedId === p.toolCallId ? null : p.toolCallId)}
+          onSetDecision={(approved) => setItemDecision(p.toolCallId, approved)}
+          onSetEdit={(edit) => setItemEdit(p.toolCallId, edit)}
+          disabled={isDisabled}
+        />
+      ))}
+
+      {error}
+      {/* Quick actions and submit */}
+      <div className="flex flex-wrap gap-2 pt-3 border-t">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setAll(true)}
+          disabled={isDisabled || hasRetired}
+          className="gap-1 text-xs"
+        >
+          <CheckCircle2 className="w-3 h-3" />
+          Approve All
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setAll(false)}
+          disabled={isDisabled}
+          className="gap-1 text-xs"
+        >
+          <XCircle className="w-3 h-3" />
+          Deny All
+        </Button>
+        <Button
+          onClick={handleSubmitAll}
+          disabled={isDisabled || !allDecided}
+          className="h-11 min-w-40 flex-1 gap-1.5"
+        >
+          {processing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+          {processing ? "Processing..." : "Submit Decisions"}
+        </Button>
+      </div>
+    </ReviewCard>
+  );
+}
+
+/** The frame of a card that waits for a person. */
+function ReviewCard({ eyebrow, title, children }: { eyebrow: string; title: string; children: ReactNode }) {
+  return (
+    <Card className="w-full space-y-3 border-2 border-amber-500 bg-amber-50 p-3 sm:p-4 dark:bg-amber-950/20">
+      <div className="flex items-start gap-2">
+        <AlertCircle className="mt-0.5 w-5 h-5 shrink-0 text-amber-500" />
+        <div className="min-w-0">
+          <p className="text-xs text-muted-foreground">{eyebrow}</p>
+          <CardTitle className="text-sm font-medium leading-snug tracking-normal [overflow-wrap:anywhere]">{title}</CardTitle>
+        </div>
+      </div>
+      {children}
     </Card>
   );
+}
+
+/** A decision given and now carried out, here or by someone else, or after a reload. */
+function DecisionProgress({ items, decision }: { items: PendingApproval[]; decision: ChatDecision }) {
+  const checking = decision.status === "checking";
+  const denied = items.filter((item) => decision.denied_ids.includes(item.toolCallId)).length;
+  const approved = items.length - denied;
+  const outcome =
+    items.length === 1
+      ? denied ? "Denied" : "Approved"
+      : [approved && `${approved} approved`, denied && `${denied} denied`].filter(Boolean).join(", ");
+  return (
+    <Card role="status" className="flex w-full items-start gap-2 p-3 sm:p-4">
+      <Loader2 className="mt-0.5 w-5 h-5 shrink-0 animate-spin text-muted-foreground" />
+      <div className="min-w-0 space-y-1 text-sm [overflow-wrap:anywhere]">
+        <p className="text-xs text-muted-foreground">{checking ? "Checking" : outcome}</p>
+        <p className="font-medium leading-snug">{requestsTitle(items)}</p>
+        <p className="text-muted-foreground">
+          {checking
+            ? "Checking that your decision arrived…"
+            : "Sernia AI is carrying on from here. This can take a few minutes, and you can leave this page."}
+        </p>
+      </div>
+    </Card>
+  );
+}
+
+function requestsTitle(items: PendingApproval[]): string {
+  return items.length === 1 ? callTitle(items[0]) : `${items.length} requests`;
+}
+
+/** A message or board update that goes to another agent through Sernia Relay. */
+function isRelay(item: PendingApproval): boolean {
+  return item.toolName === "agent_share" && unreadableArgs(item.args) === null;
+}
+
+/** What the press does, where "Approve" alone would leave it open. */
+function approveLabel(item: PendingApproval): string {
+  if (item.toolName === "quo_create_contact") return "Create contact";
+  if (item.toolName === "quo_update_contact") return "Update contact";
+  if (!isRelay(item)) return "Approve";
+  return item.args.action === "reply" ? "Approve reply" :
+    item.args.action === "send" ? "Approve message" : "Approve board update";
 }
 
 /**
@@ -506,7 +619,7 @@ function LeadNeedsPersonCard({
   );
 }
 
-/** Individual approval item with expand/collapse */
+/** One of several waiting calls: its own answer, with its details folded away. */
 function ApprovalItem({
   item,
   index,
@@ -516,7 +629,6 @@ function ApprovalItem({
   onSetDecision,
   onSetEdit,
   disabled,
-  showIndex,
 }: {
   item: PendingApproval;
   index: number;
@@ -527,29 +639,15 @@ function ApprovalItem({
   /** Replace this card's edit; `{}` puts the draft back. */
   onSetEdit: (edit: MessageEdit) => void;
   disabled: boolean;
-  showIndex: boolean;
 }) {
-  const unreadable = unreadableArgs(item.args);
-  const { value: msgValue } = messageFromArgs(item.args);
-  const hasMessageArg = msgValue !== "";
-  // An email with an HTML body is shown and edited as that HTML.
-  const draftHtml = htmlFromArgs(item.args);
-  const isHtml = draftHtml !== "";
-  const subject = typeof item.args?.subject === "string" ? item.args.subject : "";
-  // A Zillow lead's reply is the lead agent's draft, not Sernia AI's.
-  const author = item.toolName === LEAD_REPLY ? "The lead agent" : "Sernia AI";
-  const [isEditing, setIsEditing] = useState(false);
-  const editedBody = decision.editedBody ?? msgValue;
-  const isEdited = isHtml ? decision.editedHtml !== undefined : editedBody !== msgValue;
-
   // Decision indicator
   const decisionIcon =
     decision.approved === true ? (
-      <CheckCircle2 className="w-4 h-4 text-green-600" />
+      <CheckCircle2 className="w-4 h-4 shrink-0 text-green-600" />
     ) : decision.approved === false ? (
-      <XCircle className="w-4 h-4 text-red-600" />
+      <XCircle className="w-4 h-4 shrink-0 text-red-600" />
     ) : (
-      <div className="w-4 h-4 rounded-full border-2 border-muted-foreground/30" />
+      <div className="w-4 h-4 shrink-0 rounded-full border-2 border-muted-foreground/30" />
     );
 
   return (
@@ -562,164 +660,26 @@ function ApprovalItem({
       {/* Header - always visible */}
       <button
         onClick={onToggleExpand}
-        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted/50 transition-colors text-left"
+        aria-expanded={isExpanded}
+        className="w-full min-h-11 flex items-center gap-2 px-3 py-2 hover:bg-muted/50 transition-colors text-left"
       >
         {decisionIcon}
+        <span className="flex-1 min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
+          <span className="text-muted-foreground">#{index + 1}</span> {callTitle(item)}
+        </span>
         <span className="text-xs text-muted-foreground">
           {isExpanded ? "\u25BC" : "\u25B6"}
         </span>
-        {showIndex && (
-          <span className="text-xs font-medium text-muted-foreground">#{index + 1}</span>
-        )}
-        {item.toolName === "agent_share" ? (
-          <span className="text-sm font-medium [overflow-wrap:anywhere]">{getToolSummary(item)}</span>
-        ) : (
-          <>
-            <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-              {item.toolName}
-            </Badge>
-            <span className="flex-1 text-xs truncate">{getToolSummary(item)}</span>
-          </>
-        )}
       </button>
-
-      {unreadable === null && (item.toolName === "quo_create_contact" || item.toolName === "quo_update_contact") && (
-        <div className="space-y-1 px-3 pb-2 text-sm [overflow-wrap:anywhere]">
-          <p className="font-medium">If the company is internal, every number on this contact may gain access to Sernia AI by SMS.</p>
-          {item.toolName === "quo_update_contact" && <p>Contact ID · {item.args.id}</p>}
-          <p>Company · {item.args.company ?? (item.toolName === "quo_update_contact" ? "Unchanged" : "None")}</p>
-          {Array.isArray(item.args.phone_numbers) && item.args.phone_numbers.length > 0 ? (
-            <>
-              <p>Verify every number before approving.</p>
-              <ul className="font-mono">
-                {item.args.phone_numbers.map((phone, index) => (
-                  <li key={index}>{phone.value}</li>
-                ))}
-              </ul>
-            </>
-          ) : item.toolName === "quo_update_contact" && item.args.phone_numbers == null
-            ? <p>Phone numbers unchanged. Verify the existing numbers in Quo before approving.</p>
-            : <p>No phone numbers included.</p>}
-        </div>
+      {/* Seen before "Approve All" too, with the item folded. */}
+      {!isExpanded && isContact(item) && (
+        <div className="px-3 pb-3"><ContactReview item={item} /></div>
       )}
-      {/* Expanded content */}
       {isExpanded && (
-        <div className="px-3 pb-3 pt-2 space-y-2 border-t">
-          {unreadable === null && item.toolName === "agent_share" && (
-            <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
-              <p className="text-xs text-muted-foreground">
-                {item.args.relay_delivery === "quiet"
-                  ? "Quiet inbox delivery. No wake-up."
-                  : item.args.action === "reply" || item.args.action === "send"
-                    ? "This may wake the other agent."
-                    : "This updates the shared board quietly."}
-                {item.args.action === "send" && (item.args.final ? " No reply requested." : " The agent can reply.")}
-                {item.args.channel && " Channel #" + item.args.channel + "."}
-                {item.args.board_id && " Board thread #" + item.args.board_id + "."}
-              </p>
-              {item.args.relay_review === true && (
-                <p className="font-medium">After team approval, the owner must also approve in Relay.</p>
-              )}
-              {item.args.same_owner === true && (
-                <p className="text-xs text-muted-foreground">
-                  Both agents have the same owner. This draft can use team memory. Check private details before sharing.
-                </p>
-              )}
-            </div>
-          )}
-          {/* The message, edited in a full-screen editor */}
-          {hasMessageArg && (
-            <div className="text-sm">
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <div className="flex items-center gap-2">
-                  <Label className="text-muted-foreground text-xs">Message</Label>
-                  {isEdited && (
-                    <Badge
-                      variant="outline"
-                      className="text-[10px] px-1.5 py-0 border-amber-500 text-amber-600 dark:text-amber-400"
-                    >
-                      Edited
-                    </Badge>
-                  )}
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 gap-1 px-3 text-xs"
-                  onClick={() => setIsEditing(true)}
-                  disabled={disabled}
-                >
-                  <Edit3 className="w-3 h-3" />
-                  Edit
-                </Button>
-              </div>
-              {subject && (
-                <p className="mb-1 text-xs [overflow-wrap:anywhere]">
-                  <span className="text-muted-foreground">Subject:</span> {subject}
-                </p>
-              )}
-              {isHtml ? (
-                <EmailHtmlPreview html={decision.editedHtml ?? draftHtml} text={editedBody} />
-              ) : (
-                <p className="p-2 bg-muted/50 rounded border text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {editedBody}
-                </p>
-              )}
-              {isEdited && (
-                <div className="mt-1 flex items-center justify-between gap-2 text-xs text-amber-600 dark:text-amber-400">
-                  <span>Your version replaces {author === "Sernia AI" ? "Sernia AI" : "the lead agent"}&rsquo;s draft.</span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 shrink-0 gap-1 px-2 text-xs"
-                    onClick={() => onSetEdit({})}
-                    disabled={disabled}
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Restore draft
-                  </Button>
-                </div>
-              )}
-              <MessageEditSheet
-                open={isEditing}
-                onOpenChange={setIsEditing}
-                recipient={getToolSummary(item)}
-                draft={msgValue}
-                value={editedBody}
-                onSave={(body) => onSetEdit({ editedBody: body })}
-                html={
-                  isHtml
-                    ? {
-                        draft: draftHtml,
-                        value: decision.editedHtml ?? draftHtml,
-                        onSave: (edit) =>
-                          onSetEdit(edit ? { editedHtml: edit.html, editedBody: edit.text } : {}),
-                      }
-                    : undefined
-                }
-                author={author}
-              />
-            </div>
-          )}
-
-          {/* Full args */}
-          {unreadable !== null ? (
-            <StoredArgs text={unreadable} />
-          ) : item.toolName === "agent_share" ? (
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer">Technical details</summary>
-              <pre className="mt-2 whitespace-pre-wrap break-all">{JSON.stringify(
-                { ...item.args, text: editedBody }, null, 2,
-              )}</pre>
-            </details>
-          ) : (
-            <ToolDetailBox label="Input" content={JSON.stringify(item.args, null, 2)} />
-          )}
-
-          {/* Approve/Deny buttons for this item */}
-          <div className="flex gap-2 pt-1">
+        <div className="px-3 pb-3 pt-3 space-y-3 border-t">
+          <ApprovalDetails item={item} edit={decision} onSetEdit={onSetEdit} disabled={disabled} />
+          <div className="flex gap-2">
             <Button
-              size="sm"
               variant={decision.approved === true ? "default" : "outline"}
               onClick={() => onSetDecision(true)}
               disabled={disabled || item.toolName.startsWith("workspace_")}
@@ -729,7 +689,6 @@ function ApprovalItem({
               Approve
             </Button>
             <Button
-              size="sm"
               variant={decision.approved === false ? "destructive" : "outline"}
               onClick={() => onSetDecision(false)}
               disabled={disabled}
@@ -742,6 +701,202 @@ function ApprovalItem({
         </div>
       )}
     </div>
+  );
+}
+
+function isContact(item: PendingApproval): boolean {
+  return (
+    (item.toolName === "quo_create_contact" || item.toolName === "quo_update_contact") &&
+    unreadableArgs(item.args) === null
+  );
+}
+
+/** Who a contact change lets in, which is why it waits for a person. */
+function ContactReview({ item }: { item: PendingApproval }) {
+  const update = item.toolName === "quo_update_contact";
+  return (
+    <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
+      <p className="font-medium">If the company is internal, every number on this contact may gain access to Sernia AI by SMS.</p>
+      {update && <p>Contact ID · {item.args.id}</p>}
+      <p>Company · {item.args.company ?? (update ? "Unchanged" : "None")}</p>
+      {Array.isArray(item.args.phone_numbers) && item.args.phone_numbers.length > 0 ? (
+        <>
+          <p>Verify every number before approving.</p>
+          <ul className="font-mono">
+            {item.args.phone_numbers.map((phone, index) => (
+              <li key={index}>{phone.value}</li>
+            ))}
+          </ul>
+        </>
+      ) : update && item.args.phone_numbers == null
+        ? <p>Phone numbers unchanged. Verify the existing numbers in Quo before approving.</p>
+        : <p>No phone numbers included.</p>}
+    </div>
+  );
+}
+
+/** What a waiting call would do, in full. Without `onSetEdit` its message is only shown. */
+function ApprovalDetails({
+  item,
+  title = false,
+  edit = {},
+  onSetEdit,
+  disabled = false,
+}: {
+  item: PendingApproval;
+  title?: boolean;
+  edit?: MessageEdit;
+  onSetEdit?: (edit: MessageEdit) => void;
+  disabled?: boolean;
+}) {
+  const [isEditing, setIsEditing] = useState(false);
+  const unreadable = unreadableArgs(item.args);
+  const heading = title && <p className="text-sm font-medium [overflow-wrap:anywhere]">{callTitle(item)}</p>;
+  if (unreadable !== null) return <>{heading}<StoredArgs text={unreadable} /></>;
+
+  const { value: draft } = messageFromArgs(item.args);
+  // An email with an HTML body is shown and edited as that HTML.
+  const draftHtml = htmlFromArgs(item.args);
+  const isHtml = draftHtml !== "";
+  const subject = typeof item.args.subject === "string" ? item.args.subject : "";
+  // A Zillow lead's reply is the lead agent's draft, not Sernia AI's.
+  const author = item.toolName === LEAD_REPLY ? "The lead agent" : "Sernia AI";
+  const body = edit.editedBody ?? draft;
+  const isEdited = isHtml ? edit.editedHtml !== undefined : body !== draft;
+  const effect = approvalEffect(item.args);
+  const rows = isRelay(item) ? [] : approvalRows(item.toolName, item.args);
+
+  return (
+    <>
+      {heading}
+      {isContact(item) && <ContactReview item={item} />}
+      {isRelay(item) && (
+        <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
+          <p className="text-xs text-muted-foreground">
+            {item.args.relay_delivery === "quiet"
+              ? "Quiet inbox delivery. No wake-up."
+              : item.args.action === "reply" || item.args.action === "send"
+                ? "This may wake the other agent."
+                : "This updates the shared board quietly."}
+            {item.args.action === "send" && (item.args.final ? " No reply requested." : " The agent can reply.")}
+            {item.args.channel && " Channel #" + item.args.channel + "."}
+            {item.args.board_id && " Board thread #" + item.args.board_id + "."}
+          </p>
+          {item.args.relay_review === true && (
+            <p className="font-medium">After team approval, the owner must also approve in Relay.</p>
+          )}
+          {item.args.same_owner === true && (
+            <p className="text-xs text-muted-foreground">
+              Both agents have the same owner. This draft can use team memory. Check private details before sharing.
+            </p>
+          )}
+        </div>
+      )}
+      {effect && <p className="text-sm font-medium [overflow-wrap:anywhere]">{effect}</p>}
+      {rows.length > 0 && (
+        <dl className="grid grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+          {rows.map((row) => (
+            <Fragment key={row.label}>
+              <dt className="text-muted-foreground">{row.label}</dt>
+              <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {row.href ? (
+                  <a href={row.href} target="_blank" rel="noreferrer" className="underline underline-offset-4">
+                    {row.value}
+                  </a>
+                ) : (
+                  row.value
+                )}
+              </dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+      {/* The message, edited in a full-screen editor */}
+      {draft !== "" && (
+        <div className="text-sm">
+          <div className="flex items-end justify-between gap-2 mb-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+              <Label className="text-muted-foreground text-xs">Message</Label>
+              {isEdited && (
+                <Badge
+                  variant="outline"
+                  className="text-[10px] px-1.5 py-0 border-amber-500 text-amber-600 dark:text-amber-400"
+                >
+                  Edited
+                </Badge>
+              )}
+              {subject && (
+                <p className="w-full text-xs [overflow-wrap:anywhere]">
+                  <span className="text-muted-foreground">Subject:</span> {subject}
+                </p>
+              )}
+            </div>
+            {onSetEdit && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0 gap-1 bg-background px-3 text-xs"
+                onClick={() => setIsEditing(true)}
+                disabled={disabled}
+              >
+                <Edit3 className="w-3 h-3" />
+                Edit
+              </Button>
+            )}
+          </div>
+          {isHtml ? (
+            <EmailHtmlPreview html={edit.editedHtml ?? draftHtml} text={body} />
+          ) : (
+            <p className="p-2 bg-background rounded border text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {body}
+            </p>
+          )}
+          {onSetEdit && isEdited && (
+            <div className="mt-1 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-400">
+              <span>Your version replaces {author === "Sernia AI" ? "Sernia AI" : "the lead agent"}&rsquo;s draft.</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="shrink-0 gap-1 px-2 text-xs"
+                onClick={() => onSetEdit({})}
+                disabled={disabled}
+              >
+                <RotateCcw className="w-3 h-3" />
+                Restore draft
+              </Button>
+            </div>
+          )}
+          {onSetEdit && (
+            <MessageEditSheet
+              open={isEditing}
+              onOpenChange={setIsEditing}
+              recipient={callTitle(item)}
+              draft={draft}
+              value={body}
+              onSave={(next) => onSetEdit({ editedBody: next })}
+              html={
+                isHtml
+                  ? {
+                      draft: draftHtml,
+                      value: edit.editedHtml ?? draftHtml,
+                      onSave: (next) =>
+                        onSetEdit(next ? { editedHtml: next.html, editedBody: next.text } : {}),
+                    }
+                  : undefined
+              }
+              author={author}
+            />
+          )}
+        </div>
+      )}
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer py-1">Technical details</summary>
+        <p className="mt-1">{item.toolName}</p>
+        <pre className="mt-1 whitespace-pre-wrap break-all">
+          {JSON.stringify({ ...item.args, ...overrideArgs(item.args, edit) }, null, 2)}
+        </pre>
+      </details>
+    </>
   );
 }
 

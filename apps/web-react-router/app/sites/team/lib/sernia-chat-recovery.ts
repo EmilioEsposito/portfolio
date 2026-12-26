@@ -15,6 +15,19 @@ export interface ChatRunStatus {
   follow_ups?: { id: string; text: string; included: boolean }[];
 }
 
+/**
+ * An approval someone submitted, while the approved work is carried out. That
+ * can take minutes and goes on without the page. "interrupted" means it
+ * stopped before saving its result, so the action may have run. "checking" is
+ * the page's own: its request broke, so it does not know yet what arrived.
+ */
+export interface ChatDecision {
+  status: "running" | "interrupted" | "checking";
+  call_ids: string[];
+  denied_ids: string[];
+  started_at: string | null;
+}
+
 export function requestHasSettled(
   run: ChatRunStatus | null | undefined,
   marker: PendingRequestMarker,
