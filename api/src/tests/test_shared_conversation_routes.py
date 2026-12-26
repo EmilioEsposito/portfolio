@@ -438,6 +438,15 @@ async def test_general_approval_failure_keeps_status_and_partial_history(
         assert save.await_args.kwargs["llm_error"] == isinstance(error, ModelHTTPError)
     else:
         save.assert_not_called()
+    # Nothing is running any more, so the request can be closed at once.
+    url = f"{PREFIXES[1]}/conversation/{conversations[0]}"
+    assert (await client.get(f"{url}/messages")).json()["decision"]["status"] == "interrupted"
+    for approved, expected in ((True, 409), (False, status)):
+        response = await client.post(
+            f"{url}/approve",
+            json={"decisions": [{"tool_call_id": "pending-test", "approved": approved}]},
+        )
+        assert response.status_code == expected
 
 
 def test_agent_defaults_to_verified_address_and_never_guesses_a_mailbox():

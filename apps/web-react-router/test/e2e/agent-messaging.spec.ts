@@ -63,11 +63,9 @@ test("edit only the reply and see its destination before approval", async ({ pag
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("textbox", { name: "Message" }).fill("Please confirm first.");
   await page.getByRole("button", { name: "Done", exact: true }).click();
-  const approve = page.getByRole("button", { name: "Approve", exact: true });
-  await approve.first().click();
   expect(approved).toEqual([]);
   await expect(page.locator("details pre")).not.toBeVisible();
-  await page.getByRole("button", { name: "Confirm reply", exact: true }).click();
+  await page.getByRole("button", { name: "Approve reply", exact: true }).click();
   await expect.poll(() => approved.length).toBe(1);
   expect(approved[0]).toEqual({
     decisions: [{ tool_call_id: "am_example", approved: true, override_args: { text: "Please confirm first." } }],
@@ -110,10 +108,8 @@ test("a separate owner review and a muted wake stay visible when settings change
   await expect(page.getByText(/Quiet inbox delivery/)).toBeVisible();
   await expect(page.getByText(/owner must also approve in Relay/)).toBeVisible();
   await expect(page.getByText(/may wake/)).toHaveCount(0);
-  await page.getByRole("button", { name: "Approve", exact: true }).click();
-  await page.getByRole("button", { name: "Confirm reply" }).click();
+  await page.getByRole("button", { name: "Approve reply" }).click();
   await expect(page.getByRole("alert")).toContainText("Ask for a fresh draft");
-  await expect(page.getByRole("button", { name: "Choose Action" })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

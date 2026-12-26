@@ -444,7 +444,7 @@ async def test_failure_after_steering_preserves_follow_up(scenario, monkeypatch)
 async def test_inflight_decision_blocks_web_turns_deletion_and_changed_recipients(scenario, sms):
     from pydantic_ai.messages import ModelResponse, ToolCallPart
 
-    from api.src.sernia_ai.approval_claims import claim_conversation_decision
+    from api.src.sernia_ai.approval_claims import claim_conversation_decision, end_failed_decision
 
     args = {"first_name": "Review", "last_name": "Me", "company": "Sernia Capital LLC"}
     history = [ModelResponse(parts=[ToolCallPart("quo_create_contact", args, "review-1")])]
@@ -474,12 +474,38 @@ async def test_inflight_decision_blocks_web_turns_deletion_and_changed_recipient
         claim = await claim_conversation_decision(session, cid, ["review-1"], sms=sms)
         assert not session.in_transaction()
         assert claim.messages[-1].parts[0].args == args
+    # A page opened now shows the decision under way, not a card to press again.
+    shown = await messages(cid)
+    assert [p["tool_call_id"] for p in shown["pending"]] == ["review-1"]
+    started = datetime.fromisoformat(shown["decision"].pop("started_at"))
+    assert timedelta(0) <= datetime.now(UTC) - started < timedelta(minutes=1)
+    assert shown["decision"] == {"status": "running", "call_ids": ["review-1"], "denied_ids": []}
     with pytest.raises(HTTPException, match="decision"):
         await start(cid)
     async with AsyncSessionFactory() as session:
         with pytest.raises(HTTPException, match="decision"):
             await conversation_routes.delete_conversation_endpoint(cid, user=USER, session=session)
     assert (await saved(cid)).messages[-1]["parts"][0]["args"] == args
+
+    # Once the work has stopped, the thread is free again without the lease running out.
+    await end_failed_decision(cid, "an-earlier-decision")
+    assert (await messages(cid))["decision"]["status"] == "running"
+    await end_failed_decision(cid, claim.id)
+    assert (await messages(cid))["decision"]["status"] == "interrupted"
+    async with AsyncSessionFactory() as session:
+        with pytest.raises(HTTPException, match="interrupted"):
+            await claim_conversation_decision(session, cid, ["review-1"], sms=sms)
+        closing = await claim_conversation_decision(
+            session, cid, ["review-1"], sms=sms, deny_all=True, denied_ids={"review-1"}
+        )
+    assert (await messages(cid))["decision"]["denied_ids"] == ["review-1"]
+    await end_failed_decision(cid, closing.id)
+    scenario.release.set()
+    await start(cid)
+    await finished()
+    done = await messages(cid)
+    assert done["run"]["status"] == "completed"
+    assert done["pending"] == [] and done["decision"] is None
 
 
 @pytest.mark.asyncio

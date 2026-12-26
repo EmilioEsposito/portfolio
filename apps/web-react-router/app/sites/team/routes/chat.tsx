@@ -37,10 +37,12 @@ import {
   Menu,
 } from "lucide-react";
 import {
+  ApprovalError,
   ToolApprovalCard,
   ToolResultCard,
   convertAllPendingFromApi,
   submitApprovalDecisions,
+  type ApprovalDecisionPayload,
   type PendingApproval,
 } from "~/sites/team/components/chat/tool-cards";
 import { processMessage } from "~/sites/team/components/chat/process-message";
@@ -71,12 +73,15 @@ import {
   refreshConversations,
 } from "~/sites/team/lib/sernia-conversations";
 import {
+  type ChatDecision,
   type ChatRunStatus,
   requestHasSettled,
 } from "~/sites/team/lib/sernia-chat-recovery";
 
 const API_BASE = "/api/sernia-ai";
 const PENDING_REQUEST_STORAGE_PREFIX = "sernia-pending-request-";
+/** How long to wait between looks at a decision being carried out. */
+const DECISION_CHECK_MS = 3000;
 
 function pendingRequestStorageKey(conversationId: string): string {
   return `${PENDING_REQUEST_STORAGE_PREFIX}${conversationId}`;
@@ -289,6 +294,7 @@ function ChatView({
   initialRun,
   initialPending,
   initialAllPending,
+  initialDecision,
   getToken,
   readOnly = false,
   onMountedChange,
@@ -306,6 +312,7 @@ function ChatView({
   initialRun: ChatRunStatus | null;
   initialPending: PendingApproval | null;
   initialAllPending?: PendingApproval[];
+  initialDecision: ChatDecision | null;
   getToken: () => Promise<string | null>;
   readOnly?: boolean;
   onMountedChange?: (mounted: boolean) => void;
@@ -328,6 +335,23 @@ function ChatView({
     PendingApproval[]
   >(initialAllPending || (initialPending ? [initialPending] : []));
   const [isProcessingApproval, setIsProcessingApproval] = useState(false);
+  // An answer already given to those approvals. Its work goes on without this
+  // page, for minutes at times, so the page follows it until it is saved.
+  const [decision, setDecision] = useState<ChatDecision | null>(initialDecision);
+  const decisionUnderWay = !!decision && decision.status !== "interrupted";
+  const approvalRequest = useRef<AbortController | null>(null);
+  const [approvalError, setApprovalError] = useState<{
+    text: string;
+    /** The card says it too, for as long as it is there. */
+    onCard: boolean;
+  } | null>(null);
+  // Typed feedback whose request broke, kept until it is known to have arrived.
+  const [unconfirmedFeedback, setUnconfirmedFeedback] = useState<{
+    text: string;
+    callId: string;
+  } | null>(null);
+  const unconfirmedFeedbackRef = useRef(unconfirmedFeedback);
+  unconfirmedFeedbackRef.current = unconfirmedFeedback;
   const [recoveryState, setRecoveryState] = useState<
     "idle" | "checking" | "failed"
   >("idle");
@@ -522,10 +546,37 @@ function ChatView({
     (processing: boolean) => {
       isProcessingApprovalRef.current = processing;
       if (processing) invalidateServerSync();
+      else approvalRequest.current = null;
       setIsProcessingApproval(processing);
     },
     [invalidateServerSync],
   );
+
+  /** A decision is on its way: show it as given, until the server says what became of it. */
+  const handleApprovalSubmit = useCallback(
+    (decisions: ApprovalDecisionPayload[]) => {
+      const controller = new AbortController();
+      setApprovalError(null);
+      // The lead agent's approvals are saved at once, on the card itself.
+      if (!lead) {
+        approvalRequest.current = controller;
+        setDecision({
+          status: "running",
+          call_ids: decisions.map((d) => d.tool_call_id),
+          denied_ids: decisions.filter((d) => !d.approved).map((d) => d.tool_call_id),
+          started_at: new Date().toISOString(),
+        });
+      }
+      return controller.signal;
+    },
+    [lead],
+  );
+
+  /** Only the server knows whether the decision was taken: the sync that follows asks it. */
+  const handleApprovalError = useCallback((error: ApprovalError, onCard = true) => {
+    setDecision((current) => current && { ...current, status: "checking" });
+    if (error.answered) setApprovalError({ text: error.message, onCard });
+  }, []);
 
   const storePendingRequest = useCallback(
     (marker: PendingRequestMarker | null) => {
@@ -578,6 +629,7 @@ function ChatView({
           createdAt: Date.now(),
         });
         setServerRun(null);
+        setApprovalError(null);
         setCancelError(null);
         setFollowUpError(null);
         setAttempt(null);
@@ -664,6 +716,7 @@ function ChatView({
           if (!chatActive()) setMessages(serverMessages);
           setPendingApproval(null);
           setAllPendingApprovals([]);
+          setDecision(null);
           return false;
         }
         if (
@@ -689,9 +742,16 @@ function ChatView({
 
         setServerRun(run);
         serverRunRef.current = run;
+        const serverDecision: ChatDecision | null = data.decision ?? null;
+        const underWay = serverDecision?.status === "running";
+        setDecision(serverDecision);
+        if (underWay) setApprovalError(null);
         if (
           messagesSignature(serverMessages) !==
-          messagesSignature(messagesRef.current)
+            messagesSignature(messagesRef.current) &&
+          // The feedback being acted on is saved with the result, so it is
+          // only on this page until then.
+          !(underWay && unconfirmedFeedbackRef.current)
         ) {
           setMessages(serverMessages);
           const allPending =
@@ -707,7 +767,8 @@ function ChatView({
           clearError();
         }
         setRecoveryState("idle");
-        conversationSettled(conversationId, pendingRequest?.requestId);
+        // The lists read the conversation again once there is something new.
+        if (!underWay) conversationSettled(conversationId, pendingRequest?.requestId);
         return true;
       } catch {
         // Network failure — keep whatever we have.
@@ -779,6 +840,35 @@ function ChatView({
     }
   }, [isProcessingApproval, syncFromServer]);
 
+  // Follow a decision until its work is saved. Each check waits for the one before.
+  useEffect(() => {
+    if (!decisionUnderWay || isProcessingApproval) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const check = async () => {
+      if (document.visibilityState === "visible") await syncFromServer(true);
+      if (!stopped) timer = setTimeout(check, DECISION_CHECK_MS);
+    };
+    timer = setTimeout(check, DECISION_CHECK_MS);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [decisionUnderWay, isProcessingApproval, syncFromServer]);
+
+  // Feedback that never arrived, or was not acted on, goes back into the message box.
+  useEffect(() => {
+    if (!unconfirmedFeedback || isProcessingApproval || decisionUnderWay) return;
+    setUnconfirmedFeedback(null);
+    if (allPendingApprovals[0]?.toolCallId !== unconfirmedFeedback.callId) return;
+    setInput((current) => current || unconfirmedFeedback.text);
+    if (decision) return; // Interrupted: the card says so.
+    setApprovalError({
+      text: "Your message didn't reach Sernia AI. Check your connection and send it again.",
+      onCard: false,
+    });
+  }, [allPendingApprovals, decision, decisionUnderWay, isProcessingApproval, unconfirmedFeedback]);
+
   useEffect(
     () => () => {
       syncGenerationRef.current += 1;
@@ -793,7 +883,11 @@ function ChatView({
   // suspended mobile tab can retain "submitted"/"streaming" indefinitely.
   useEffect(() => {
     const handleVisibility = () => {
-      if (document.visibilityState === "visible") syncFromServer(true);
+      if (document.visibilityState !== "visible") return;
+      // A phone can leave a request it suspended hanging for good. The work
+      // goes on without it, so stop waiting for it and follow the server.
+      if (approvalRequest.current) approvalRequest.current.abort();
+      else syncFromServer(true);
     };
     const handleOnline = () => syncFromServer(true);
     document.addEventListener("visibilitychange", handleVisibility);
@@ -1005,7 +1099,8 @@ function ChatView({
   // this conversation locked even after automatic polling pauses so a second
   // run cannot race and overwrite the first run's persisted history. The user
   // can keep checking or start a separate conversation from the header.
-  const hasUnresolvedResponse = canRecoverResponse || isPreparingRequest;
+  const hasUnresolvedResponse =
+    canRecoverResponse || isPreparingRequest || decisionUnderWay;
 
   const canSteer =
     !readOnly &&
@@ -1165,25 +1260,37 @@ function ChatView({
         parts: [{ type: "text", text }],
       };
       setMessages((prev: any[]) => [...prev, optimisticUserMsg]);
+      setInput("");
+      const decisions = allPendingApprovals.map((p) => ({
+        tool_call_id: p.toolCallId,
+        approved: false,
+        reason: text,
+      }));
       try {
         const result = await submitApprovalDecisions({
           apiBase: API_BASE,
           conversationId,
           getToken,
-          decisions: allPendingApprovals.map((p) => ({
-            tool_call_id: p.toolCallId,
-            approved: false,
-            reason: text,
-          })),
+          decisions,
           userMessage: text,
+          signal: handleApprovalSubmit(decisions),
         });
-        setInput("");
         handleApprovalComplete(result);
       } catch (err) {
         console.error("Deny-with-feedback error:", err);
-        alert(err instanceof Error ? err.message : "Failed to submit feedback");
-        setMessages((prev: any[]) =>
-          prev.filter((m) => m.id !== optimisticUserMsg.id),
+        if (err instanceof ApprovalError && !err.refused) {
+          setUnconfirmedFeedback({ text, callId: decisions[0].tool_call_id });
+        } else {
+          setInput(text);
+          setMessages((prev: any[]) =>
+            prev.filter((m) => m.id !== optimisticUserMsg.id),
+          );
+        }
+        handleApprovalError(
+          err instanceof ApprovalError
+            ? err
+            : new ApprovalError("Failed to submit feedback", true, true),
+          false,
         );
       } finally {
         handleApprovalProcessingChange(false);
@@ -1254,6 +1361,7 @@ function ChatView({
     (result: any) => {
       setPendingApproval(null);
       setAllPendingApprovals([]);
+      setDecision(null);
       // The conversation list and the navigation's approvals badge read it again.
       refreshConversations();
 
@@ -1368,6 +1476,7 @@ function ChatView({
     status === "streaming" ||
     isPreparingRequest ||
     isProcessingApproval ||
+    decisionUnderWay ||
     isRecoveringResponse;
   const lastMessageIsAssistant =
     messages[messages.length - 1]?.role === "assistant";
@@ -1383,12 +1492,10 @@ function ChatView({
         ? status === "ready"
           ? "Confirming your response"
           : "Reconnecting to your response"
-        : isProcessingApproval
+        : isProcessingApproval && lead
           ? handingOff
             ? "Handing this lead to Sernia AI"
-            : lead
-              ? "Saving"
-              : "Sernia AI is completing the action"
+            : "Saving"
           : "Sernia AI is thinking";
   const showStreamError =
     (status === "error" && !isRecoverableStreamError) ||
@@ -1538,7 +1645,10 @@ function ChatView({
 
                         {isLastAssistant &&
                           isAiThinking &&
-                          (segments.length === 0 || isRecoveringResponse) && (
+                          !(decisionUnderWay && pendingApproval) &&
+                          (segments.length === 0 ||
+                            decisionUnderWay ||
+                            isRecoveringResponse) && (
                             <div
                               role="status"
                               aria-live="polite"
@@ -1550,9 +1660,14 @@ function ChatView({
 
                         {isLastAssistant && pendingApproval && (
                           <ToolApprovalCard
+                            // Another request is another card.
+                            key={allPendingApprovals.map((p) => p.toolCallId).join()}
                             pending={pendingApproval}
                             allPending={allPendingApprovals}
                             conversationId={conversationId}
+                            decision={decision}
+                            onSubmit={handleApprovalSubmit}
+                            onSubmitError={handleApprovalError}
                             onApprovalComplete={handleApprovalComplete}
                             onProcessingChange={handleApprovalProcessingChange}
                             isProcessing={isProcessingApproval}
@@ -1583,6 +1698,7 @@ function ChatView({
           {isAiThinking &&
             lastMessageIsAssistant &&
             lastAssistantHasVisibleContent &&
+            !decisionUnderWay &&
             !isRecoveringResponse && (
               <span className="sr-only" role="status" aria-live="polite">
                 {activityLabel}
@@ -1638,6 +1754,13 @@ function ChatView({
               {cancelError}
             </p>
           )}
+          {approvalError &&
+            !decisionUnderWay &&
+            !(approvalError.onCard && pendingApproval) && (
+              <p role="alert" className="text-sm text-destructive">
+                {approvalError.text}
+              </p>
+            )}
           {showStreamError && (
             <div className="flex items-start gap-3 rounded-lg border border-red-300 bg-red-50 dark:bg-red-950/20 px-4 py-3 text-sm text-red-700 dark:text-red-400">
               <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
@@ -1832,13 +1955,11 @@ function ChatView({
                     )}
                   </>
                 ) : (
-                  pendingApproval && (
+                  pendingApproval && !decisionUnderWay && (
                     <p className="text-xs text-amber-700 dark:text-amber-400 px-1">
                       {relayDraftId
                         ? "Sending here declines this draft. Only the team sees your message. Ask for a new draft at any time."
-                        : <>Sending a message will deny the pending action
-                          {allPendingApprovals.length > 1 ? "s" : ""} — your text
-                          becomes the feedback the AI sees.</>}
+                        : `A message here denies the request${allPendingApprovals.length > 1 ? "s" : ""} above.`}
                     </p>
                   )
                 )}
@@ -1878,10 +1999,12 @@ function ChatView({
                       ? "Add a follow-up while Sernia AI works…"
                       : lead
                         ? "Tell Sernia AI what to do with this lead…"
+                        : decisionUnderWay
+                          ? "Sernia AI is working…"
                         : relayDraftId
                           ? "Ask privately or request a new draft…"
                         : pendingApproval
-                          ? "Type feedback to deny pending action… or use the Approve/Deny buttons above."
+                          ? "Say what to do instead…"
                           : "Ask Sernia AI anything..."
                   }
                   disabled={composerDisabled}
@@ -2045,6 +2168,7 @@ export default function SerniaChatPage() {
   const [loadedAllPending, setLoadedAllPending] = useState<PendingApproval[]>(
     [],
   );
+  const [loadedDecision, setLoadedDecision] = useState<ChatDecision | null>(null);
   const [conversationModality, setConversationModality] =
     useState<string>("web_chat");
   // Zillow lead conversations and the chats they were handed to name each other.
@@ -2130,6 +2254,7 @@ export default function SerniaChatPage() {
         const allPending = convertAllPendingFromApi(data.pending);
         setLoadedPending(allPending.length > 0 ? allPending[0] : null);
         setLoadedAllPending(allPending);
+        setLoadedDecision(data.decision ?? null);
         setConversationId(convId);
         setLoadedMessages(data.messages || []);
         setLoadedRun(data.run ?? null);
@@ -2249,6 +2374,7 @@ export default function SerniaChatPage() {
       setConversationLoadError(null);
       setLoadedPending(null);
       setLoadedAllPending([]);
+      setLoadedDecision(null);
       setConversationModality("web_chat");
       setLeadLinks({
         ...NO_LEAD_LINKS,
@@ -2368,6 +2494,7 @@ export default function SerniaChatPage() {
                 initialRun={loadedRun}
                 initialPending={loadedPending}
                 initialAllPending={loadedAllPending}
+                initialDecision={loadedDecision}
                 getToken={getToken}
                 readOnly={conversationModality === "sms"}
                 onMountedChange={handleChatViewMountedChange}

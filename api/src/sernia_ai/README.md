@@ -202,6 +202,12 @@ stay out of the index. Earlier chats remain accessible by link and in
 administrative history. Existing SMS threads continue in place. The Context
 preview and its API endpoints have been removed.
 
+A single waiting call is one card, decided and submitted with one press. Several
+are decided one by one and submitted together. While a decision is carried out
+the card shows that instead, also after a reload or for someone else, and the
+page checks every 3 seconds until the result is saved
+([ownership and status](../agent_conversations/README.md#approval-ownership)).
+
 Outstanding decisions still open through their original links. On Railway,
 old workspace edits can only be declined. Rejecting an all-file batch closes
 it without running a model. In a mixed batch, decline the file actions and

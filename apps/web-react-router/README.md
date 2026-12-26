@@ -341,7 +341,10 @@ system setting and once by the site's Light/Dark switch, and compares the colors
 every element and whether it shows.
 `chat-keyboard.spec.ts` mounts the team chat as the staff test does, on a phone
 whose keyboard covers half the page, and checks that a long message with a
-photo, its last line and Send stay in reach.
+photo, its last line and Send stay in reach. `approvals.spec.ts` mounts it the
+same way against a made-up conversation, and checks the approval card: one
+press for one request, several submitted together, and a decision followed to its
+end when its request breaks, the page is reopened or the run is interrupted.
 It builds the app, starts the API and `node server.js` with a clean environment (`test/e2e/setup.ts`:
 made-up keys only, no secret, capture mode), opens the page on
 `serniacapital.localhost`, answers Turnstile's script in the browser and blocks

@@ -5,6 +5,7 @@ tool call in the conversation's last model response that no later request
 returns.
 """
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -118,6 +119,28 @@ async def test_lists_only_calls_waiting_in_the_last_response(agent):
         assert [p["tool_call_id"] for p in chat["pending"]] == [
             p["tool_call_id"] for p in listed.get(cid, {}).get("pending", [])
         ], cid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["web_approval_claim", "sms_approval"])
+async def test_a_submitted_decision_is_not_listed_as_waiting(agent, key):
+    """Its calls stay unanswered in the history until the resumed run is saved."""
+    history = [ASK, ModelResponse(parts=[call("a1")])]
+
+    def claim(minutes: int) -> dict:
+        expires = datetime.now(UTC) + timedelta(minutes=minutes)
+        return {key: {"call_ids": ["a1"], "claimed": True, "expires_at": expires.isoformat()}}
+
+    await save(agent, "carried-out", history, claim(10))
+    # It stopped before the result was saved: a person still has to close it.
+    await save(agent, "stopped", history, claim(-1))
+    await save(agent, "waiting", history, {key: {"call_ids": ["a1"]}})
+
+    listed = {item["conversation_id"] for item in await list_pending_conversations(agent)}
+
+    assert listed == {"stopped", "waiting"}
+    assert (await get_conversation_with_pending("carried-out"))["pending"] == []
+    assert len((await get_conversation_with_pending("stopped"))["pending"]) == 1
 
 
 @pytest.mark.asyncio
