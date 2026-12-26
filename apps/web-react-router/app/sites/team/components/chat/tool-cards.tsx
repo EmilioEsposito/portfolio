@@ -16,6 +16,7 @@ import {
   messageFromArgs,
   overrideArgs,
   relayAction,
+  unreadableArgs,
   type MessageEdit,
 } from "~/sites/team/lib/approval-edits";
 import { browserEmailHtml } from "~/sites/team/lib/email-html";
@@ -47,18 +48,6 @@ export function convertAllPendingFromApi(
     toolName: p.tool_name,
     args: p.args || {},
   }));
-}
-
-/**
- * The stored text of a call's arguments when they are not a JSON object, or
- * null when they can be read. The pending list has that text as it is. In a
- * chat message PydanticAI wraps it, as `{ INVALID_JSON: text }`.
- */
-function unreadableArgs(args: unknown): string | null {
-  if (typeof args === "string") return args;
-  if (!args || typeof args !== "object" || Object.keys(args).length !== 1) return null;
-  const text = (args as Record<string, unknown>).INVALID_JSON;
-  return typeof text === "string" ? text : null;
 }
 
 /** Arguments nobody can read, exactly as stored, in place of what a card says about a call. */

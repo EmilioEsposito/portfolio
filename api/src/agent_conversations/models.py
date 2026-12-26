@@ -956,13 +956,23 @@ def _run_settled(metadata: dict | None) -> bool:
     return not run or run.get("status") == "completed"
 
 
-def _stored_args(raw: str | None) -> Any:
-    """A tool call's arguments as stored: an object, or a JSON string of one."""
+def _stored_args(raw: str | None, **record: str) -> Any:
+    """A tool call's arguments as stored: an object, or a JSON string of one.
+
+    Text that is not valid JSON comes back as it is. ``record`` names the call in
+    a warning then, without the text: it can hold a private message.
+    """
     if raw is None:
         return None
     try:
         return json.loads(raw)
-    except ValueError:
+    except ValueError as e:
+        if record:
+            logfire.warn(
+                "stored tool call arguments are not valid JSON",
+                error_type=type(e).__name__,
+                **record,
+            )
         return raw
 
 
@@ -984,7 +994,12 @@ async def _pending_approvals(session: AsyncSession, ids: list[str]) -> dict[str,
             {
                 "tool_call_id": row.tool_call_id,
                 "tool_name": row.tool_name,
-                "args": _stored_args(row.args),
+                "args": _stored_args(
+                    row.args,
+                    conversation_id=row.id,
+                    tool_call_id=row.tool_call_id,
+                    tool_name=row.tool_name,
+                ),
             }
         )
     return pending

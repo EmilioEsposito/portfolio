@@ -213,8 +213,9 @@ class WaitingCard(BaseModel):
     kind: Literal["draft", "needs_team"]
     tool_name: str
     # The card as stored: a draft has to, subject, body, why and team_notes; the
-    # other kind has question, why and team_notes.
-    args: dict[str, Any]
+    # other kind has question, why and team_notes. Arguments that are not valid
+    # JSON are their stored text, for a person to inspect.
+    args: dict[str, Any] | str
     since: datetime
     chat_path: str
     # The thread's showings booked or cancelled after the card's case was built.
@@ -872,7 +873,7 @@ def waiting_cards(runs: list[Run], views: list[LeadShowing]) -> list[WaitingCard
             tool_call_id=str(card.get("tool_call_id") or ""),
             kind="draft" if card.get("tool_name") == SEND_REPLY else "needs_team",
             tool_name=str(card.get("tool_name") or ""),
-            args=_dict(card.get("args")),
+            args=card["args"] if isinstance(card.get("args"), str) else _dict(card.get("args")),
             since=run.created_at,
             chat_path=team_links.chat_path(run.id),
             # Measured from when the case was built: the draft knew nothing later.

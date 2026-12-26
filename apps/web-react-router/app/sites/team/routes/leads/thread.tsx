@@ -18,7 +18,7 @@ import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Textarea } from "~/components/ui/textarea";
 import { cn } from "~/lib/utils";
-import { ToolApprovalCard, type PendingApproval } from "~/sites/team/components/chat/tool-cards";
+import { convertAllPendingFromApi, ToolApprovalCard } from "~/sites/team/components/chat/tool-cards";
 import { ArchiveButton, useLeadArchive } from "~/sites/team/components/lead-archive";
 import { OutdatedBadge, ShowingBadge, StatusBadge } from "~/sites/team/components/lead-badges";
 import {
@@ -263,7 +263,9 @@ function WaitingItem({
 }) {
   const { getToken } = useAuth();
   const changes = card.showing_changes ?? [];
-  const pending: PendingApproval = { toolCallId: card.tool_call_id, toolName: card.tool_name, args: card.args };
+  // Arguments nobody can read are their stored text, which the approval card shows.
+  const args = typeof card.args === "string" ? {} : card.args;
+  const allPending = convertAllPendingFromApi([card]);
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
@@ -285,11 +287,11 @@ function WaitingItem({
           <p>Check the draft still fits before you approve it: edit it, or reject it.</p>
         </div>
       )}
-      {card.args.why && <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">Why: {card.args.why}</p>}
-      <Notes notes={card.args.team_notes} />
+      {args.why && <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">Why: {args.why}</p>}
+      <Notes notes={args.team_notes} />
       <ToolApprovalCard
-        pending={pending}
-        allPending={[pending]}
+        pending={allPending[0]}
+        allPending={allPending}
         conversationId={card.conversation_id}
         apiBase="/api/sernia-ai"
         getToken={getToken}

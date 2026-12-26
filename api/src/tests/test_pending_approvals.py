@@ -5,6 +5,7 @@ tool call in the conversation's last model response that no later request
 returns.
 """
 
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -19,6 +20,7 @@ from pydantic_ai.messages import (
 )
 from sqlalchemy import delete
 
+from api.src.agent_conversations import models
 from api.src.agent_conversations.models import (
     AgentConversation,
     get_conversation_with_pending,
@@ -124,15 +126,34 @@ async def test_lists_only_calls_waiting_in_the_last_response(agent):
     [r'{"message": "Unit \q is ready"}', '{"message": "Your tour is'],
     ids=["invalid escape", "cut off"],
 )
-async def test_arguments_that_are_not_json_show_as_stored(agent, stored):
+async def test_arguments_that_are_not_json_show_as_stored(agent, stored, monkeypatch):
+    warn = Mock()
+    monkeypatch.setattr(models.logfire, "warn", warn)
     cid = f"unreadable-{uuid4()}"
+    # Between two conversations that can be read, which are listed as ever.
+    await save(agent, f"{cid}-before", [ASK, ModelResponse(parts=[call("v1", '{"a": 0}')])])
     await save(agent, cid, [ASK, ModelResponse(parts=[call("u1", stored), call("u2", '{"a": 1}')])])
+    await save(agent, f"{cid}-after", [ASK, ModelResponse(parts=[call("v2", {"a": 2})])])
 
+    listed = {
+        item["conversation_id"]: item["pending"] for item in await list_pending_conversations(agent)
+    }
+
+    assert {key: [p["args"] for p in pending] for key, pending in listed.items()} == {
+        f"{cid}-before": [{"a": 0}],
+        cid: [stored, {"a": 1}],
+        f"{cid}-after": [{"a": 2}],
+    }
+    # The log names the call and the error, and nothing of what the call says.
+    warn.assert_called_once_with(
+        "stored tool call arguments are not valid JSON",
+        error_type="JSONDecodeError",
+        conversation_id=cid,
+        tool_call_id="u1",
+        tool_name="send_external_sms",
+    )
     chat = await get_conversation_with_pending(cid)
-    (listed,) = await list_pending_conversations(agent)
-
-    assert [p["args"] for p in chat["pending"]] == [stored, {"a": 1}]
-    assert chat["pending"] == listed["pending"]
+    assert chat["pending"] == listed[cid]
 
 
 # A lead run as the lead agent saves it: its first message is the case prompt,
