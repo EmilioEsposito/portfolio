@@ -14,7 +14,7 @@ minimatch = { until = 2027-03-31, reason = "glob 10, which the Expo tools use, f
 
 [agents]
 worker = "claude"
-reviewer = "claude"
+reviewer = "codex"
 # The container has older versions of Node and Python than this repository needs. uv gets Python from
 # the second one.
 allowed_hosts = ["nodejs.org", "releases.astral.sh"]
