@@ -108,7 +108,8 @@ def add_relay_preview(pending: list[dict], targets: dict, messages: list[dict]) 
     for call in pending:
         key = call["tool_call_id"]
         preview = targets.get(key, {}).get("preview")
-        if call["tool_name"] == "agent_share" and preview:
+        # Arguments that are not valid JSON arrive as their stored text.
+        if call["tool_name"] == "agent_share" and preview and isinstance(call["args"], dict):
             call["args"] = inputs[key] = {
                 **call["args"],
                 "relay_delivery": preview["relay_delivery"],
