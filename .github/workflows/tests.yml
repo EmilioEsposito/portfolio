@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes its older run useless. Each commit of main keeps its own run,
+# because Railway waits for it before it deploys the API.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Railway waits for Actions on the deployed commit. The trusted setup runs
   # on main, so keep this head check pending until that exact event succeeds.
