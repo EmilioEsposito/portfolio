@@ -118,6 +118,27 @@ async def test_lists_only_calls_waiting_in_the_last_response(agent):
         ], cid
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored",
+    [r'{"message": "Rent is \$900"}', '{"message": "See you at'],
+    ids=["invalid-escape", "cut-off"],
+)
+async def test_opening_shows_invalid_arguments_as_stored(agent, stored):
+    cid = f"invalid-{uuid4()}"
+    parts = [call("bad", stored), call("good", '{"message": "Hi"}')]
+    await save(agent, cid, [ASK, ModelResponse(parts=parts)])
+
+    chat = await get_conversation_with_pending(cid)
+
+    assert [(p["tool_call_id"], p["args"]) for p in chat["pending"]] == [
+        ("bad", stored),
+        ("good", {"message": "Hi"}),
+    ]
+    (listed,) = await list_pending_conversations(agent)
+    assert chat["pending"] == listed["pending"]
+
+
 # A lead run as the lead agent saves it: its first message is the case prompt,
 # so the list names the lead, the unit and the email instead. Invented lead.
 FORM = "Zillow form details (not written by the lead):"

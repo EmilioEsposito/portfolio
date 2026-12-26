@@ -194,6 +194,53 @@ async def test_old_and_new_urls_read_the_same_shared_history(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored",
+    [r'{"body": "Rent is \$900"}', '{"body": "See you at'],
+    ids=["invalid-escape", "cut-off"],
+)
+@pytest.mark.parametrize("kind", ["general", "lead", "relay"])
+async def test_invalid_arguments_can_be_read_but_not_approved(
+    client, authorized, conversations, monkeypatch, kind, stored
+):
+    from api.src.sernia_ai import conversation_handler
+
+    resume, send = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(conversation_handler, "resume_general_decision", resume)
+    monkeypatch.setattr(handle, "send_reply", send)
+    general, lead = conversations
+    cid = lead if kind == "lead" else general
+    tool = {"general": "record_test_decision", "lead": handle.SEND_REPLY, "relay": "agent_share"}
+    preview = {"relay_delivery": "quiet", "relay_review": False}
+    async with AsyncSessionFactory() as session:
+        await save_agent_conversation(
+            session,
+            cid,
+            "sernia",
+            [
+                ModelRequest(parts=[UserPromptPart("Synthetic inquiry")]),
+                ModelResponse(parts=[ToolCallPart(tool[kind], stored, tool_call_id="bad")]),
+            ],
+            metadata={"relay_targets": {"bad": {"preview": preview}}} if kind == "relay" else None,
+        )
+
+    path = f"{PREFIXES[0]}/conversation/{cid}"
+    card = {"tool_call_id": "bad", "tool_name": tool[kind], "args": stored}
+    for suffix in ("", "/messages"):
+        response = await client.get(path + suffix)
+        assert response.status_code == 200, response.text
+        assert response.json()["pending"] == [card]
+
+    for override in (None, {"body": "Synthetic edit"}):
+        decision = {"tool_call_id": "bad", "approved": True, "override_args": override}
+        response = await client.post(path + "/approve", json={"decisions": [decision]})
+        assert response.status_code == 404
+    resume.assert_not_awaited()
+    send.assert_not_awaited()
+    assert (await client.get(path)).json()["pending"] == [card]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("prefix", PREFIXES)
 async def test_delete_keeps_the_same_shared_team_behavior(
     client, authorized, conversations, prefix
