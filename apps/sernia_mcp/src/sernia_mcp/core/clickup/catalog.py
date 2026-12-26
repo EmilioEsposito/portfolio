@@ -9,11 +9,11 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
 
 import httpx
 
 from sernia_mcp.core.clickup import format_assignees
+from sernia_mcp.core.clickup.dates import day_start_ms, due_day
 
 
 def _format_tasks(tasks: list[dict]) -> str:
@@ -25,11 +25,7 @@ def _format_tasks(tasks: list[dict]) -> str:
         priority = task.get("priority")
         priority_str = priority.get("priority", "none") if priority else "none"
         due_date = task.get("due_date")
-        due_str = (
-            datetime.fromtimestamp(int(due_date) / 1000).strftime("%Y-%m-%d")
-            if due_date
-            else "no due date"
-        )
+        due_str = due_day(due_date) if due_date else "no due date"
         url_link = task.get("url", "")
         lines.append(
             f"- {name} (id: {task_id})\n"
@@ -159,9 +155,9 @@ class ClickUpReads:
         if include_closed:
             params["include_closed"] = "true"
         if due_date_gt:
-            params["due_date_gt"] = str(int(datetime.fromisoformat(due_date_gt).timestamp() * 1000))
+            params["due_date_gt"] = str(day_start_ms(due_date_gt))
         if due_date_lt:
-            params["due_date_lt"] = str(int(datetime.fromisoformat(due_date_lt).timestamp() * 1000))
+            params["due_date_lt"] = str(day_start_ms(due_date_lt))
         if order_by:
             params["order_by"] = order_by
         if subtasks:
