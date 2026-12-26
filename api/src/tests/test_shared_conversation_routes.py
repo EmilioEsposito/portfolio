@@ -194,6 +194,69 @@ async def test_old_and_new_urls_read_the_same_shared_history(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored",
+    [r'{"body": "Unit \q is ready"}', '{"body": "Your tour is'],
+    ids=["invalid escape", "cut off"],
+)
+@pytest.mark.parametrize(
+    "tool,metadata",
+    [
+        ("record_test_decision", {}),
+        (
+            "agent_share",
+            {"relay_targets": {"pending-test": {"preview": {"relay_delivery": "quiet"}}}},
+        ),
+        (handle.SEND_REPLY, {"handler": HANDLER, "reply_route": {"to": "synthetic@example.test"}}),
+        (handle.ASK_TEAM, {"handler": HANDLER}),
+    ],
+)
+async def test_a_call_with_unreadable_arguments_opens_but_cannot_be_approved(
+    client, authorized, monkeypatch, stored, tool, metadata
+):
+    from api.src.sernia_ai import conversation_handler
+
+    send, resume = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(handle, "send_reply", send)
+    monkeypatch.setattr(conversation_handler, "resume_general_decision", resume)
+    cid = f"shared-unreadable-{uuid4()}"
+    pending = [{"tool_call_id": "pending-test", "tool_name": tool, "args": stored}]
+    try:
+        async with AsyncSessionFactory() as session:
+            await save_agent_conversation(
+                session,
+                cid,
+                "sernia",
+                [
+                    ModelRequest(parts=[UserPromptPart("Synthetic inquiry")]),
+                    ModelResponse(parts=[ToolCallPart(tool, stored, tool_call_id="pending-test")]),
+                ],
+                metadata=metadata,
+            )
+        for override in (None, {"body": "Edited reply"}):
+            decision = {
+                "tool_call_id": "pending-test",
+                "approved": True,
+                "override_args": override,
+            }
+            response = await client.post(
+                f"{PREFIXES[0]}/conversation/{cid}/approve", json={"decisions": [decision]}
+            )
+            assert response.status_code == 404
+        send.assert_not_called()
+        resume.assert_not_called()
+        # Still waiting after the refusals, with the text as stored.
+        for suffix in ("", "/messages"):
+            response = await client.get(f"{PREFIXES[0]}/conversation/{cid}{suffix}")
+            assert response.status_code == 200
+            assert response.json()["pending"] == pending
+    finally:
+        async with AsyncSessionFactory() as session:
+            await session.execute(delete(AgentConversation).where(AgentConversation.id == cid))
+            await session.commit()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("prefix", PREFIXES)
 async def test_delete_keeps_the_same_shared_team_behavior(
     client, authorized, conversations, prefix
