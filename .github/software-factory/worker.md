@@ -37,14 +37,18 @@ differently.
   pnpm --filter web-react-router test:e2e showing-units.spec.ts
   ```
 
-  They cannot sign in. If your change affects the team's pages, look at them signed in as well.
-- To sign in to the team's pages, use the Clerk app "Portfolio Factory". It exists only for you, with
-  one made-up user, `user_3O0I29EYd5GaVX7ISN9ipceFosn` (factory-worker@serniacapital.com). Its
-  publishable key is `pk_test_d2FybS1waGVhc2FudC0xNzk1LmNsZXJrLmFjY291bnRzLmRldiQ`. The variable
-  `CLERK_SECRET_KEY` holds a stand-in for its secret key, which works in a header to `api.clerk.com`.
-  So start the app with both keys, ask Clerk's API for a sign-in token for that user, and sign in with
-  it. Keep all other keys made up, as `apps/web-react-router/test/e2e/setup.ts` does. If this does
-  not work, say so in the pull request and which page you could not check.
+- If your change affects the team's pages, run the signed-in test as well. It uses the Clerk app
+  "Portfolio Factory", which exists only for you, with one made-up user. The variable
+  `CLERK_SECRET_KEY` holds a stand-in for the app's key, which works in a header to `api.clerk.com`.
+  First let Chromium trust the certificate of this container's gateway, as
+  `apps/web-react-router/README.md` describes under "Browser test". Then run:
+
+  ```bash
+  E2E_SIGNED_IN=1 pnpm --filter web-react-router test:e2e
+  ```
+
+  It opens only a few pages. To look at another one, sign in the way `team-signed-in.spec.ts` does. If
+  that does not work, say so in the pull request and which page you could not check.
 - After your last edit, repeat them and run `CLAUDE_CODE_REMOTE=true scripts/check.sh`. It checks
   the areas that your change touches: formatting, the web app with its tests, and the connector with
   its tests. That takes up to three minutes.
