@@ -2,8 +2,31 @@
 
 The preview at `https://react-router-portfolio-pr-<number>.up.railway.app/`
 serves the portfolio, showings and team routes. Use the fictional unit at
-`/showings/900-01` to exercise booking. Test accounts belong to a separate
-Clerk development application. Do not enter customer data or business credentials.
+`/showings/900-01` to exercise booking. The team chat opens but cannot answer,
+because previews have no AI key. Test accounts belong to a separate Clerk
+development application. Do not enter customer data or business credentials.
+
+## Signing in
+
+The team's pages (`/team`) need an account in the Clerk application **Portfolio PR
+Previews**. Every preview uses it, so an account made once works on all of them.
+It is invite-only, so the sign-in window offers no sign-up. Keep it that way,
+because anyone can open a preview.
+
+- **People** sign in with their own `@serniacapital.com` address and the code that
+  Clerk emails to it. To add someone, create a user with that address and no
+  password, through the Clerk connector or in the Clerk dashboard. Each preview is
+  a separate site, so each one asks again.
+- **Agents** sign in as Preview Tester with a one-time link from the Clerk connector.
+  Run `pnpm --filter web-react-router signed-in <number>`. It serves the checkout's
+  web app on your machine with that preview's API and sample data, and prints what
+  to ask the connector for.
+- **Browser tests** do not sign in. They
+  [mount the page with made-up data](../apps/web-react-router/README.md#browser-test).
+
+The team's pages refuse `+clerk_test` addresses, because anyone can sign in to one
+with a published code. The `integration` environment has a Clerk application of its
+own, so it needs its own accounts. On dev.eesposito.com the team signs in with Google.
 
 ## Provisioning
 
