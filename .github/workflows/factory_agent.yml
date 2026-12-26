@@ -37,7 +37,7 @@ jobs:
       issues: write
       pull-requests: read
       statuses: read
-    uses: EmilioEsposito/software-factory/.github/workflows/factory_agent.yml@b342e699c833685352dbc5815be8aa5f1511445e
+    uses: EmilioEsposito/software-factory/.github/workflows/factory_agent.yml@6cfcfa27586a857d5a2d46b72053379a3ede4dfd
     with:
       title: ${{ inputs.title }}
       task: ${{ inputs.task }}
