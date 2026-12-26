@@ -21,8 +21,9 @@ because anyone can open a preview.
   Run `pnpm --filter web-react-router signed-in <number>`. It serves the checkout's
   web app on your machine with that preview's API and sample data, and prints what
   to ask the connector for.
-- **Browser tests** do not sign in. They
-  [mount the page with made-up data](../apps/web-react-router/README.md#browser-test).
+- **Browser tests** do not sign in to a preview. They
+  [mount the page with made-up data](../apps/web-react-router/README.md#browser-test). One test, which
+  has to be turned on, signs in to a local server with a Clerk app of its own.
 
 The team's pages refuse `+clerk_test` addresses, because anyone can sign in to one
 with a published code. The `integration` environment has a Clerk application of its
