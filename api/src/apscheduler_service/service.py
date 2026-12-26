@@ -9,6 +9,7 @@ from typing import Literal
 import logfire
 import pytz
 from apscheduler.events import EVENT_JOB_ERROR
+from apscheduler.executors.asyncio import AsyncIOExecutor
 from apscheduler.job import Job
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.jobstores.memory import MemoryJobStore
@@ -45,6 +46,20 @@ _scheduler_lock = threading.Lock()
 _scheduler: AsyncIOScheduler | None = None
 _stopped_jobs: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()
 _alerts: set[asyncio.Task] = set()
+
+
+class RecordingExecutor(AsyncIOExecutor):
+    """Records which jobs its shutdown cancels, for ``stopped_by_shutdown``."""
+
+    def shutdown(self, wait=True):
+        # Only here, right before the cancel: APScheduler runs this in a later turn of the
+        # event loop than ``scheduler.shutdown()``, and something else may cancel a job in between.
+        _stopped_jobs.update(
+            job
+            for job in self._pending_futures
+            if isinstance(job, asyncio.Task) and not job.done() and not job.cancelling()
+        )
+        super().shutdown(wait)
 
 
 class ResilientAsyncIOScheduler(AsyncIOScheduler):
@@ -84,6 +99,9 @@ class ResilientAsyncIOScheduler(AsyncIOScheduler):
             )
             wait_seconds = self.jobstore_retry_interval
         self._start_timer(wait_seconds)
+
+    def _create_default_executor(self):
+        return RecordingExecutor()
 
 
 def get_scheduler() -> AsyncIOScheduler:
@@ -155,14 +173,7 @@ async def stop_scheduler(scheduler: AsyncIOScheduler, *, timeout: float = 10) ->
         for executor in scheduler._executors.values()
         for job in getattr(executor, "_pending_futures", ())
     ]
-    # Something else may have cancelled a job just before. That is no shutdown.
-    to_stop = [
-        job
-        for job in running
-        if isinstance(job, asyncio.Task) and not job.done() and not job.cancelling()
-    ]
     scheduler.shutdown(wait=False)
-    _stopped_jobs.update(to_stop)
     with contextlib.suppress(TimeoutError):
         async with asyncio.timeout(timeout):
             if running:
@@ -172,7 +183,7 @@ async def stop_scheduler(scheduler: AsyncIOScheduler, *, timeout: float = 10) ->
 
 
 def stopped_by_shutdown(job: asyncio.Task | None) -> bool:
-    """Whether ``stop_scheduler`` cancelled the job that runs in this task."""
+    """Whether the scheduler's shutdown, and nothing before it, cancelled the job in this task."""
     return job in _stopped_jobs
 
 

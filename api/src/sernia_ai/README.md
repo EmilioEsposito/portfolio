@@ -355,8 +355,8 @@ A deploy cancels a running check. Shutdown waits up to ten seconds while the
 partial conversation is saved. If it interrupted the inbox agent, that logs a
 warning and sends no job-error email, because the next scheduled check covers
 the gap. An interrupted lease reminder still sends the email: its reservation
-stays, so no later check sends that reminder. So does any cancellation that
-`stop_scheduler` did not cause.
+stays, so no later check sends that reminder. So does any job that
+something else cancelled before the scheduler's shutdown did.
 
 For investigation, `checkpoints.py` attaches harness `StepPersistence` to
 scheduled runs. `PostgresStepStore` uses the `sernia_sweep` table prefix,

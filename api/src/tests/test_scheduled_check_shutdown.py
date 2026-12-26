@@ -183,6 +183,25 @@ async def test_another_cancellation_of_the_agent_is_still_reported(
 
 
 @pytest.mark.asyncio
+async def test_a_cancellation_queued_just_before_the_shutdown_is_still_reported(
+    production_logging, check
+):
+    async with check.running():
+        scheduler = service.get_scheduler()
+        (job,) = scheduler._executors["default"]._pending_futures
+        # APScheduler queues its shutdown as well, so this runs first, and the job sees neither yet.
+        asyncio.get_running_loop().call_soon(job.cancel)
+        await service.stop_scheduler(scheduler)
+
+    check.owner_is_told.assert_called_once()
+    (saved,) = await check.conversations()
+    assert saved.metadata_["partial"]
+    names = [span["name"] for span in production_logging.exported_spans_as_dict()]
+    assert STOPPED not in names
+    assert any(name.startswith("Chat Completion") for name in errors(production_logging))
+
+
+@pytest.mark.asyncio
 async def test_other_cancelled_work_is_still_an_error(production_logging):
     with pytest.raises(asyncio.CancelledError), logfire.span("other work"):
         raise asyncio.CancelledError
