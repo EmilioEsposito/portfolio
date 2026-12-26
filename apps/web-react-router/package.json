@@ -6,6 +6,7 @@
   "scripts": {
     "build": "react-router build",
     "dev": "react-router dev",
+    "signed-in": "react-router build --logLevel error && node --use-env-proxy test/signed-in.ts",
     "start": "node server.js",
     "test": "tsx --test test/lib/*.test.ts test/*.test.mjs",
     "test:e2e": "react-router build && playwright test",
