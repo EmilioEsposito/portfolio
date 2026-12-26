@@ -71,7 +71,7 @@ Restrict the GitHub environment `preview-provisioning` to the branch `main`
 only. Store `NEON_API_KEY` scoped to the preview project and `RAILWAY_GHA_TOKEN`
 there. Set its variables `PREVIEW_NEON_PROJECT_ID` and `PREVIEW_NEON_PARENT_ID`.
 Use the repository variables `RAILWAY_PROJECT_ID` and `RAILWAY_FASTAPI_SERVICE_ID`.
-Keep diagnostic credentials in the separate, main-only `logfire-routine`
+Keep diagnostic credentials in the separate, main-only `factory-logfire`
 environment. PR tests run on synthetic fixtures without private bucket access.
 
 For the API, set `PORTFOLIO_PREVIEW_MODE=isolated`, require database TLS,
