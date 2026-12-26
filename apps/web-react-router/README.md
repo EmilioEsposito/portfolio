@@ -333,11 +333,12 @@ and working for a unit closed to others (`close-units`), and the bot check ahead
 the Team link, that portfolio and Sernia public pages make no request to Clerk,
 the portfolio's `/systems/leasing-leads` without tabs, and the proxy rule. The
 web server gets made-up Clerk keys whose Clerk host does not exist, so every team
-page is signed out and Clerk's script is blocked: what a signed-in team member
-sees is not covered. To look at that, [sign in to a
-preview](../../.github/PR_ENVIRONMENTS.md#signing-in). `theme.spec.ts` opens every
-portfolio page in dark and in light mode, once by the system setting and once by the
-site's Light/Dark switch, and compares the colors of every element and whether it shows.
+page is signed out and Clerk's script is blocked. What a signed-in team member
+sees is checked only by `team-signed-in.spec.ts`, described below. To look at it
+yourself, [sign in to a preview](../../.github/PR_ENVIRONMENTS.md#signing-in).
+`theme.spec.ts` opens every portfolio page in dark and in light mode, once by the
+system setting and once by the site's Light/Dark switch, and compares the colors of
+every element and whether it shows.
 `chat-keyboard.spec.ts` mounts the team chat as the staff test does, on a phone
 whose keyboard covers half the page, and checks that a long message with a
 photo, its last line and Send stay in reach.
@@ -363,6 +364,32 @@ pnpm --filter web-react-router test:e2e
 to run two worktrees at once. A failure keeps a trace and a screenshot in
 `test-results/`; open a trace with `pnpm --filter web-react-router exec playwright show-trace <trace.zip>`.
 In CI they are uploaded as the `browser-test-results` artifact.
+
+`team-signed-in.spec.ts` signs a member of the team in and opens `/team` and
+`/team/tasks`. It uses the Clerk test app "Portfolio Factory" and its made-up user,
+both named in `test/e2e/setup.ts`, and skips itself unless `E2E_SIGNED_IN=1`, so it does
+not run in CI. With that app's secret key in `CLERK_SECRET_KEY` (never another Clerk
+app's), run it from the repository root:
+
+```bash
+E2E_SIGNED_IN=1 pnpm --filter web-react-router test:e2e
+```
+
+This runs only that file, because the others need the made-up Clerk keys. The test
+and both servers call `api.clerk.com`; the browser reaches the app's own Clerk host
+and nothing else outside this machine. Every other key stays made up, and the browser
+answers the task list itself, so ClickUp is not asked. The test keeps no trace, which
+would hold the session.
+
+Where a gateway with its own certificate sits in front of the internet, as in a cloud
+session, Chromium has to trust that certificate too, or the page fails with
+`ERR_CERT_AUTHORITY_INVALID`:
+
+```bash
+mkdir -p ~/.pki/nssdb
+certutil -d sql:$HOME/.pki/nssdb -N --empty-password  # once, if there is no database yet
+certutil -d sql:$HOME/.pki/nssdb -A -t C,, -n gateway -i <the gateway's CA certificate>
+```
 
 ## Configuration and API proxy
 
