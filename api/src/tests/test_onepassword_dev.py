@@ -270,7 +270,23 @@ def test_neither_reader_failure_nor_explicit_local_mode_reads_old_files(monkeypa
     run.assert_called_once()
 
 
+API_ROUTES = {
+    "SERNIA_TEAM_PHONE": "+14125550123",
+    "TWILIO_ESCALATION_FROM_NUMBER": "+14125550124",
+    "ESCALATION_IGNORED_SENDERS": "+14125550125",
+    "VAPID_CLAIM_EMAIL": "alerts@example.test",
+}
+MCP_ROUTES = {
+    "SERNIA_MCP_DEFAULT_USER": "test@example.test",
+    "QUO_SERNIA_AI_PHONE_ID": "test-ai-line",
+    "QUO_SHARED_EXTERNAL_PHONE_ID": "test-line",
+    "QUO_INTERNAL_COMPANY": "example-company",
+    "CLICKUP_TEAM_ID": "test-team",
+    "INTERNAL_EMAIL_DOMAIN": "example.test",
+}
 BACKEND_PAIR = {
+    **API_ROUTES,
+    **MCP_ROUTES,
     "CLERK_SECRET_KEY": "sk_test_api",
     "SESSION_SECRET_KEY": "session",
     "PORTFOLIO_OPENROUTER_API_KEY": "local-inference",
@@ -297,12 +313,15 @@ async def test_backend_service_filters_do_not_expose_sibling_credentials():
     api = await reader.read_settings(fake_client([reader.BACKEND], BACKEND_PAIR), "api")
     mcp = await reader.read_settings(fake_client([reader.BACKEND], BACKEND_PAIR), "mcp")
     assert set(api) == {
+        *API_ROUTES,
         "CLERK_SECRET_KEY",
         "SESSION_SECRET_KEY",
         "PORTFOLIO_OPENROUTER_API_KEY",
         "CLICKUP_API_KEY",
     }
     assert set(mcp) == set(BACKEND_PAIR) - set(api) | {"CLICKUP_API_KEY"}
+    assert MCP_ROUTES.items() <= mcp.items()
+    assert (API_ROUTES | MCP_ROUTES).items() <= dev_config.private_values(BACKEND_PAIR).items()
     assert "SERNIA_MCP_INTERNAL_BEARER_TOKEN" not in api
     assert "SESSION_SECRET_KEY" not in mcp
 
@@ -316,6 +335,8 @@ async def test_backend_service_filters_do_not_expose_sibling_credentials():
         "RAILWAY_PROJECT_ID",
         "PORT",
         "DATABASE_URL",
+        "AGENT_MESSAGING_ORIGIN",
+        "BACKGROUND_AUTOMATION_ENABLED",
     ],
 )
 @pytest.mark.asyncio
@@ -325,20 +346,28 @@ async def test_backend_environment_cannot_set_deployment_or_safety_overrides(bad
         await reader.read_settings(client, "api")
 
 
-@pytest.mark.parametrize("service", ["api", "mcp"])
-def test_local_settings_cannot_supply_credentials(service, tmp_path):
+def test_local_settings_cannot_supply_credentials(tmp_path):
     d = tmp_path / ".local"
     d.mkdir()
     path = d / "dev-settings.json"
-    path.write_text(json.dumps({service: {"CLICKUP_API_KEY": "untrusted"}}))
+    path.write_text(json.dumps({"api": {"CLICKUP_API_KEY": "untrusted"}}))
     with pytest.raises(reader.ConfigError) as error:
-        reader.local_settings(tmp_path, service)
+        reader.local_api_settings(tmp_path)
     assert "untrusted" not in str(error.value)
 
 
 @pytest.mark.parametrize("service", ["api", "web", "mcp"])
 def test_checkout_owns_ports_and_auth_policy(monkeypatch, tmp_path, service):
     configure_pilot(monkeypatch)
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local/dev-settings.json").write_text(
+        json.dumps(
+            {
+                "api": {"SERNIA_TEAM_PHONE": "stale", "AGENT_MESSAGING_ENVIRONMENT": "local"},
+                "mcp": {"CLICKUP_TEAM_ID": "stale", "CLICKUP_API_KEY": "untrusted"},
+            }
+        )
+    )
     monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", service, "check"])
     checkout = SimpleNamespace(git_dir="linked", common="main", main=tmp_path, root=tmp_path)
     monkeypatch.setattr(worktree.Checkout, "find", lambda _: checkout)
@@ -371,6 +400,9 @@ def test_checkout_owns_ports_and_auth_policy(monkeypatch, tmp_path, service):
     )
     assert env["PYTHON_DOTENV_DISABLED"] == "1"
     if service == "api":
+        assert API_ROUTES.items() <= env.items()
+        assert "CLICKUP_TEAM_ID" not in env
+        assert env["AGENT_MESSAGING_ENVIRONMENT"] == "local"
         assert env["PORT"] == "8030" and env["BACKGROUND_AUTOMATION_ENABLED"] == "false"
         assert (
             env["DATABASE_URL"] == env["DATABASE_URL_UNPOOLED"] == worktree.LOCAL_URL + "isolated"
@@ -379,9 +411,13 @@ def test_checkout_owns_ports_and_auth_policy(monkeypatch, tmp_path, service):
     else:
         assert "DATABASE_URL" not in env and "BACKGROUND_AUTOMATION_ENABLED" not in env
         if service == "mcp":
+            assert MCP_ROUTES.items() <= env.items()
+            assert env["CLICKUP_API_KEY"] == "shared-client"
+            assert "SERNIA_TEAM_PHONE" not in env
             assert env["SERNIA_MCP_BASE_URL"] == "http://localhost:19009"
             assert env["PORT"] == "19009"
         else:
+            assert not (API_ROUTES | MCP_ROUTES).keys() & env.keys()
             assert env["VITE_PORT"] == "5203" and env["BACKEND_PORT"] == "8030"
 
 
@@ -510,7 +546,7 @@ def test_cloud_passes_only_portfolio_inputs_to_reader(monkeypatch, service, mark
         **marker,
         "PATH": "/bin",
         dev_config.CLOUD_TOKEN: "ops_portfolio",
-        dev_config.CLOUD_SETTINGS: "{}",
+        dev_config.CLOUD_SETTINGS: "stale private settings",
         "PORTFOLIO_DATABASE_URL": "postgresql://localhost/portfolio",
         "DATABASE_URL": "postgresql://localhost/another_repo",
         "OP_SERVICE_ACCOUNT_TOKEN": "ops_unscoped",
@@ -529,8 +565,6 @@ def test_cloud_passes_only_portfolio_inputs_to_reader(monkeypatch, service, mark
     assert "--locked" in command and command[-2:] == [service, "check"]
     assert "ops_portfolio" not in " ".join(command)
     expected = {"PATH": "/bin", "CODEX_CLOUD": "1", dev_config.CLOUD_TOKEN: "ops_portfolio"}
-    if service != "web":
-        expected[dev_config.CLOUD_SETTINGS] = "{}"
     if service == "api":
         expected["PORTFOLIO_DATABASE_URL"] = host["PORTFOLIO_DATABASE_URL"]
     assert run.call_args.kwargs["env"] == expected
@@ -598,14 +632,9 @@ async def test_extra_vault_or_duplicate_id_stops_before_secret_read(problem):
 
 @pytest.mark.parametrize("service", ["web", "api", "mcp"])
 def test_cloud_resolves_the_right_environment_then_filters_the_child(monkeypatch, service):
-    settings = {
-        "api": {"SERNIA_TEAM_PHONE": "team", "TWILIO_ESCALATION_FROM_NUMBER": "from"},
-        "mcp": {"CLICKUP_TEAM_ID": "workspace"},
-    }
     host = {
         "CODEX_CLOUD": "1",
         dev_config.CLOUD_TOKEN: "ops_portfolio",
-        dev_config.CLOUD_SETTINGS: json.dumps(settings),
         "DATABASE_URL": "postgresql://localhost/another_repo",
         "SERNIA_MCP_DISABLE_AUTH": "true",
         "BACKGROUND_AUTOMATION_ENABLED": "true",
@@ -645,38 +674,33 @@ def test_cloud_resolves_the_right_environment_then_filters_the_child(monkeypatch
         & env.keys()
     )
     if service == "api":
-        assert env["SERNIA_TEAM_PHONE"] == "team" and "CLICKUP_TEAM_ID" not in env
+        assert API_ROUTES.items() <= env.items() and not MCP_ROUTES.keys() & env.keys()
         assert (
             env["DATABASE_URL"] == env["DATABASE_URL_UNPOOLED"] == worktree.LOCAL_URL + "portfolio"
         )
         assert env["PORT"] == "8100" and env["BACKGROUND_AUTOMATION_ENABLED"] == "false"
         assert "SERNIA_MCP_INTERNAL_BEARER_TOKEN" not in env
     else:
-        assert "SERNIA_TEAM_PHONE" not in env and "DATABASE_URL" not in env
+        assert not API_ROUTES.keys() & env.keys() and "DATABASE_URL" not in env
         if service == "web":
-            assert env["BACKEND_PORT"] == "8100" and "CLICKUP_TEAM_ID" not in env
+            assert env["BACKEND_PORT"] == "8100" and not MCP_ROUTES.keys() & env.keys()
         else:
-            assert env["CLICKUP_TEAM_ID"] == "workspace" and "CLERK_SECRET_KEY" not in env
+            assert MCP_ROUTES.items() <= env.items() and "CLERK_SECRET_KEY" not in env
 
 
-@pytest.mark.parametrize(
-    "raw",
-    [
-        "private-error",
-        "[]",
-        '{"api":{"CLERK_SECRET_KEY":"invalid"}}',
-        '{"api":{"AGENT_MESSAGING_ORIGIN":"invalid"}}',
-        '{"api":{"SERNIA_TEAM_PHONE":42}}',
-    ],
-)
-def test_cloud_bad_routing_json_stops_before_network(monkeypatch, raw, capsys):
-    monkeypatch.setattr(reader.os, "environ", {"CODEX_CLOUD": "1", dev_config.CLOUD_SETTINGS: raw})
-    monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", "api", "check"])
-    fetch = AsyncMock()
-    monkeypatch.setattr(reader, "fetch", fetch)
+@pytest.mark.parametrize("key", ["SERNIA_TEAM_PHONE", "TWILIO_ESCALATION_FROM_NUMBER"])
+def test_missing_route_cannot_fall_back_to_old_cloud_json(monkeypatch, key, capsys):
+    monkeypatch.setenv("CODEX_CLOUD", "1")
+    monkeypatch.setenv(dev_config.CLOUD_SETTINGS, json.dumps({"api": API_ROUTES}))
+    monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", "api", "start"])
+    values = dict.fromkeys(dev_config.REQUIRED["api"], "configured") | API_ROUTES
+    del values[key]
+    monkeypatch.setattr(reader, "fetch", AsyncMock(return_value=values))
+    monkeypatch.setattr(dev_config, "run", Mock(side_effect=AssertionError))
     assert reader.main() == 1
-    fetch.assert_not_awaited()
-    assert raw not in str(capsys.readouterr())
+    output = capsys.readouterr()
+    assert f"{key}: missing" in output.out
+    assert not any(value in str(output) for value in API_ROUTES.values())
 
 
 def test_cloud_inputs_without_cloud_context_do_not_select_a_local_source(monkeypatch):
@@ -693,12 +717,8 @@ def test_unmigrated_cloud_preserves_railway_and_identifies_source(monkeypatch, c
     assert "web source: railway" in capsys.readouterr().out
 
 
-def test_cloud_api_requires_routing_and_only_accepts_loopback_database(monkeypatch):
+def test_cloud_api_only_accepts_loopback_database(monkeypatch):
     monkeypatch.setattr(reader.os, "environ", {"CODEX_CLOUD": "1"})
-    with pytest.raises(reader.ConfigError, match=dev_config.CLOUD_SETTINGS):
-        reader.checkout_settings("api", None)
-    settings = {"api": {"SERNIA_TEAM_PHONE": "team", "TWILIO_ESCALATION_FROM_NUMBER": "from"}}
-    monkeypatch.setenv(dev_config.CLOUD_SETTINGS, json.dumps(settings))
     monkeypatch.setenv("PORTFOLIO_DATABASE_URL", "postgresql://example.invalid/remote")
     env = dev_config.environment("api", reader.checkout_settings("api", None), {}, "1password")
     with pytest.raises(dev_config.ConfigError, match="local PostgreSQL"):
@@ -709,7 +729,8 @@ def test_cloud_api_requires_routing_and_only_accepts_loopback_database(monkeypat
 async def test_embedded_mcp_gets_only_the_development_oauth_tuple(monkeypatch):
     monkeypatch.setenv("PORTFOLIO_EMBED_MCP", "1")
     local = await reader.read_settings(fake_client([reader.BACKEND], BACKEND_PAIR), "api")
-    assert set(local) & dev_config.MCP_KEYS == reader.MCP_OAUTH_KEYS | {"CLICKUP_API_KEY"}
+    assert set(local) & dev_config.MCP_KEYS == reader.EMBEDDED_MCP_KEYS | {"CLICKUP_API_KEY"}
+    assert MCP_ROUTES.items() <= local.items()
     assert "SERNIA_MCP_INTERNAL_BEARER_TOKEN" not in local
     assert reader.embed_mcp("api", True) is False
     assert reader.embed_mcp("web", False) is False
@@ -724,13 +745,6 @@ async def test_embedded_mcp_gets_only_the_development_oauth_tuple(monkeypatch):
 def test_embedded_mcp_port_follows_worktree_and_never_trusts_caller_origin(monkeypatch, tmp_path):
     configure_pilot(monkeypatch)
     monkeypatch.setenv("PORTFOLIO_EMBED_MCP", "1")
-    routing = {
-        "SERNIA_MCP_DEFAULT_USER": "test@serniacapital.com",
-        "QUO_SHARED_EXTERNAL_PHONE_ID": "test-line",
-        "CLICKUP_TEAM_ID": "test-team",
-    }
-    (tmp_path / ".local").mkdir()
-    (tmp_path / ".local/dev-settings.json").write_text(json.dumps({"mcp": routing}))
     monkeypatch.setenv("SERNIA_MCP_BASE_URL", "https://wrong.example")
     monkeypatch.setenv("SERNIA_AI_LOCAL_MCP_TOOLS", "showings_read")
     monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", "api", "check"])
@@ -748,7 +762,7 @@ def test_embedded_mcp_port_follows_worktree_and_never_trusts_caller_origin(monke
     env = launch.call_args.args[2]
     assert env["SERNIA_AI_LOCAL_MCP_TOOLS"] == "showings_read"
     assert env["SERNIA_MCP_BASE_URL"] == "http://localhost:8030"
-    assert routing.items() <= env.items()
+    assert MCP_ROUTES.items() <= env.items()
     assert env["SERNIA_MCP_HOSTNAME"] == "localhost"
     assert env["SERNIA_MCP_CLERK_OAUTH_CLIENT_ID"] == "client"
     assert "SERNIA_MCP_INTERNAL_BEARER_TOKEN" not in env
