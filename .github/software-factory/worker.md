@@ -23,6 +23,21 @@ differently.
   files. All tests run again on the pull request, and a wide selection takes over five minutes here.
   They also build both production images there, for the API and the web app. You cannot build them
   here, because Docker Hub is blocked.
+- If your change can break something that a person sees or clicks on a public page, run the browser
+  tests that come closest, from `apps/web-react-router/test/e2e`. They need no key and reach nothing
+  outside this container. The first lines let Playwright use the Chromium that is already here, and
+  make a database. All of the tests take about three minutes:
+
+  ```bash
+  pnpm --filter web-react-router exec playwright install --dry-run chromium |
+    grep -oP 'Install location: +\K.*chromium.*' | while read -r wanted; do
+      [ -e "$wanted" ] || ln -s "$(ls -d "${wanted%-*}"-[0-9]* | head -1)" "$wanted"
+    done
+  psql "$DATABASE_URL" -c 'CREATE DATABASE portfolio_e2e'
+  pnpm --filter web-react-router test:e2e showing-units.spec.ts
+  ```
+
+  They cannot sign in, so say in the pull request if your change affects the team's pages.
 - After your last edit, repeat them and run `CLAUDE_CODE_REMOTE=true scripts/check.sh`. It checks
   the areas that your change touches: formatting, the web app with its tests, and the connector with
   its tests. That takes up to three minutes.
