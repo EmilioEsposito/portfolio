@@ -18,14 +18,19 @@ reviewer = "codex"
 # The container has older versions of Node and Python than this repository needs. uv gets Python from
 # the second one.
 allowed_hosts = ["nodejs.org", "releases.astral.sh"]
-# The key of the Clerk app "Portfolio Factory", which nothing else uses. The second host is that app's.
-worker_keys = { CLERK_SECRET_KEY = ["api.clerk.com", "warm-pheasant-1795.clerk.accounts.dev"] }
 # These packages decide who gets in, what waits for an approval, or what is sent to people.
 owner_packages = [
     "clerk", "auth(?!or)", "jose", "jwt", "cookie", "cryptography", "itsdangerous", "fastapi",
     "starlette", "key-value", "svix", "standardwebhooks", "twilio", "web-?push", "vapid", "http-ece",
     "google-api", "dompurify", "mcp", "modelcontextprotocol", "pydantic-ai", "^ai$", "^@ai-sdk/",
 ]
+
+# The keys in the 1Password Environment of the factory, each with the hosts that may get it. To add one,
+# save it there and add a line here. Nothing else may use these keys, and none may reach a real
+# tenant, task or mailbox. worker.md says what each is for.
+[agents.worker_keys]
+CLERK_SECRET_KEY = ["api.clerk.com", "warm-pheasant-1795.clerk.accounts.dev"] # the second is the app's
+PORTFOLIO_OPENROUTER_API_KEY = ["openrouter.ai"]
 
 [errors]
 project = "espo412/portfolio"
