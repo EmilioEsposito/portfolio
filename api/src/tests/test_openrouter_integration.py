@@ -81,12 +81,18 @@ async def test_max_effort_reasons_more_than_low():
 
 @pytest.mark.asyncio
 async def test_usage_accounting_returns_a_real_cost():
-    """`usage.include` returns the billed cost that becomes `operation.cost`."""
+    """`usage.include` returns the billed cost that becomes `operation.cost`.
+
+    The key runs on our own OpenAI key, so the plain `cost` is OpenRouter's fee, which is $0
+    and dropped by pydantic-ai. `gateway_billed_cost` adds what OpenAI charged.
+    """
+    from api.src.utils.llm_cost_breakdown import gateway_billed_cost
+
     result = await _bare_agent("low").run("Reply with exactly: OK")
 
     response = result.all_messages()[-1]
     assert response.provider_name == "openrouter"
-    cost = (response.provider_details or {}).get("cost")
+    cost = gateway_billed_cost(response.provider_details)
     assert isinstance(cost, float) and cost > 0, (
         f"expected a positive reported cost, got {cost!r}. Without it "
         "SerniaOpenRouterModel has nothing to stamp as operation.cost and the "
