@@ -396,7 +396,7 @@ or cancel nothing: they answer with what would happen (who, the unit, the time
 in local words, the host, who is told: the host's calendar, the residents'
 text, the prospect's confirmation text and invite, cancellation texts, and
 what the send mode does with them). The agent calls again with that exact text
-as `effect`, which the approval card shows in the call's arguments, and the
+as `effect`, which the approval card shows above the call's arguments, and the
 call raises `ApprovalRequired`. On approval the text is worked out again; if it
 differs (someone else booked the time, a person left), nothing is done and the
 new text is returned. The tool passes the approved text to the action as

@@ -9,7 +9,7 @@ const router = createMemoryRouter(
     element: <TeamDeviceProvider><SerniaChatPage /></TeamDeviceProvider>,
   }],
   {
-    initialEntries: [{
+    initialEntries: [location.search ? `/team/chat${location.search}` : {
       pathname: "/team/chat",
       state: { knowledgeSlug: "areas/inspections.md" },
     }],

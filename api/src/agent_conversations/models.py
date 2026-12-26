@@ -951,9 +951,13 @@ _PENDING_APPROVALS = text("""
 
 
 def _run_settled(metadata: dict | None) -> bool:
-    """No web chat run, or a completed one: a run still going has nothing to approve yet."""
+    """Nothing is being carried out, so an unanswered call waits for a person.
+
+    Not a web chat run still going, and not a decision already submitted: its
+    calls stay unanswered in the history until the resumed run is saved.
+    """
     run = (metadata or {}).get("web_chat_run")
-    return not run or run.get("status") == "completed"
+    return (not run or run.get("status") == "completed") and not active_decision(metadata)
 
 
 def _stored_args(raw: str | None, **record: str) -> Any:

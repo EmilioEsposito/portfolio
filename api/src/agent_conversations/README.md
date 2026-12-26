@@ -13,7 +13,7 @@ and the Zillow Leads Agent. The HTTP router serves the verified Sernia team.
 | `hitl.py` | PydanticAI approval extraction, argument overrides, and continuation |
 | `history.py` | Existing Quo enrichment for SMS history; imports the SMS adapter only when needed |
 | `relay.py` | Sernia Relay question links, answers on sent receipts and incoming message previews |
-| `run_state.py` | Stored run status, expiry interpretation, admission locks, and active-run checks |
+| `run_state.py` | Stored run and decision status, expiry interpretation, admission locks, and active-run checks |
 | `errors.py` | Existing provider-error HTTP status and message mapping |
 | `delivery.py` | Automatic-send reservations in `auto_approved_sends` |
 | `identity.py` | Stable Sernia conversation and trigger identities |
@@ -39,6 +39,12 @@ conversation, which chat cannot continue) and the two sides of a hand-off,
 `hand_off_to` and `hand_off_from`, so the page can link a lead conversation and
 the general-agent chat it was handed to
 ([details](../zillow_leads/README.md#handing-a-lead-to-the-general-agent)).
+
+Its `decision` is a submitted approval whose result is not saved yet, or null:
+`status` (`running` or `interrupted`), `call_ids`, `denied_ids` and
+`started_at`. Its calls stay in `pending` until then, because the stored
+history has no answer for them. `/workflow/pending` leaves out a conversation
+whose decision is running.
 
 General chat, cancellation and general-agent settings remain
 in `sernia_ai/routes.py` under `/api/sernia-ai`. Web Push keeps its existing
@@ -85,6 +91,12 @@ The general handler owns deps, model selection, captured run messages, approval
 continuation, finalization, SMS reply ownership, and partial-history persistence
 on failure. Active-run checks and existing lock boundaries are unchanged. No
 approval or interrupted run is automatically replayed by this refactor.
+
+The approve request answers once the resumed run has ended, which can take up to
+15 minutes. The work outlives the request, so a page follows `decision` in the
+messages response when the connection breaks or the conversation is opened
+elsewhere. A resumed run that fails ends its claim at once. The calls may have
+run, so the request can then only be closed by denying all of them.
 
 Importing the shared router does not construct either agent. Ordinary history
 reads use stored messages; the existing SMS path loads its Quo adapter on demand.

@@ -25,6 +25,25 @@ def active_decision(metadata: dict | None) -> dict | None:
     return None
 
 
+def public_decision(metadata: dict | None) -> dict | None:
+    """The submitted decision the page has to know about, or None.
+
+    ``running`` while the approved work is carried out, which can take minutes
+    and outlives the request that submitted it. ``interrupted`` when that work
+    stopped without saving its result: it may have run, so it is only closed.
+    """
+    claims = [(metadata or {}).get(key) or {} for key in (WEB_APPROVAL_KEY, SMS_APPROVAL_KEY)]
+    claim = active_decision(metadata) or next((c for c in claims if c.get("claimed")), None)
+    if claim is None:
+        return None
+    return {
+        "status": "interrupted" if claim_expired(claim) else "running",
+        "call_ids": claim.get("call_ids") or [],
+        "denied_ids": claim.get("denied_ids") or [],
+        "started_at": claim.get("started_at"),
+    }
+
+
 def public_run(metadata: dict | None) -> dict | None:
     run = (metadata or {}).get(RUN_KEY)
     if not isinstance(run, dict):

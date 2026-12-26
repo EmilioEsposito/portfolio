@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import logfire
 from fastapi import HTTPException
 from pydantic_ai import DeferredToolRequests
 from pydantic_ai.messages import ModelMessage
@@ -27,6 +28,7 @@ from api.src.agent_conversations.run_state import (
     public_run,
     require_idle,
 )
+from api.src.database.database import AsyncSessionFactory
 from api.src.sernia_ai.knowledge import database_knowledge
 
 RESUME_TIMEOUT_SECONDS = 15 * 60
@@ -117,13 +119,16 @@ async def claim_conversation_decision(
             if changed and not _valid_message_edit(item, changed):
                 raise HTTPException(422, "Only the displayed message body can be edited.")
         decision_id = uuid4().hex
-        expires_at = datetime.now(UTC) + timedelta(seconds=RESUME_TIMEOUT_SECONDS + 60)
+        started_at = datetime.now(UTC)
+        expires_at = started_at + timedelta(seconds=RESUME_TIMEOUT_SECONDS + 60)
         conv.metadata_ = {
             **meta,
             key: {
                 **state,
                 "call_ids": ids,
+                "denied_ids": sorted(denied_ids or ()),
                 "claimed": True,
+                "started_at": started_at.isoformat(),
                 "decision_id": decision_id,
                 "expires_at": expires_at.isoformat(),
             },
@@ -145,6 +150,29 @@ async def claim_conversation_decision(
             if item["tool_name"] in {"quo_send_sms", "schedule_sms"}
         }
     return Decision(decision_id, messages, inbox_sms, deferred, retired == set(ids))
+
+
+async def end_failed_decision(conversation_id: str, decision_id: str) -> None:
+    """Expire a claim whose resume has stopped, so nobody waits out its lease. Never raises.
+
+    The claim stays: its calls may have run, so they can be closed but never
+    approved again. Without this every later message and decision is refused
+    as "already in progress" for up to 16 minutes, with nothing in progress.
+    """
+    try:
+        async with AsyncSessionFactory() as session:
+            await lock_conversation(session, conversation_id)
+            conv = await session.get(AgentConversation, conversation_id, with_for_update=True)
+            meta = (conv.metadata_ or {}) if conv else {}
+            for key in (WEB_APPROVAL_KEY, SMS_APPROVAL_KEY):
+                claim = meta.get(key) or {}
+                if claim.get("decision_id") == decision_id:
+                    expired = {**claim, "expires_at": datetime.now(UTC).isoformat()}
+                    conv.metadata_ = {**meta, key: expired}
+                    await session.commit()
+                    return
+    except Exception:
+        logfire.exception("sernia approve: claim not ended", conversation_id=conversation_id)
 
 
 def _valid_message_edit(item: dict, changed: dict) -> bool:

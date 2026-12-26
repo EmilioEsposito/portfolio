@@ -35,6 +35,7 @@ from api.src.agent_conversations.relay import add_relay_preview, hide_answered_r
 from api.src.agent_conversations.run_state import (
     FOLLOW_UPS_KEY,
     lock_conversation,
+    public_decision,
     public_run,
     require_idle,
 )
@@ -208,7 +209,7 @@ async def get_conversation_messages_endpoint(
     pydantic_messages = await _merge_sms_if_needed(conversation_id, pydantic_messages)
 
     if not pydantic_messages:
-        return {"messages": [], "conversation_id": conversation_id, "run": run}
+        return {"messages": [], "conversation_id": conversation_id, "run": run, "decision": None}
 
     vercel_messages = VercelAIAdapter.dump_messages(pydantic_messages)
     if (
@@ -228,6 +229,14 @@ async def get_conversation_messages_endpoint(
     pending = extract_pending_approval_from_messages(pydantic_messages, for_display=True)
     if run and run["status"] != "completed":
         pending = []
+    # The calls of a submitted decision stay in `pending` until its run is saved.
+    decision = public_decision(conversation.metadata_ if conversation else None)
+    if (
+        decision
+        and decision["status"] == "interrupted"
+        and not any(p["tool_call_id"] in decision["call_ids"] for p in pending)
+    ):
+        decision = None  # The stopped run did save its results: nothing is left to close.
 
     messages = [msg.model_dump(by_alias=True) for msg in vercel_messages]
     hide_answered_receipts(messages)
@@ -240,6 +249,7 @@ async def get_conversation_messages_endpoint(
         "conversation_id": conversation_id,
         "pending": pending,
         "run": run,
+        "decision": decision,
         **_lead_links(conversation.metadata_ if conversation else None),
     }
 

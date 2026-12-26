@@ -32,6 +32,7 @@ from api.src.sernia_ai.approval_claims import (
     RESUME_TIMEOUT_SECONDS,
     Decision,
     claim_conversation_decision,
+    end_failed_decision,
 )
 from api.src.sernia_ai.config import WORKSPACE_PATH
 from api.src.sernia_ai.deps import SerniaDeps
@@ -202,14 +203,14 @@ async def resume_general_decision(
                 {"tool_call_id": d.tool_call_id, "approved": d.approved} for d in decisions
             ],
         }
-    except HTTPException, ValueError:
-        raise
     except Exception as error:
-        await save_failed_run(
-            captured_messages,
-            conversation_id=conversation_id,
-            clerk_user_id=clerk_user_id,
-            llm_error=isinstance(error, LLMAPIError),
-            expected_decision_id=claim.id,
-        )
+        if not isinstance(error, (HTTPException, ValueError)):
+            await save_failed_run(
+                captured_messages,
+                conversation_id=conversation_id,
+                clerk_user_id=clerk_user_id,
+                llm_error=isinstance(error, LLMAPIError),
+                expected_decision_id=claim.id,
+            )
+        await end_failed_decision(conversation_id, claim.id)
         raise

@@ -147,31 +147,54 @@ export function describeCall(call: PendingCall): { action: string; says: string 
   if (unreadableArgs(call.args) !== null) return { action: `Needs inspection: unreadable ${words || "step"}`, says: "" };
   const args = (call.args ?? {}) as Record<string, unknown>;
   const does = (action: string, says: unknown = "") => ({ action, says: text(says) });
-  switch (call.tool_name) {
+  // The agent's tools carry their product's name: quo_send_sms, google_send_email.
+  const name = call.tool_name.replace(/^(quo|google)_/, "");
+  switch (name) {
     case "agent_share":
       return does(relayAction(args), args.text);
     case "send_email":
     case "schedule_email":
       return does(
-        `${call.tool_name === "schedule_email" ? "Scheduled email" : "Email"} to ${list(args.to).join(", ")}`.trim(),
+        `${name === "schedule_email" ? "Scheduled email" : "Email"} to ${list(args.to).join(", ")}`.trim(),
         args.subject,
       );
     case "send_sms":
     case "schedule_sms": {
       const to = list(args.to);
       const whom = to.length > 1 ? `${to.length} people` : phoneText(to[0] ?? "");
-      return does(`${call.tool_name === "schedule_sms" ? "Scheduled text" : "Text"} to ${whom}`.trim(), args.message);
+      return does(`${name === "schedule_sms" ? "Scheduled text" : "Text"} to ${whom}`.trim(), args.message);
     }
+    case "mass_text_tenants":
+      return does("Text tenants", args.message);
+    case "save_email_draft":
+      return does("Save an email draft", args.subject);
     case "rental_listing_update":
       return does(`${args.create ? "Add" : "Change"} listing ${text(args.unit)}`.trim());
     case "create_calendar_event":
       return does("Calendar invite", (args.event as { summary?: unknown } | undefined)?.summary);
     case "delete_calendar_event_tool":
       return does("Delete a calendar event");
+    case "showing_book":
+      return does(`Book a showing of ${text(args.unit)}`.trim(), args.effect);
+    case "showing_cancel":
+      return does("Cancel a showing", args.effect);
+    case "showing_add_unit":
+      return does(`Add ${text(args.unit)} to a showing`, args.effect);
+    case "create_task":
+      return does("New Quo task");
     case "update_task":
       return does("Change a Quo task");
-    case "set_task_custom_field":
-      return does("Change a ClickUp task");
+    case "delete_task":
+      return does("Delete a Quo task");
+    case "clickup_create_task":
+      return does("New ClickUp task", args.name);
+    case "clickup_update_task":
+    case "clickup_set_task_custom_field":
+      return does("Change a ClickUp task", args.name);
+    case "clickup_delete_task":
+      return does("Delete a ClickUp task");
+    case "create_contact":
+      return does(`New Quo contact ${[args.first_name, args.last_name].map(text).join(" ")}`.trim());
     case "update_contact":
       return does("Change a Quo contact");
     case "deleteContact_v1":
