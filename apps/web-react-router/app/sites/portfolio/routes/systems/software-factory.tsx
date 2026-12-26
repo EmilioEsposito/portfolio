@@ -259,9 +259,9 @@ export default function SoftwareFactoryPage() {
             Both agents read text that strangers wrote, such as a package’s code and changelog, and it
             could contain orders for them (prompt injection). So the limits are enforced outside the
             agents. GitHub refuses a bot’s merge without an approval, the script refuses changes to the
-            files that steer the tests or the agents, and the agents’ containers at Anthropic (Claude
-            Managed Agents) hold no GitHub token. A task can cost $5 at most, and all tasks together $15
-            a month.
+            files that steer the tests or the agents, and the agents’ containers hold no GitHub
+            token. The worker’s container is at Anthropic (Claude Managed Agents) and the reviewer’s at
+            OpenAI (Codex). A task can cost $5 at most, and each company stops at a monthly limit.
           </p>
         </div>
       </Section>
