@@ -9,7 +9,8 @@
     "start": "node server.js",
     "test": "tsx --test test/lib/*.test.ts test/*.test.mjs",
     "test:e2e": "react-router build && playwright test",
-    "typecheck": "react-router typegen && tsc"
+    "typecheck": "react-router typegen && tsc",
+    "unused": "knip"
   },
   "dependencies": {
     "@ai-sdk/react": "^2.0.171",
@@ -58,7 +59,7 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "jsdom": "^31.0.1",
-    "shadcn": "~4.22.2",
+    "knip": "6.57.0",
     "tailwindcss": "^4.2.2",
     "tsx": "^4.23.9",
     "typescript": "^5.9.3",

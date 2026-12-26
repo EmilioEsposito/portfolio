@@ -3,22 +3,6 @@
 from pydantic import BaseModel
 
 
-class WorkspaceFile(BaseModel):
-    """Result of a workspace_read_core call."""
-
-    path: str
-    content: str
-    size_bytes: int
-
-
-class WorkspaceWriteResult(BaseModel):
-    """Result of a workspace_write_core call."""
-
-    path: str
-    size_bytes: int
-    created: bool  # True if the file did not exist before this write
-
-
 class SmsRouting(BaseModel):
     """Resolved SMS routing for a given recipient phone."""
 

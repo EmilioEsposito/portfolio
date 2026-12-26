@@ -7,8 +7,6 @@
 export const LEADS_API = "/api/zillow-leads/threads";
 /** The shared lead inbox. */
 export const LEADS_PATH = "/team/leads";
-/** How the lead agent works. */
-export const LEADS_OVERVIEW_PATH = "/team/leads/overview";
 const THREAD_PATH = "/team/leads/threads";
 
 /** One lead's page. Calendar events and notifications link here, so keep the path. */

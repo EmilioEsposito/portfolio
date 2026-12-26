@@ -124,15 +124,6 @@ async def get_calendar_service(user_email: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-async def get_calendar_events(service, calendar_id: str = "primary"):
-    """Retrieve events from the specified calendar."""
-    try:
-        events = service.events().list(calendarId=calendar_id).execute()
-        return events
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 async def create_calendar_event(
     service,
     event: CalendarEventInput,

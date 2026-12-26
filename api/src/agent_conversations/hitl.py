@@ -89,15 +89,6 @@ def extract_pending_approvals(result: AgentRunResult) -> list[dict]:
     ]
 
 
-def extract_pending_approval(result: AgentRunResult) -> dict | None:
-    """
-    Extract first pending approval from an agent result.
-    Thin wrapper for backward compatibility.
-    """
-    approvals = extract_pending_approvals(result)
-    return approvals[0] if approvals else None
-
-
 @dataclass
 class ApprovalDecision:
     """A single approval/denial decision for a tool call."""

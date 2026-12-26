@@ -73,6 +73,7 @@ jobs:
       - run: pnpm test:security
       - run: pnpm --filter web-react-router test
       - run: pnpm --filter web-react-router typecheck
+      - run: pnpm --filter web-react-router unused
       - run: pnpm build
 
   # The booking page end to end in Chromium: the local API and the built web
@@ -247,6 +248,9 @@ jobs:
         run: |
           uv run ruff check .
           uv run ruff format --check .
+
+      - name: Look for unused Python
+        run: scripts/check_unused_python.sh
 
       - name: Run migrations
         run: uv run alembic upgrade head
