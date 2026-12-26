@@ -107,5 +107,7 @@ updates as a bot, without a human review. Leave those updates to it, and keep it
 strict: the tests are the only review its changes get. Updates that need a code change and
 errors from production go to an AI agent, and a second one reviews its work. Its code is in
 [a repository of its own](https://github.com/EmilioEsposito/software-factory), so a change to
-that code belongs there. A line without a name in `.github/CODEOWNERS` lets the bots change
+that code belongs there. Its worker's keys come from
+[a 1Password Environment of their own](scripts/README.md#software-factory-1password-environment), never
+from a development one. A line without a name in `.github/CODEOWNERS` lets the bots change
 those files without the owner, so add one only when the owner asks for it.

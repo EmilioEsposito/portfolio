@@ -167,6 +167,32 @@ entry. To use explicitly supplied process variables instead, choose `--source lo
 or unset the clone preference with `git config --local --unset portfolio.devConfigSource`.
 Rebase older worktrees before retiring any files. [Rollout history](https://github.com/EmilioEsposito/portfolio/issues/496).
 
+## Software factory 1Password Environment
+
+The [software factory](../.github/software-factory/README.md) has a 1Password Environment of its own,
+`portfolio-factory-worker`, separate from the development ones above. It holds the few keys that the worker, the AI agent that
+writes changes, needs for its tests. `[agents.worker_keys]` in
+[settings.toml](../.github/software-factory/settings.toml) lists them, each with the hosts that may
+get it. Nobody else uses these keys, and none may reach a real tenant, task or mailbox. Never copy a
+key from a development Environment there.
+
+Only the factory's program on GitHub Actions reads this Environment. Its token is the secret
+`OP_SERVICE_ACCOUNT_TOKEN` in the GitHub environment `factory`, and it can read nothing else. The worker
+gets a stand-in for each key and is told their names. The reviewer gets neither.
+
+To add a key:
+
+1. Create it in an account or project for tests, with a spending limit if it can cost money. Name it
+   `factory-<EXACT_VARIABLE_NAME>` at the service, such as `factory-PORTFOLIO_OPENROUTER_API_KEY`.
+2. Save it in the factory's Environment first. A name in `worker_keys` that is missing there stops
+   every run of the agents.
+3. Then add its name and hosts to `worker_keys`, and say in
+   [worker.md](../.github/software-factory/worker.md) which tests it is for.
+
+A stand-in works only where the key is sent as it is, in a header.
+[The factory's setup guide](https://github.com/EmilioEsposito/software-factory/blob/main/docs/setup.md#keys-for-the-workers-tests)
+explains why, and how to set all of this up in another repository.
+
 ## Development safeguards
 
 The [Sernia Relay client](../api/src/sernia_ai/agent_messaging/README.md) accepts
