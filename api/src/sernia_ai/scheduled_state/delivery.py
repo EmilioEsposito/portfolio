@@ -1,4 +1,4 @@
-"""Only the approval gate can reserve a purpose, only a provider can confirm it."""
+"""Reserve every scheduled delivery before dispatch. Only a provider receipt confirms it."""
 
 import hashlib
 import json
@@ -56,7 +56,9 @@ def purposes(key: str) -> list[str]:
     return [purpose]
 
 
-def _reservation(ctx: RunContext[SerniaDeps], channel: str, recipient: str, purpose: str):
+def _reservation(
+    ctx: RunContext[SerniaDeps], channel: str, recipient: str, purpose: str, state: str
+):
     """One owner per item, across overlapping checks. A denial also ends this attempt."""
     now = datetime.now(UTC)
     stmt = insert(ScheduledAttempt).values(
@@ -66,7 +68,7 @@ def _reservation(ctx: RunContext[SerniaDeps], channel: str, recipient: str, purp
         purpose=purpose,
         conversation_id=ctx.deps.conversation_id,
         call_id=ctx.tool_call_id,
-        state="pending",
+        state=state,
         updated_at=now,
     )
     if purpose.startswith(("maintenance-follow-up:", "maintenance-escalation:")):
@@ -92,16 +94,32 @@ def _reservation(ctx: RunContext[SerniaDeps], channel: str, recipient: str, purp
 
 
 async def _reserve(
-    ctx: RunContext[SerniaDeps], channel: str, recipient: str, keys: list[str]
+    ctx: RunContext[SerniaDeps], channel: str, recipient: str, keys: list[str], *, state: str
 ) -> bool:
     # Deterministic order avoids a lock inversion for overlapping combined sends.
     async with AsyncSessionFactory() as session:
         for key in keys:
-            if not await session.scalar(_reservation(ctx, channel, recipient, key)):
+            if not await session.scalar(_reservation(ctx, channel, recipient, key, state)):
                 await session.rollback()
                 return False
         await session.commit()
         return True
+
+
+HELD = "Held: this item already has an attempt. Check its original decision or receipt."
+
+
+async def reserve_automatic(
+    ctx: RunContext[SerniaDeps], channel: str, to: str | list[str], key: str
+) -> bool:
+    """Called inside the tool, after recipient validation and before any side effect.
+
+    The wrapper already claims reviewed calls. For an automatic action, insert
+    the durable uncertainty marker directly, with no intermediate approval.
+    """
+    if not getattr(ctx.deps, "scheduled_sweep", None) or ctx.tool_call_approved:
+        return True
+    return await _reserve(ctx, channel, destination(to), purposes(key), state="uncertain")
 
 
 async def dispatch(
@@ -117,9 +135,9 @@ async def dispatch(
             return await handler(args)
         except ApprovalRequired:
             # SMS eligibility and line checks run before this can create a hold.
-            if await _reserve(ctx, channel, recipient, keys):
+            if await _reserve(ctx, channel, recipient, keys, state="pending"):
                 raise
-            return "Held: this item already has an attempt. Check its original decision or receipt."
+            return HELD
 
     if key:
         keys = purposes(key)

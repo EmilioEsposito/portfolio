@@ -9,12 +9,14 @@ from fastapi import HTTPException
 from sernia_mcp.clients import quo as contacts
 from sernia_mcp.clients.quo import invalidate_contact_cache as invalidate_contact_cache
 from sernia_mcp.clients.tls import observe_tls, report_certificate_failure
+from sernia_mcp.core.quo.recipients import company_needs_review, sms_contact
 from sqlalchemy import select
 
 from api.src.contact.models import Contact
 from api.src.contact.service import ContactCreate, create_contact, get_contact_by_slug
 from api.src.database.database import AsyncSessionFactory
 from api.src.google.sheets import get_sheet_as_json
+from api.src.sernia_ai.config import QUO_INTERNAL_COMPANY
 
 # The AI line's actual phone number (E.164), looked up once via the API and
 # cached for the process lifetime. Used by the webhook circular-trigger guard
@@ -108,9 +110,8 @@ async def find_contact_by_phone(
     phone: str,
     client: httpx.AsyncClient | None = None,
 ) -> dict | None:
-    """Convenience wrapper — returns the first matching contact or None."""
-    matches = await find_contacts_by_phone(phone, client)
-    return matches[0] if matches else None
+    """Resolve a contact for SMS without choosing among conflicting team records."""
+    return sms_contact(phone, await find_contacts_by_phone(phone, client))
 
 
 async def send_message(
@@ -141,6 +142,19 @@ async def send_message(
     async with _openphone_client() as client:
         response = await client.post("/v1/messages", json=data)
     return response
+
+
+def can_sync_contact(company: str | None, existing: list[dict]) -> bool:
+    """Legacy syncs may neither assign the team marker nor change a protected record."""
+    if company_needs_review(company, QUO_INTERNAL_COMPANY):
+        return False
+    for contact in existing:
+        fields = contact.get("defaultFields")
+        if not isinstance(fields, dict) or company_needs_review(
+            fields.get("company"), QUO_INTERNAL_COMPANY
+        ):
+            return False
+    return True
 
 
 async def upsert_openphone_contact(contact_create: ContactCreate):
@@ -175,6 +189,9 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
             stmt = select(Contact).where(Contact.phone_number == contact_create.phone_number)
             result = await db.execute(stmt)
             contact = result.scalars().first()
+
+        if contact and not can_sync_contact(contact.company, []):
+            raise HTTPException(409, "Manage team contacts directly in Quo.")
 
         if not contact:
             # create a new contact
@@ -211,7 +228,10 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
                 params={"externalIds": [external_id]},
                 timeout=15,
             )
-        lookup_results = lookup_response.json().get("data", [])
+        lookup_response.raise_for_status()
+        lookup_results = lookup_response.json()["data"]
+        if not can_sync_contact(contact.company, lookup_results):
+            raise HTTPException(409, "Manage team contacts directly in Quo.")
 
         if lookup_results:
             # Contact exists — update it
@@ -245,6 +265,7 @@ async def upsert_openphone_contact(contact_create: ContactCreate):
                 logfire.error(f"Failed to create contact: {response.status_code} {response.json()}")
                 final_response = response
 
+        invalidate_contact_cache()
         # Use merge instead of upsert
         merged_contact = await db.merge(contact)
         await db.commit()

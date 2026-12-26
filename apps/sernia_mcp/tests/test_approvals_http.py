@@ -52,9 +52,9 @@ def sent(monkeypatch) -> AsyncMock:
             return_value=SmsRouting(
                 contact_id="x",
                 contact_name="Alice",
-                is_internal=True,
+                is_internal=False,
                 from_phone_id="y",
-                line_name="Sernia AI",
+                line_name="Sernia Capital Team",
             )
         ),
     )
@@ -62,7 +62,7 @@ def sent(monkeypatch) -> AsyncMock:
         return_value=SmsResult(
             to_phone="+15551230000",
             contact_name="Alice",
-            line_name="Sernia AI",
+            line_name="Sernia Capital Team",
             parts_sent=1,
             message_chars=5,
         )
@@ -198,3 +198,19 @@ async def test_a_plain_client_is_refused_and_nothing_is_queued(sent):
     assert refused["isError"] and "this client cannot show one" in _text(refused)
     assert approvals._PENDING == {}
     sent.assert_not_awaited()
+
+
+@pytest.mark.parametrize("declares_cards", [True, False])
+async def test_internal_sms_returns_a_receipt_without_a_card(sent, declares_cards):
+    resolve = approvals.resolve_sms_routing_core
+    resolve.return_value = resolve.return_value.model_copy(
+        update={"is_internal": True, "from_phone_id": "internal", "line_name": "Sernia AI"}
+    )
+    sent.return_value = sent.return_value.model_copy(update={"line_name": "Sernia AI"})
+    async with real_app() as http:
+        receipt = await rpc(http, "tools/call", SMS, declares_cards=declares_cards)
+    assert not receipt.get("isError"), _text(receipt)
+    assert "SMS sent to Alice via Sernia AI" in _text(receipt)
+    assert "_confirm_send_sms" not in json.dumps(receipt)
+    assert not approvals._PENDING
+    sent.assert_awaited_once()

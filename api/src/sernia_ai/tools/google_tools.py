@@ -18,9 +18,11 @@ from pydantic import EmailStr
 from pydantic.fields import Field
 from pydantic_ai import Agent, ApprovalRequired, FunctionToolset, RunContext
 from pydantic_ai.capabilities import Instrumentation
+from sernia_mcp.core.errors import ValidationError as RecipientError
 from sernia_mcp.core.google.calendar import CalendarReads
 from sernia_mcp.core.google.drive import DriveReads
 from sernia_mcp.core.google.gmail import GmailDraft, GmailReads, GmailSend
+from sernia_mcp.core.google.recipients import all_internal_emails, validate_recipients
 
 from api.src.agent_conversations.delivery import claim_auto_approved_send
 from api.src.google.calendar.service import (
@@ -52,7 +54,8 @@ from api.src.google.gmail.service import (
 from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
 from api.src.sernia_ai.config import SUB_AGENT_MODEL
 from api.src.sernia_ai.deps import SerniaDeps
-from api.src.sernia_ai.scheduled_state.delivery import receipt
+from api.src.sernia_ai.scheduled_state import drafts
+from api.src.sernia_ai.scheduled_state.delivery import HELD, receipt, reserve_automatic
 from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils.openrouter_models import resolve_model
 
@@ -156,13 +159,26 @@ class EmailRouting:
     sender_display: str  # display "from" address
 
 
+def email_header_error(to: list[str], subject: str) -> str | None:
+    """Apply the same single-address check before all delivery paths."""
+    if not to:
+        return "Blocked: no recipients provided."
+    if "\r" in subject or "\n" in subject:
+        return "Blocked: use a single line for the subject."
+    try:
+        validate_recipients(to)
+    except RecipientError as exc:
+        return f"Blocked: {exc}"
+    return None
+
+
 def resolve_email_routing(to: list[str], user_email: str) -> EmailRouting:
     """Determine email routing based on recipients.
 
     All @serniacapital.com → internal (user's mailbox, no approval).
     Any external → external (shared mailbox, requires approval).
     """
-    all_internal = all(addr.strip().lower().endswith(f"@{INTERNAL_EMAIL_DOMAIN}") for addr in to)
+    all_internal = all_internal_emails(to, INTERNAL_EMAIL_DOMAIN)
     if all_internal:
         return EmailRouting(
             is_internal=True,
@@ -321,8 +337,8 @@ async def send_email(
     require_if_selected(ctx, "google_send_email")
     logfire.info("send_email called", to=to, subject=subject[:80], html=bool(body_html))
 
-    if not to:
-        return "Blocked: no recipients provided."
+    if error := email_header_error(to, subject):
+        return error
 
     routing = resolve_email_routing(to, ctx.deps.user_email)
 
@@ -331,8 +347,10 @@ async def send_email(
     # The dedicated Zillow Leads Agent has its own delivery path and settings.
     thread_kwargs: dict | None = None
     needs_approval = not routing.is_internal and not ctx.tool_call_approved
-    if needs_approval and is_auto_approved_reply(
-        to, reply_to_message_id, ctx.deps.auto_approved_reply_domains
+    if (
+        needs_approval
+        and not getattr(ctx.deps, "scheduled_inbox", False)
+        and is_auto_approved_reply(to, reply_to_message_id, ctx.deps.auto_approved_reply_domains)
     ):
         # "Threaded reply" has to be a fact, not a claim: a made-up or stale
         # ID, or a failed Gmail lookup, resolves to no headers and the email
@@ -365,6 +383,8 @@ async def send_email(
         )
         return await _send_email(**fields, credentials=credentials, **thread_kwargs)
 
+    if not await reserve_automatic(ctx, "email", to, scheduled_item_key):
+        return HELD
     sent = await call_tool(
         ctx,
         GmailSend(routing.sender_display, submit).google_send_email,
@@ -408,7 +428,8 @@ async def save_email_draft(
     """Save an email as a draft in Gmail for a person to review and send. Nothing is sent.
 
     Use this when asked for a draft in Gmail, or when the person wants to send
-    the email themselves. It never needs approval, for any recipient. To send
+    the email themselves. A scheduled check needs approval to replace a draft unless
+    it last saved that exact version. To send
     the email now, use send_email instead.
 
     Where the draft is saved:
@@ -457,9 +478,17 @@ async def save_email_draft(
                 "user_email_account for the mailbox that holds it."
             )
 
+    scheduled = getattr(ctx.deps, "scheduled_inbox", False)
+    if scheduled and draft_id and not ctx.tool_call_approved:
+        if not await drafts.claim_revision(mailbox, draft_id):
+            raise ApprovalRequired()
+
     async def save(**fields) -> dict:
         credentials = get_delegated_credentials(user_email=mailbox, scopes=GMAIL_SCOPES)
-        return await _save_draft(**fields, credentials=credentials)
+        saved = await _save_draft(**fields, credentials=credentials)
+        if scheduled:
+            await drafts.remember_version(mailbox, saved)
+        return saved
 
     try:
         draft = await call_tool(
@@ -612,7 +641,7 @@ def _has_external_attendee(attendees: list) -> bool:
     for a in attendees or []:
         # Calendar API returns dicts; CalendarAttendee inputs expose `.email`.
         email = a.get("email") if isinstance(a, dict) else getattr(a, "email", None)
-        if email and not email.lower().endswith(f"@{INTERNAL_EMAIL_DOMAIN}"):
+        if not email or not all_internal_emails([email], INTERNAL_EMAIL_DOMAIN):
             return True
     return False
 
@@ -635,10 +664,10 @@ async def create_calendar_event(
     service = await get_calendar_service(user_email=SHARED_EXTERNAL_EMAIL)
 
     result = await _create_calendar_event(
-        service, event, organizer_email=SHARED_EXTERNAL_EMAIL, overwrite=True
+        service, event, organizer_email=SHARED_EXTERNAL_EMAIL, overwrite=False
     )
     event_link = result.get("htmlLink", "")
-    return f"Calendar event created: {event.summary}\nLink: {event_link}"
+    return f"Calendar event created or already present: {event.summary}\nLink: {event_link}"
 
 
 @google_toolset.tool

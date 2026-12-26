@@ -11,8 +11,8 @@ Covers:
     cross-unit tenant isolation, dedup.
   * ``send_group_sms_core`` — payload shape (all recipients in one ``to``),
     auto-split fan-out.
-  * Approval flow — ``quo_send_sms`` with a list queues a group pending row
-    and returns a PrefabApp; ``_confirm_send_sms`` routes to the group send.
+  * Direct delivery to the team, blocked mixed groups, and approval cards
+    for external groups.
 
 All sends are mocked — no real SMS leaves these tests.
 """
@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from fastmcp.exceptions import ToolError
 
 from sernia_mcp.config import (
     GROUP_SMS_MAX_RECIPIENTS,
@@ -38,7 +39,7 @@ from sernia_mcp.core.quo.send_sms import (
     resolve_group_sms_routing_core,
     send_group_sms_core,
 )
-from sernia_mcp.core.types import GroupSmsRouting, SmsResult
+from sernia_mcp.core.types import SmsResult
 from sernia_mcp.tools import approvals
 
 INTERNAL_A = "+14125550001"
@@ -222,20 +223,26 @@ class TestGroupApprovalFlow:
         yield
         approvals._PENDING.clear()
 
+    @pytest.fixture
+    def captured(self, monkeypatch):
+        messages = []
+        monkeypatch.setattr(send_sms_mod, "build_quo_client", lambda: _capturing_client(messages))
+        return messages
+
+    @pytest.mark.asyncio
+    async def test_only_verified_teammates_share_a_direct_thread(self, captured):
+        with pytest.raises(ToolError, match="internal team members"):
+            await approvals.quo_send_sms([INTERNAL_A, EXTERNAL_A], "hello")
+        assert not captured and not approvals._PENDING
+        await approvals.quo_send_sms([INTERNAL_A, INTERNAL_B, INTERNAL_A], "hello")
+        assert captured == [
+            {"content": "hello", "from": QUO_SERNIA_AI_PHONE_ID, "to": [INTERNAL_A, INTERNAL_B]}
+        ]
+        assert not approvals._PENDING
+
     @pytest.mark.asyncio
     async def test_group_send_queues_pending_row(self):
-        fake_routing = GroupSmsRouting(
-            phones=[TENANT_320_02_A, TENANT_320_02_B],
-            recipient_names=["Ellis Test", "Maren Test"],
-            all_internal=False,
-            from_phone_id=QUO_SHARED_EXTERNAL_PHONE_ID,
-            line_name="Sernia Capital Team",
-        )
-        with patch(
-            "sernia_mcp.tools.approvals.resolve_group_sms_routing_core",
-            new=AsyncMock(return_value=fake_routing),
-        ):
-            await approvals.quo_send_sms(to_phone=[INTERNAL_A, EXTERNAL_A], message="group hello")
+        await approvals.quo_send_sms([TENANT_320_02_A, TENANT_320_02_B], "group hello")
         assert len(approvals._PENDING) == 1
         rec = next(iter(approvals._PENDING.values()))
         assert rec["group"] is True
@@ -289,25 +296,11 @@ class TestGroupApprovalFlow:
         assert "Cancelled" in out
 
     @pytest.mark.asyncio
-    async def test_single_element_list_treated_as_1to1(self):
+    async def test_single_element_list_treated_as_1to1(self, captured):
         """A 1-element list unwraps to the single-recipient path."""
-        from sernia_mcp.core.types import SmsRouting
-
-        fake_routing = SmsRouting(
-            contact_id="c1",
-            contact_name="Emilio Test",
-            is_internal=True,
-            from_phone_id=QUO_SERNIA_AI_PHONE_ID,
-            line_name="Sernia AI",
-        )
-        with patch(
-            "sernia_mcp.tools.approvals.resolve_sms_routing_core",
-            new=AsyncMock(return_value=fake_routing),
-        ):
-            await approvals.quo_send_sms(to_phone=[INTERNAL_A], message="hi")
-        rec = next(iter(approvals._PENDING.values()))
-        assert "group" not in rec
-        assert rec["to_phone"] == INTERNAL_A
+        await approvals.quo_send_sms(to_phone=[INTERNAL_A], message="hi")
+        assert captured == [{"content": "hi", "from": QUO_SERNIA_AI_PHONE_ID, "to": [INTERNAL_A]}]
+        assert not approvals._PENDING
 
 
 def test_group_unit_field_formats():

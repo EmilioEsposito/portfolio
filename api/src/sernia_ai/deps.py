@@ -53,5 +53,6 @@ class SerniaDeps:
     # Set by the scheduler and restored from a claimed approval, never tool arguments.
     scheduled_inbox: bool = False
     inbox_sms_internal: dict[str, bool] = field(default_factory=dict)
+    inbox_tasks: set[tuple[str, str]] = field(default_factory=set)
     inbox_workspace_changed: bool = False
     scheduled_sweep: Sweep | None = None

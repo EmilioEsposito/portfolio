@@ -209,8 +209,8 @@ async def test_stale_wrong_or_truncated_history_cannot_certify_a_scan(deps):
 
 @pytest.mark.parametrize("approved", [True, False])
 async def test_review_is_once_only_across_real_approval_continuations(deps, monkeypatch, approved):
-    internal = {"defaultFields": {"firstName": "Pat", "company": quo_tools.QUO_INTERNAL_COMPANY}}
-    monkeypatch.setattr(quo_tools, "find_contact_by_phone", AsyncMock(return_value=internal))
+    external = {"id": "CT-vendor", "defaultFields": {"firstName": "Pat", "company": "Vendor"}}
+    monkeypatch.setattr(quo_tools, "find_contact_by_phone", AsyncMock(return_value=external))
     sent = AsyncMock(return_value=httpx.Response(202))
     monkeypatch.setattr(httpx.AsyncClient, "send", sent)
     key = "maintenance-follow-up:" + uuid4().hex
@@ -224,7 +224,7 @@ async def test_review_is_once_only_across_real_approval_continuations(deps, monk
     retry = _agent([ToolCallPart("quo_send_sms", {**args, "message": "Reworded"}, "again")])
     assert (await retry.run("Retry", deps=other)).output == "done"
     sent.assert_not_awaited()
-    deps.inbox_sms_internal = {"review": True}
+    deps.inbox_sms_internal = {"review": False}
 
     async def resume():
         return await agent.run(
@@ -246,7 +246,7 @@ async def test_email_waits_before_provider_dispatch_and_cannot_be_approved_twice
     monkeypatch.setattr(google_tools, "get_delegated_credentials", lambda **kw: kw["user_email"])
     monkeypatch.setattr(google_tools, "_send_email", submit)
     args = {
-        "to": ["pat@serniacapital.com"],
+        "to": ["pat@example.org"],
         "subject": "Test",
         "body": "Test",
         "scheduled_item_key": key,
@@ -349,5 +349,122 @@ async def test_delayed_job_claim_survives_scheduler_restart(deps, monkeypatch):
     for _ in range(2):
         monkeypatch.setattr(scheduling_tools, "_started", set())
         await job["func"](**job["kwargs"])
+    submit.assert_awaited_once()
+    assert await _state(deps) == {key: "accepted"}
+
+
+@pytest.mark.parametrize("transport", [False, True])
+@pytest.mark.parametrize("channel", ["sms", "group", "email"])
+async def test_automatic_internal_delivery_is_reserved_once(deps, monkeypatch, channel, transport):
+    monkeypatch.setattr(local_mcp, "ENABLED", local_mcp.ALLOWED if transport else frozenset())
+    key = f"staff-alert:{uuid4().hex}"
+    if channel == "email":
+        name = "google_send_email"
+        args = {
+            "to": ["pat@serniacapital.com", "alex@SERNIACAPITAL.COM"],
+            "subject": "Work",
+            "body": "Update",
+        }
+        sent = AsyncMock(return_value={"id": "accepted"})
+        monkeypatch.setattr(google_tools, "_send_email", sent)
+        monkeypatch.setattr(google_tools, "get_delegated_credentials", lambda **_: object())
+    else:
+        name = "quo_send_sms"
+        other = "+14125550112"
+        args = {"to": PHONE if channel == "sms" else [PHONE, other], "message": "Update"}
+
+        async def team(phone, client):
+            return {
+                "id": "CT" + phone[1:],
+                "defaultFields": {"firstName": "Team", "company": quo_tools.QUO_INTERNAL_COMPANY},
+            }
+
+        monkeypatch.setattr(quo_tools, "find_contact_by_phone", team)
+        sent = AsyncMock(return_value=httpx.Response(202))
+        monkeypatch.setattr(httpx.AsyncClient, "send", sent)
+    args["scheduled_item_key"] = key
+
+    async def deliver(suffix):
+        agent = _agent([ToolCallPart(name, args, "send-" + suffix)])
+        result = await agent.run(
+            "Update", deps=replace(deps, conversation_id=deps.conversation_id + suffix)
+        )
+        assert result.output == "done"
+
+    await asyncio.gather(deliver("-first"), deliver("-retry"))
+    sent.assert_awaited_once()
+    assert [
+        await _state(replace(deps, conversation_id=deps.conversation_id + suffix))
+        for suffix in ("-first", "-retry")
+    ].count({key: "accepted"}) == 1
+
+
+@pytest.mark.parametrize("change", ["none", "role", "contact", "missing"])
+async def test_automatic_queued_text_revalidates_at_delivery(deps, monkeypatch, change):
+    key = "maintenance-follow-up:" + uuid4().hex
+    contact = {
+        "id": "CT-one",
+        "defaultFields": {"firstName": "Team", "company": quo_tools.QUO_INTERNAL_COMPANY},
+    }
+    lookup = AsyncMock(return_value=contact)
+    sent = AsyncMock(return_value=httpx.Response(202))
+    scheduler = MagicMock()
+    monkeypatch.setattr(quo_tools, "find_contact_by_phone", lookup)
+    monkeypatch.setattr(httpx.AsyncClient, "send", sent)
+    monkeypatch.setattr(scheduling_tools, "get_scheduler", lambda: scheduler)
+    args = {
+        "to": PHONE,
+        "message": "Follow up",
+        "scheduled_item_key": key,
+        "send_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+    }
+    agent = _agent([ToolCallPart("schedule_sms", args, "queue")])
+    assert (await agent.run("Queue", deps=deps)).output == "done"
+    assert await _state(deps) == {key: "queued"}
+    job = scheduler.add_job.call_args.kwargs
+    sent.assert_not_awaited()
+    if change == "role":
+        contact["defaultFields"]["role"] = "Lead"
+    if change == "contact":
+        contact["id"] = "CT-reassigned"
+    if change == "missing":
+        lookup.return_value = None
+    if change == "none":
+        await job["func"](**job["kwargs"])
+        assert await _state(deps) == {key: "accepted"}
+    else:
+        with pytest.raises(RuntimeError, match="Recheck"):
+            await job["func"](**job["kwargs"])
+        assert await _state(deps) == {key: "uncertain"}
+    monkeypatch.setattr(scheduling_tools, "_started", set())
+    await job["func"](**job["kwargs"])
+    assert lookup.await_count == 2
+    assert sent.await_count == int(change == "none")
+
+
+async def test_automatic_queued_email_and_immediate_retry_share_the_same_hold(deps, monkeypatch):
+    submit = AsyncMock(return_value={"id": "ok"})
+    monkeypatch.setattr(service_account_auth, "get_delegated_credentials", lambda **_: object())
+    monkeypatch.setattr(gmail_service, "send_email", submit)
+    monkeypatch.setattr(google_tools, "_send_email", submit)
+    scheduler = MagicMock()
+    monkeypatch.setattr(scheduling_tools, "get_scheduler", lambda: scheduler)
+    key = "staff-alert:" + uuid4().hex
+    args = {
+        "to": ["pat@serniacapital.com"],
+        "subject": "Work",
+        "body": "Update",
+        "scheduled_item_key": key,
+    }
+    later = {**args, "send_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}
+    agent = _agent(
+        [ToolCallPart("schedule_email", later, "later")],
+        [ToolCallPart("google_send_email", args, "now")],
+    )
+    assert (await agent.run("Queue", deps=deps)).output == "done"
+    assert await _state(deps) == {key: "queued"}
+    submit.assert_not_awaited()
+    job = scheduler.add_job.call_args.kwargs
+    await job["func"](**job["kwargs"])
     submit.assert_awaited_once()
     assert await _state(deps) == {key: "accepted"}

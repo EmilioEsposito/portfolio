@@ -1,5 +1,6 @@
 """Quo contact fields shared by recipient checks and contact writers."""
 
+import re
 import unicodedata
 
 from sernia_mcp.config import QUO_INTERNAL_COMPANY
@@ -18,6 +19,26 @@ def company_needs_review(company: str | None, internal_company: str) -> bool:
         _normalized(QUO_INTERNAL_COMPANY),
         "sernia capital llc",
     }
+
+
+def sms_contact(phone: str, matches: list[dict]) -> dict | None:
+    """Never infer team membership from API result order.
+
+    Preserve the existing reviewed path for multiple ordinary external
+    records. A single team marker on a shared number requires resolution
+    in Quo before it can receive team messages or issue commands.
+    """
+    if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+        raise ValidationError("Use one phone number in E.164 format per recipient.")
+    if len(matches) > 1 and any(
+        company_needs_review((c.get("defaultFields") or {}).get("company"), QUO_INTERNAL_COMPANY)
+        for c in matches
+    ):
+        raise ValidationError(
+            f"Multiple Quo contacts share {phone}, including a team company. "
+            "Resolve the duplicate in Quo first."
+        )
+    return matches[0] if matches else None
 
 
 def is_internal_sms_contact(contact: dict, internal_company: str, *, inbound: bool = False) -> bool:

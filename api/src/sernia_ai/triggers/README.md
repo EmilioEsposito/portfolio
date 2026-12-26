@@ -109,7 +109,10 @@ flowchart TD
 A paused SMS run texts the thread with a review link. For one fully displayed action in Emilio’s direct thread, the prompt also accepts exactly `Y` or `Yes` (case-insensitive). The signed inbound webhook must directly answer that specific outgoing prompt in Quo. The stored contact with slug `emilio` identifies the authorized phone. Groups, batches, longer actions and older pauses use the web approval card. Other replies repeat the prompt and preserve the pause. SMS and web decisions claim the same pending calls before execution.
 
 An internal Quo contact can grant access to this trigger. Both clients ask
-for approval before creating one. External contact creation is unchanged.
+for approval before creating one. Updates and deletions require review too.
+The sender and every other participant must resolve against a fresh Quo
+directory. A lead or a number shared with another contact cannot grant
+staff authority. Legacy imports cannot write protected contacts.
 
 Web and SMS reviewers compete for a single decision on the entire pending
 batch. The server permits message edits only. A changed recipient, contact,
@@ -164,8 +167,28 @@ Uses `background_agent_runner.run_agent_for_trigger()` with the silent/alert pat
 
 ### Scheduled inbox approvals
 
-The scheduled inbox check can read, record sourced observations, save a **new** Gmail draft and create
-tasks. Before an automatic ClickUp or Quo task, the server checks the supplied
+The server checks the effect of each action. An email, task or transcript can
+supply evidence without granting permission. This applies to resumed runs too.
+
+- Emergency escalations go immediately to the configured staff, including
+  overnight. The dispatcher owns recipient selection, cooldowns and receipts.
+- Direct and queued texts to verified staff and email addressed entirely to
+  the internal domain are automatic. Mixed SMS groups are blocked. Any
+  external email recipient requires review. The separate lease job owns
+  the automatic USPS reminder. The inbox tool cannot repeat that delivery.
+- Internal calendar creation leaves existing events alone. New external
+  contacts and new Gmail drafts are allowed. Unattended draft replacement
+  requires the same mailbox, draft and Gmail message version as the last
+  scheduled save. A changed or unverified draft needs approval.
+- Reads, sourced observations and conversation-local analysis are allowed.
+  Hidden SMS context from a check is replaced with a fixed description.
+- The agent can maintain Quo tasks and tasks in the configured Team Tasks
+  lists, including completion, dates and supported field values. ClickUp
+  updates check live list membership and public sharing. Assignment changes
+  check staff membership. Unsupported changes, unverified scope and work
+  beyond ten distinct tasks per run require review.
+
+Before an automatic ClickUp or Quo task creation, the server checks the supplied
 Gmail message ID or Quo activity ID against records ingested in the last 36
 hours. It reserves one attempt per item across both providers in
 `auto_approved_sends`. A linked Quo activity must match that source. A
@@ -175,8 +198,8 @@ review. Check the task board before approving a retry, including after a
 provider timeout. Distinct source messages about one issue still need the
 skill's normal duplicate checks.
 
-Review is required for task edits, draft replacement, internal summaries,
-contact changes, calendar actions and escalation calls. Unattended runs
+Review is required for free-form external delivery, external invitations,
+deletions, cancellations, changes to team access and unknown actions. Unattended runs
 cannot publish policies or playbooks. Pending actions appear in the team's
 approvals queue. Approving one action does not authorize new actions requested
 when the check continues.
@@ -194,12 +217,13 @@ Waiting for approval stages the original scan time until the check resumes.
 
 For a scheduled text or email, supply the same `scheduled_item_key` for a
 business item across runs. The server reserves the item in
-`scheduled_check_attempts` at review and commits an uncertain delivery state
-before dispatch. A provider receipt moves it to accepted. A scheduled job
+`scheduled_check_attempts` before any automatic dispatch. Reviewed actions
+reserve a pending hold and switch to uncertain when approved. Automatic
+actions reserve directly in the uncertain state. A provider receipt moves it to accepted. A scheduled job
 records a queue entry only. Neither indicates that a person received a message.
 Reconcile uncertain, queued or stranded pending entries against the original
 conversation, job and provider before releasing any hold. A different item
-key could still produce another approval, so check for duplicates at review.
+key can produce a second delivery. Check existing attempts first.
 
 The server sets the policy on the scheduled run and restores it from the
 claimed approval. A new human chat turn follows the usual tool rules.
