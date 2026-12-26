@@ -1,4 +1,4 @@
-import { relayAction } from "~/sites/team/lib/approval-edits";
+import { relayAction, unreadableArgs } from "~/sites/team/lib/approval-edits";
 import { LEAD_NEEDS_A_PERSON, LEAD_REPLY } from "~/sites/team/lib/lead-hand-off";
 import { leadThreadPath } from "~/sites/team/lib/lead-inbox";
 import type { ConversationSummary, PendingCall } from "~/sites/team/lib/sernia-conversations";
@@ -106,22 +106,26 @@ export type ApprovalCard = { title: string; detail: string };
 /**
  * A lead's run: "Casey Lee · 324-11", then the draft or question and the email
  * it answers. Anything else: the waiting call ("Text to (412) 555-0123"), then
- * what it says, else how the conversation started.
+ * what it says, else how the conversation started. A call whose arguments
+ * cannot be read comes first, as one that needs inspection.
  */
 export function approvalCard(conversation: ConversationSummary): ApprovalCard {
   const calls = conversation.pending ?? [];
   const email = conversation.preview ? `“${conversation.preview}”` : "";
+  const unreadable = calls.find((call) => unreadableArgs(call.args) !== null);
   if (conversation.lead_thread_id) {
+    const title = conversation.title || conversation.participant || "Zillow lead";
+    if (unreadable) return { title, detail: describeCall(unreadable).action };
     const question = calls.find((call) => call.tool_name === LEAD_NEEDS_A_PERSON);
     const draft = calls.some((call) => call.tool_name === LEAD_REPLY);
     return {
-      title: conversation.title || conversation.participant || "Zillow lead",
+      title,
       detail:
         draft || !question
           ? email
             ? `Draft reply to ${email}`
             : "Draft reply"
-          : `Needs the team: ${text(question.args?.question) || email}`.trim(),
+          : `Needs the team: ${describeCall(question).says || email}`.trim(),
     };
   }
   const who = conversationWith(conversation);
@@ -132,14 +136,16 @@ export function approvalCard(conversation: ConversationSummary): ApprovalCard {
   if (!calls.length) {
     return { title: conversation.preview || "Empty conversation", detail: who ?? "" };
   }
-  const first = describeCall(calls[0]);
+  const first = describeCall(unreadable ?? calls[0]);
   const more = calls.length > 1 ? ` and ${calls.length - 1} more` : "";
   return { title: `${first.action}${more}`, detail: first.says ? `“${first.says}”` : from };
 }
 
 /** One waiting call: what it does ("Email to ana@example.com") and what it says ("Lease renewal"). */
 export function describeCall(call: PendingCall): { action: string; says: string } {
-  const args = call.args ?? {};
+  const words = call.tool_name.replace(/_/g, " ").trim();
+  if (unreadableArgs(call.args) !== null) return { action: `Needs inspection: unreadable ${words || "step"}`, says: "" };
+  const args = (call.args ?? {}) as Record<string, unknown>;
   const does = (action: string, says: unknown = "") => ({ action, says: text(says) });
   switch (call.tool_name) {
     case "agent_share":
@@ -174,10 +180,8 @@ export function describeCall(call: PendingCall): { action: string; says: string 
       return does("Draft reply to a lead");
     case LEAD_NEEDS_A_PERSON:
       return does("Lead needs the team", args.question);
-    default: {
-      const words = call.tool_name.replace(/_/g, " ").trim();
+    default:
       return does(words ? words[0].toUpperCase() + words.slice(1) : "Approve a step");
-    }
   }
 }
 

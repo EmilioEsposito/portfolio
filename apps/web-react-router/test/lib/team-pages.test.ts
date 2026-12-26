@@ -169,7 +169,7 @@ test("the team home lists the conversations with something to approve, most rece
   assert.equal(conversationHref("zillow-1a2b-40", null), "/team/chat?id=zillow-1a2b-40");
 });
 
-function waiting(tool_name: string, args: Record<string, unknown> = {}) {
+function waiting(tool_name: string, args: Record<string, unknown> | string = {}) {
   return { tool_call_id: "t", tool_name, args };
 }
 
@@ -234,6 +234,26 @@ test("an approval card names what waits and where it came from", () => {
     says: "Showing",
   });
   assert.deepEqual(describeCall(waiting("some_new_tool")), { action: "Some new tool", says: "" });
+});
+
+test("a call whose arguments cannot be read is listed as one to inspect", () => {
+  const cutOff = '{"message": "Your tour is';
+  const chat = { ...conversation("chat", true, null), preview: "Text Casey", participant: "ana" };
+  // It comes before a call that can be read, and none of its text is quoted.
+  const pending = [waiting("send_email", { to: "tenant@example.com", subject: "Renewal" }), waiting("send_sms", cutOff)];
+  assert.deepEqual(approvalCard({ ...chat, pending }), {
+    title: "Needs inspection: unreadable send sms and 1 more",
+    detail: "ana: Text Casey",
+  });
+  assert.equal(describeCall(waiting("agent_share", cutOff)).action, "Needs inspection: unreadable agent share");
+  // A lead keeps its name, and is not called a draft that can be approved.
+  const lead = { ...chat, title: "Casey Lee · 12-3", lead_thread_id: "1a2b3c4d5e6f7a8b" };
+  for (const tool of ["send_lead_reply", "lead_needs_a_person"]) {
+    assert.deepEqual(approvalCard({ ...lead, pending: [waiting(tool, cutOff)] }), {
+      title: "Casey Lee · 12-3",
+      detail: `Needs inspection: unreadable ${tool.replace(/_/g, " ")}`,
+    });
+  }
 });
 
 test("Relay approvals identify the recipient and quote the proposed reply", () => {

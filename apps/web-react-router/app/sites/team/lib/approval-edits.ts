@@ -14,6 +14,18 @@ export interface MessageEdit {
 
 type Args = Record<string, unknown> | null | undefined;
 
+/**
+ * The stored text of a call's arguments when they are not a JSON object, or
+ * null when they can be read. The pending list has that text as it is. In a
+ * chat message PydanticAI wraps it, as `{ INVALID_JSON: text }`.
+ */
+export function unreadableArgs(args: unknown): string | null {
+  if (typeof args === "string") return args;
+  if (!args || typeof args !== "object" || Object.keys(args).length !== 1) return null;
+  const text = (args as Record<string, unknown>).INVALID_JSON;
+  return typeof text === "string" ? text : null;
+}
+
 /** Keep the team queue and the final review card explicit about the destination. */
 export function relayAction(args: Args): string {
   const recipient = typeof args?.recipient_name === "string" ? args.recipient_name.trim() : "";

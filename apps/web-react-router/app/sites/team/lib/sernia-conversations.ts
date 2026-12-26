@@ -4,7 +4,8 @@ import type { ChatRunStatus } from "./sernia-chat-recovery";
 export interface PendingCall {
   tool_call_id: string;
   tool_name: string;
-  args: Record<string, unknown> | null;
+  /** Their stored text when they are not valid JSON. */
+  args: Record<string, unknown> | string | null;
 }
 
 export interface ConversationSummary {
