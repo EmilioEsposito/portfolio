@@ -423,6 +423,17 @@ def run(**fields) -> inbox.Run:
     return inbox.Run(**{**base, **fields})
 
 
+def test_a_waiting_card_keeps_arguments_that_cannot_be_read():
+    cut_off = '{"body": "Your tour is'
+    waiting = [
+        {"tool_call_id": "a", "tool_name": handle.SEND_REPLY, "args": cut_off},
+        {"tool_call_id": "b", "tool_name": handle.ASK_TEAM, "args": {"question": "Dogs?"}},
+        {"tool_call_id": "c", "tool_name": handle.ASK_TEAM, "args": None},
+    ]
+    cards = inbox.waiting_cards([run(pending=waiting)], [])
+    assert [card.args for card in cards] == [cut_off, {"question": "Dogs?"}, {}]
+
+
 def test_how_each_run_ended():
     at = "2026-05-04T13:00:00+00:00"
     draft = {"tool_name": handle.SEND_REPLY}

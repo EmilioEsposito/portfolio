@@ -111,7 +111,8 @@ export interface WaitingCard {
   tool_call_id: string;
   kind: "draft" | "needs_team";
   tool_name: string;
-  args: Record<string, any>;
+  /** The card as stored; its text when that is not valid JSON. */
+  args: Record<string, any> | string;
   since: string;
   chat_path: string;
   showing_changes?: ShowingChange[];
