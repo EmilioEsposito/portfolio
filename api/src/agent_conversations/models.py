@@ -999,7 +999,9 @@ async def pending_approvals(session: AsyncSession, ids: list[str]) -> dict[str, 
     return await _pending_approvals(session, ids)
 
 
-def extract_pending_approval_from_messages(messages: list[ModelMessage]) -> list[dict]:
+def extract_pending_approval_from_messages(
+    messages: list[ModelMessage], *, for_display: bool = False
+) -> list[dict]:
     """
     Extract all pending approval info from stored messages.
 
@@ -1010,6 +1012,10 @@ def extract_pending_approval_from_messages(messages: list[ModelMessage]) -> list
     This works because:
     - First run: [ModelRequest(user), ModelResponse(ToolCallPart)] - pending
     - After approval: [ModelRequest(user), ModelResponse(ToolCallPart), ModelRequest(ToolReturnPart), ModelResponse(text)] - not pending
+
+    Arguments that are not valid JSON raise, so a call nobody can read is never
+    claimed or carried out. ``for_display`` returns their stored text instead, as
+    the pending list does; use it only to show a conversation.
 
     Returns a list of pending approvals (empty if none).
     """
@@ -1028,13 +1034,14 @@ def extract_pending_approval_from_messages(messages: list[ModelMessage]) -> list
             for part in msg.parts:
                 if isinstance(part, ToolCallPart):
                     if part.tool_call_id not in returned_tool_ids:
+                        args = part.args
+                        if isinstance(args, str):
+                            args = _stored_args(args) if for_display else json.loads(args)
                         pending.append(
                             {
                                 "tool_call_id": part.tool_call_id,
                                 "tool_name": part.tool_name,
-                                "args": json.loads(part.args)
-                                if isinstance(part.args, str)
-                                else part.args,
+                                "args": args,
                             }
                         )
     return pending
@@ -1060,7 +1067,7 @@ async def get_conversation_with_pending(
 
         messages = await get_conversation_messages(conversation_id, clerk_user_id, session=s)
         pending = (
-            extract_pending_approval_from_messages(messages)
+            extract_pending_approval_from_messages(messages, for_display=True)
             if _run_settled(conversation.metadata_)
             else []
         )
