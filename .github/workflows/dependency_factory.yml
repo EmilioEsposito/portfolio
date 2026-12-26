@@ -35,11 +35,12 @@ jobs:
     permissions:
       actions: write
       contents: read
+      id-token: write
       issues: write
       pull-requests: read
       statuses: read
       vulnerability-alerts: read
-    uses: EmilioEsposito/software-factory/.github/workflows/dependency_factory.yml@b13c54a32728ab3dec0d89883e3d972cf6bf47d5
+    uses: EmilioEsposito/software-factory/.github/workflows/dependency_factory.yml@3ae730ed63c685b2ec38d4020a2b7283b3b79bef
     with:
       packages: ${{ inputs.packages || '' }}
       one_at_a_time: ${{ inputs.one_at_a_time || false }}
