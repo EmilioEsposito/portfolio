@@ -36,6 +36,11 @@ async function untilItAnswers(url: string) {
 const pullRequest = process.argv[2] ?? "";
 if (!/^[1-9]\d*$/.test(pullRequest)) stop("Usage: pnpm --filter web-react-router signed-in <pull request number>");
 const preview = `https://react-router-portfolio-pr-${pullRequest}.up.railway.app`;
+const site = `http://localhost:${WEB_PORT}`;
+// Another copy would answer in place of this one, with another pull request's data.
+if (await fetch(site).then(() => true, () => false)) {
+  stop(`Another program answers at ${site}. Stop it, or set E2E_WEB_PORT to a free port.`);
+}
 
 // The page names the Clerk application it signs in to. Production's key starts with pk_live_.
 const publishableKey = (await (await fetch(`${preview}/team`)).text()).match(/pk_test_[\w+/=]+/)?.[0];
@@ -50,11 +55,15 @@ const clerkApi = createServer((request, response) => {
 await once(clerkApi, "listening");
 
 await untilItAnswers(`${preview}/api/health`);
+/** A cloud session reaches the internet through a proxy with a certificate of its own. */
+const proxySettings = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => /^(https?_proxy|no_proxy|node_extra_ca_certs)$/i.test(name)),
+);
 const web = spawn(process.execPath, ["--use-env-proxy", "server.js"], {
   cwd: WEB_DIR,
   env: {
-    ...process.env, // For the proxy of a cloud session.
-    ...webEnvironment(),
+    ...webEnvironment(), // Not the shell's, which can hold secrets.
+    ...proxySettings,
     CLERK_PUBLISHABLE_KEY: publishableKey,
     CLERK_SECRET_KEY: "sk_test_made-up-for-a-look-at-a-preview",
     CLERK_API_URL: `http://127.0.0.1:${(clerkApi.address() as AddressInfo).port}`,
@@ -66,7 +75,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => we
 web.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
 process.on("exit", () => web.kill());
 
-const site = `http://localhost:${WEB_PORT}`;
 await untilItAnswers(`${site}/api/health`);
 
 console.log(`
