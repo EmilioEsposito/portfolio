@@ -263,6 +263,12 @@ export default function SoftwareFactoryPage() {
             token. The worker’s container is at Anthropic (Claude Managed Agents) and the reviewer’s at
             OpenAI (Codex). A task can cost $5 at most, and each company stops at a monthly limit.
           </p>
+          <p>
+            The worker has no keys to other services, so it cannot test a page that needs a sign-in. The
+            plan is to give it a key to a small test app that only the factory uses, and to show it only
+            a stand-in for that key. If a stranger’s text ever tricks the worker, the key reaches no real
+            user and none of the accounts I develop with.
+          </p>
         </div>
       </Section>
 
