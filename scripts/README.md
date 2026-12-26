@@ -87,6 +87,13 @@ through 3.13. The application runs on Python 3.14. Let uv select each interprete
 Prepare the dependencies in [Cloud setup](../.codex/setup.sh). Allow the SDK
 to reach 1Password on restricted networks.
 
+If a read-only Linux image still ships emSign G3, activate the Portfolio
+CA bundle before setup and before running commands. The development wrappers
+require the exact system roots minus G3, including the Cloud proxy. Point
+`SSL_CERT_FILE`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE` at that PEM file
+and `SSL_CERT_DIR` at an empty directory. Node's bundled and effective roots
+must also pass. CI and production image checks still require a clean OS bundle.
+
 After saving the configuration, verify both sources report `1password` with
 `./scripts/worktree-run.sh pnpm config:check` and
 `./scripts/worktree-run.sh pnpm config:check mcp`. Launch with
