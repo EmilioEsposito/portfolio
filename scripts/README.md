@@ -170,7 +170,7 @@ Rebase older worktrees before retiring any files. [Rollout history](https://gith
 ## Software factory 1Password Environment
 
 The [software factory](../.github/software-factory/README.md) has a 1Password Environment of its own,
-separate from the development ones above. It holds the few keys that the worker, the AI agent that
+`portfolio-factory-worker`, separate from the development ones above. It holds the few keys that the worker, the AI agent that
 writes changes, needs for its tests. `[agents.worker_keys]` in
 [settings.toml](../.github/software-factory/settings.toml) lists them, each with the hosts that may
 get it. Nobody else uses these keys, and none may reach a real tenant, task or mailbox. Never copy a
@@ -182,7 +182,8 @@ gets a stand-in for each key and is told their names. The reviewer gets neither.
 
 To add a key:
 
-1. Create it in an account or project for tests, with a spending limit if it can cost money.
+1. Create it in an account or project for tests, with a spending limit if it can cost money. Name it
+   `factory-<EXACT_VARIABLE_NAME>` at the service, such as `factory-PORTFOLIO_OPENROUTER_API_KEY`.
 2. Save it in the factory's Environment first. A name in `worker_keys` that is missing there stops
    every run of the agents.
 3. Then add its name and hosts to `worker_keys`, and say in
