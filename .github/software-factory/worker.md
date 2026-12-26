@@ -37,7 +37,14 @@ differently.
   pnpm --filter web-react-router test:e2e showing-units.spec.ts
   ```
 
-  They cannot sign in, so say in the pull request if your change affects the team's pages.
+  They cannot sign in. If your change affects the team's pages, look at them signed in as well.
+- To sign in to the team's pages, use the Clerk app "Portfolio Factory". It exists only for you, with
+  one made-up user, `user_3O0I29EYd5GaVX7ISN9ipceFosn` (factory-worker@serniacapital.com). Its
+  publishable key is `pk_test_d2FybS1waGVhc2FudC0xNzk1LmNsZXJrLmFjY291bnRzLmRldiQ`. The variable
+  `CLERK_SECRET_KEY` holds a stand-in for its secret key, which works in a header to `api.clerk.com`.
+  So start the app with both keys, ask Clerk's API for a sign-in token for that user, and sign in with
+  it. Keep all other keys made up, as `apps/web-react-router/test/e2e/setup.ts` does. If this does
+  not work, say so in the pull request and which page you could not check.
 - After your last edit, repeat them and run `CLAUDE_CODE_REMOTE=true scripts/check.sh`. It checks
   the areas that your change touches: formatting, the web app with its tests, and the connector with
   its tests. That takes up to three minutes.
