@@ -975,8 +975,9 @@ class TestVerifyInternalContact:
             assert contact is None
 
     @pytest.mark.asyncio
-    async def test_returns_internal_when_mixed_contacts(self):
-        """When multiple contacts share a phone, return the internal one."""
+    @pytest.mark.parametrize("reverse", [False, True])
+    async def test_rejects_mixed_contacts(self, reverse):
+        """A shared number never acquires AI access from the first staff match."""
         external_contact = {
             "defaultFields": {
                 "company": "Tenant Corp",
@@ -995,13 +996,16 @@ class TestVerifyInternalContact:
         with patch(
             "api.src.sernia_ai.triggers.ai_sms_event_trigger.find_contacts_by_phone",
             new_callable=AsyncMock,
-            return_value=[external_contact, internal_contact],
+            return_value=(
+                [internal_contact, external_contact]
+                if reverse
+                else [external_contact, internal_contact]
+            ),
         ):
             from api.src.sernia_ai.triggers.ai_sms_event_trigger import _verify_internal_contact
 
             contact = await _verify_internal_contact("+14155550100")
-            assert contact is not None
-            assert contact["defaultFields"]["firstName"] == "John"
+            assert contact is None
 
 
 class TestHandleAiSmsEvent:

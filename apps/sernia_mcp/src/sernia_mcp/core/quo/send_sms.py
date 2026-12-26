@@ -1,8 +1,8 @@
 """SMS routing + send for Quo (OpenPhone).
 
 Routing rule: contacts with the configured internal company are sent via the
-Sernia AI line; everyone else goes through the shared team line. The MCP tool
-wrappers gate all sends behind an approval card.
+Sernia AI line; everyone else goes through the shared team line. The callers
+require approval before sending external messages.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import httpx
 import logfire
 
-from sernia_mcp.clients.quo import build_quo_client, find_contact_by_phone
+from sernia_mcp.clients.quo import build_quo_client, find_contact_by_phone, require_current_contacts
 from sernia_mcp.config import (
     GROUP_SMS_MAX_RECIPIENTS,
     QUO_INTERNAL_COMPANY,
@@ -53,6 +53,7 @@ class SmsDirectory:
         return contact
 
     async def single(self, phone: str) -> SmsRouting:
+        require_current_contacts()
         contact = await self._contact(phone)
         internal = self.internal(contact)
         return SmsRouting(
@@ -78,6 +79,7 @@ class SmsDirectory:
                 f"per message (got {len(unique_phones)}); split into smaller groups"
             )
 
+        require_current_contacts()
         contacts = [await self._contact(phone) for phone in unique_phones]
         names = [contact_display_name(c, p) for c, p in zip(contacts, unique_phones, strict=True)]
         internal_flags = [self.internal(c) for c in contacts]

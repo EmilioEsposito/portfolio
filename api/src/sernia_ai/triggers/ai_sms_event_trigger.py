@@ -38,8 +38,10 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from sernia_mcp.clients.quo import require_current_contacts
 from sernia_mcp.clients.tls import report_certificate_failure
-from sernia_mcp.core.quo.recipients import is_internal_sms_contact
+from sernia_mcp.core.errors import ValidationError
+from sernia_mcp.core.quo.recipients import is_internal_sms_contact, sms_contact
 
 from api.src.agent_conversations.identity import TRIGGER_BOT_ID
 from api.src.agent_conversations.models import (
@@ -181,20 +183,14 @@ def _group_activities_to_model_messages(
 
 
 async def _verify_internal_contact(phone: str) -> dict | None:
-    """Check if phone belongs to a Sernia Capital LLC contact.
-
-    Multiple contacts can share the same phone number.  Returns the first
-    internal match, or None if no match is internal.
-    Uses the centralized paginated contact lookup from open_phone.service.
-    """
+    """Allow commands only from an unambiguous team number."""
     try:
-        contacts = await find_contacts_by_phone(phone)
-        if not contacts:
-            return None
-
-        for contact in contacts:
-            if is_internal_sms_contact(contact, QUO_INTERNAL_COMPANY, inbound=True):
-                return contact
+        contact = sms_contact(phone, await find_contacts_by_phone(phone))
+        if contact and is_internal_sms_contact(contact, QUO_INTERNAL_COMPANY, inbound=True):
+            return contact
+        return None
+    except ValidationError as exc:
+        logfire.warn("ai_sms_event: blocked SMS identity", reason=str(exc))
         return None
     except Exception:
         logfire.exception("ai_sms_event: failed to verify contact", phone=phone)
@@ -687,7 +683,8 @@ async def _handle_ai_sms_event(event_data: dict) -> None:
         logfire.info("ai_sms_event: rate-limited", from_number=from_number)
         return
 
-    # Gate: verify sender is an internal contact
+    # Refresh once per event, including the other participants of a group.
+    require_current_contacts()
     contact = await _verify_internal_contact(from_number)
     if not contact:
         logfire.info(

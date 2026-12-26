@@ -28,11 +28,11 @@ The agent can read published team documents. Administrators sign in at
 | `scheduled_check_status` | During a scheduled inbox run, read prior scan and reply times, configured sources and recent delivery attempts. |
 
 For scheduled inbox checks, the application records progress from provider calls.
-The agent may also save a new Gmail draft and create a task from a verified
-source. A text or email, including an internal one, always requires review.
+Team-only texts and email, emergency calls, verified task work and routine
+internal events are automatic. Free-form external messages require review.
 Use the same `scheduled_item_key` (`purpose:source-id`) across checks for
 the same action, even when rewording it. Check for other attempts before
-approving. A different key can create a second request. See [scan progress
+sending. A different key can create a second delivery. See [scan progress
 and delivery](../triggers/README.md#scan-progress-and-delivery).
 
 The retired `workspace_*` tools are unavailable on Railway. Decline any
@@ -177,7 +177,7 @@ Routing for group sends (`resolve_group_sms_routing`):
 - **Mixed internal + external** → hard-blocked deterministically — a mixed group would expose internal team numbers to external recipients. Approval cannot override; a group is always all-internal or all-external.
 - **Cross-unit tenants** → hard-blocked deterministically (gate 5 above); approval cannot override.
 
-The connector uses the same recipient rules and chunk delivery. It requires a review card for every free-form text, including internal messages. Both clients refresh contacts when resuming an approval. The connector checks the reviewed contact and routing snapshot. An approved external send in chat cannot switch to the AI line.
+The connector uses the same recipient rules and chunk delivery. Both clients refresh the directory before sending, including when resuming an approval. Verified team-only texts and emails return immediate receipts. External messages require a review card. The connector checks the reviewed contact and routing snapshot. An approved external send in chat cannot switch to the AI line.
 
 To message multiple people *privately*, the agent calls `send_sms` once per recipient instead of passing a list.
 
@@ -281,14 +281,14 @@ One-time scheduled SMS and email delivery via APScheduler date trigger.
 | `schedule_sms` | Conditional | Schedule an SMS for future delivery. Same routing/gating as `send_sms`. |
 | `schedule_email` | Conditional | Schedule an email for future delivery. Same routing/gating as `send_email`. |
 | `list_scheduled_messages` | No | List pending scheduled messages (filters APScheduler jobs by prefix). |
-| `cancel_scheduled_message` | No | Cancel a pending scheduled message by job ID. |
+| `cancel_scheduled_message` | In scheduled checks | Cancel a pending scheduled message by job ID. |
 
 ### Architecture
 
-- **Routing resolved at schedule time** — `resolve_sms_routing()` / `resolve_email_routing()` runs when the tool is called, not when the message sends. Phone ID, mailbox, and approval are determined up front.
+- **Routing** — New jobs record the verified recipient class. The worker rechecks the class at delivery and verifies the Quo contact ID and sending line against fresh directory data. A mismatch stops delivery and signals the job error handler.
 - **Executor functions** (`_execute_scheduled_sms`, `_execute_scheduled_email`) run outside agent context at the scheduled time. They create fresh API clients/credentials.
 - **Job IDs** use `scheduled_sms_` / `scheduled_email_` prefixes to distinguish from system jobs.
-- **Scheduled inbox delivery** records the reviewed attempt as `queued` and passes its owner to the job. The worker claims it in Postgres before contacting the provider. A positive receipt changes the state to `accepted`. An interrupted send remains `uncertain` and requires reconciliation. Cancellation closes a queued hold.
+- **Scheduled inbox delivery** records the automatic or approved attempt as `queued` and passes its owner to the job. The worker claims it in Postgres before contacting the provider. A positive receipt changes the state to `accepted`. An interrupted send remains `uncertain` and requires reconciliation. Cancellation closes a queued hold.
 - **Late starts** — after a server problem, a message still goes out up to one hour late. Later than that, it is not sent, and the owner gets an email with its text.
 - **Timezone handling** — `send_at` is a naive datetime interpreted in the given `timezone` (default `America/New_York`).
 
@@ -298,7 +298,7 @@ One-time scheduled SMS and email delivery via APScheduler date trigger.
 |------|----------|-------------|
 | `trigger_escalation` | No | Trigger the Twilio Studio Flow escalation: an immediate phone call to the escalation contacts (Emilio + Peppino, resolved from the contacts DB) from the dedicated Twilio number that bypasses Do Not Disturb. Registered on the agent with the `emergency` prefix, so the model sees it as `emergency_trigger_escalation`. |
 
-Only a scheduled inbox check needs approval to call this tool. The
+All runs can dispatch an emergency immediately, including scheduled checks. The
 tool docstring carries strict use criteria (fires/floods/break-ins yes;
 lockouts/outages/drips no), the message is capped at 500 chars, and every call
 logs the conversation ID + message to Logfire. The underlying flow execution is
@@ -360,7 +360,12 @@ sentence added it was a table in nine runs of ten and an HTML list in the other.
 `save_email_draft` (the model sees `google_save_email_draft`) saves an email in
 Gmail Drafts through `gmail/service.save_draft`, for a person to review and send
 from Gmail. A new draft reaches nobody until a person sends it. A scheduled
-inbox check needs approval to replace an existing draft.
+inbox check can replace its own unchanged draft after comparing the current
+Gmail message ID with its last saved version in `scheduled_check_drafts`.
+This check consumes the version before replacing it, so a concurrent
+check must wait for review. Other drafts and human changes need review.
+Gmail offers no atomic compare-and-replace, so a simultaneous human edit
+between the final read and the save remains possible.
 
 | Case | Where the draft is saved |
 |------|--------------------------|

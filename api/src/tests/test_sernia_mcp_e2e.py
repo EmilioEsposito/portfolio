@@ -110,7 +110,7 @@ async def _sign_in(client):
     return client_id, token.json()
 
 
-async def _rpc(client, access, name=None, **arguments):
+async def _rpc(client, access, name=None, *, cards=True, **arguments):
     method = "tools/call" if name else "tools/list"
     meta = {
         "io.modelcontextprotocol/protocolVersion": VERSION,
@@ -121,6 +121,8 @@ async def _rpc(client, access, name=None, **arguments):
             }
         },
     }
+    if not cards:
+        meta["io.modelcontextprotocol/clientCapabilities"] = {}
     headers = {
         "Authorization": f"Bearer {access}",
         "Accept": "application/json, text/event-stream",
@@ -279,11 +281,31 @@ async def _worker(previous):
             assert not result.get("isError"), result["content"][0]["text"][:120]
             lookup.assert_awaited_once()
             await _shared_memory(client, access)
+
+            # A signed-in client without MCP Apps gets an immediate receipt for
+            # an internal email. The next external card must survive a restart.
+            send.assert_not_awaited()
+            send.side_effect = [SimpleNamespace(to=[USER], message_id="internal-mock")]
+            receipt = await _rpc(
+                client,
+                access,
+                "google_send_email",
+                cards=False,
+                to=[USER],
+                subject="internal",
+                body="Mock delivery",
+            )
+            assert not receipt.get("isError")
+            assert "internal-mock" in receipt["content"][0]["text"]
+            send.assert_awaited_once()
+            assert send.await_args.kwargs["to"] == [USER]
+            send.reset_mock()
+            send.side_effect = AssertionError("unexpected send")
             card = await _rpc(
                 client,
                 access,
                 "google_send_email",
-                to=["nobody@example.invalid"],
+                to=[USER, "nobody@example.invalid"],
                 subject="reject",
                 body="No delivery",
             )

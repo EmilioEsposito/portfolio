@@ -10,9 +10,9 @@ cards. The development service runs the same Python package standalone.
 
 Sernia AI can call [shared operations in memory](../../api/src/sernia_ai/tools/README.md#in-process-mcp-tools)
 inside the API process. That path has its own team identity and human review.
-The procedure below applies to HTTP clients. In particular, free-form email
-and SMS always require a [card](#approval-cards) on this surface. The fixed
-reminder tool has its own eligibility rules.
+For HTTP clients, verified internal messages send immediately. Free-form
+messages to anyone outside the team require an [approval card](#approval-cards).
+The fixed reminder tool has its own eligibility rules.
 
 ## Tools
 
@@ -40,7 +40,7 @@ The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that 
 | `quo_list_tasks`, `quo_get_task` | read | Find an existing Quo task and its TK ID |
 | `quo_create_task`, `quo_update_task` | write | Manage explicitly selected Quo tasks, including completion, assignment, due date, and conversation links. General task requests use ClickUp. |
 | `quo_delete_task` | **card** | Review the current task title and ID before deleting it. |
-| `quo_send_sms` | **card** | Returns Approve/Reject card. No send without click. |
+| `quo_send_sms` | conditional | Sends directly to verified internal contacts and all-internal groups. External texts need a card. Mixed groups are blocked. |
 
 ### Google Workspace
 
@@ -48,7 +48,7 @@ The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that 
 |------|------|-------|
 | `google_search_emails` | read | Gmail search syntax (`from:`, `subject:`, etc.) |
 | `google_read_email` | read | Full body + headers by message ID |
-| `google_send_email` | **card** | Returns Approve/Reject card. No send without click. |
+| `google_send_email` | conditional | Sends directly when every address is at the internal domain. Any external address requires a card for the whole email. |
 | `google_save_email_draft` | write | Saves an email in Gmail Drafts for a person to send; nothing is sent, so no card. A reply (`reply_to_message_id`) is saved in the thread it answers. `draft_id` replaces an earlier draft. Takes `cc` and `body_html`, which the send tool does not. |
 
 ### Rental listings
@@ -151,16 +151,27 @@ as the person who took the booking via Sernia MCP.
 SERNIA_MCP_DISABLE_AUTH=true uv run fastmcp dev apps src/sernia_mcp/dev_server.py
 ```
 
-Spawns an MCP server on :8000 and the FastMCP browser inspector on :8080. Choose `quo_delete_task` and enter `TKdemo` to preview the deletion card, choose `quo_send_sms` or `google_send_email` to preview a send, or choose `showing_book` or `showing_cancel` to preview a showing card. The harness mocks task lookups, deletions, sends and the showing API.
+Spawns an MCP server on :8000 and the FastMCP browser inspector on :8080. Choose `quo_delete_task` and enter `TKdemo` to preview the deletion card, choose `quo_send_sms` or `google_send_email` with external recipients to preview a send card, or choose `showing_book` or `showing_cancel` to preview a showing card. The harness mocks task lookups, deletions, sends and the showing API.
+
+For a mock direct send, use a number beginning with `+1555` or an email at
+the configured internal domain. These return a text receipt.
 
 ### Approval cards
 
-`tools/approvals.py` holds the SMS, email, internal Quo contact
+The server checks every recipient, even for clients that cannot draw cards.
+A text can go directly to a verified Quo team contact or an all-team group.
+Each number must resolve to an unambiguous internal contact. Mixed internal
+and external groups and cross-unit tenant groups are blocked. Email takes
+one bare address per list entry. Every domain must match
+`INTERNAL_EMAIL_DOMAIN` exactly for direct delivery. Internal sends return
+a receipt with no approval stored. The caller still needs authorization.
+
+`tools/approvals.py` holds the external SMS, external email, internal Quo contact
 and Quo task deletion cards, and
 `tools/showing_bookings.py` the booking and cancellation cards, on the same
 approval app:
 
-1. The model calls an entry tool (`quo_send_sms`). The request gets a random
+1. The model calls a tool for an action that needs review. The request gets a random
    single-use ID. The standalone service keeps it in memory and the embedded
    host keeps it in encrypted Postgres. The answer is a card.
 2. The person clicks Approve or Reject. The card calls a confirm tool
@@ -181,7 +192,7 @@ The confirm tools are marked `visibility: ["app"]`. A client that implements
 MCP Apps shows such a tool to the card and never to its model, and forwards a
 card's call only to a tool it was given in `tools/list`. So:
 
-| Client | Confirm tools | Entry tools |
+| Client | Confirm tools | When the action needs review |
 |---|---|---|
 | Declares the MCP Apps extension (Claude on the web, desktop, phone) | Listed | Queue the request and return the card |
 | Any other | Not listed | Refuse, and queue nothing |
@@ -433,7 +444,7 @@ apps/sernia_mcp/
 ## Out of scope (v1)
 
 - Feature parity with the Sernia AI agent (deliberately a smaller surface — `mass_text_tenants`, scheduling, Calendar, Drive, DB search, Python sandbox all live in `api/src/sernia_ai/` for now).
-- External SMS / email sending without a card, and an approval outside the chat that would hold for unattended clients (deferred — DB-backed queue).
+- External free-form SMS / email sending without a card, and an approval outside the chat that would hold for unattended clients (deferred — DB-backed queue).
 - Calendar / Drive **write** tools (deferred; read-only for now).
 - Per-user / per-tool authorization (today: email-domain allowlist gates *all* tools uniformly; per-tool roles or org-level scoping not modeled).
 
@@ -452,7 +463,7 @@ for active leases ending within 21 days. Check Quo history first and avoid
 duplicating it. This standalone service does not schedule reminders.
 Email uses `all@serniacapital.com`; SMS uses `QUO_SHARED_EXTERNAL_PHONE_ID`.
 No model-controlled wording, sender, attachments, or headers. The regular auth
-middleware applies; ordinary free-form sends retain their approval cards.
+middleware applies. External free-form sends retain their approval cards.
 `sernia_context` advertises the playbook, independent of writable workspace skills.
 
 The API and server both import [the fixed policy](src/sernia_mcp/core/message_templates.py).

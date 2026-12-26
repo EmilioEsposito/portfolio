@@ -40,3 +40,13 @@ class ScheduledAttempt(Base):
     call_id: Mapped[str] = mapped_column(String)
     state: Mapped[str] = mapped_column(String)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ScheduledDraft(Base):
+    """Only this exact Gmail version can be replaced without human review."""
+
+    __tablename__ = "scheduled_check_drafts"
+
+    mailbox: Mapped[str] = mapped_column(String, primary_key=True)
+    draft_id: Mapped[str] = mapped_column(String, primary_key=True)
+    message_id: Mapped[str] = mapped_column(String)

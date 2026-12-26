@@ -27,7 +27,7 @@ async def test_expected_tools_exposed():
         tools = {tool.name: tool for tool in await c.list_tools()}
         names = set(tools)
         for name in ("rental_listing_update", "showing_rules_update"):
-            assert "showing_booking_url" not in tools[name].inputSchema["properties"]
+            assert "showing_booking_url" not in tools[name].input_schema["properties"]
 
     expected_visible = {
         "sernia_context",
@@ -71,6 +71,11 @@ async def test_expected_tools_exposed():
     }
     missing = expected_visible - names
     assert not missing, f"Missing tools from /tools/list: {missing}"
+
+    # Only the server classifies recipients. A caller cannot declare team
+    # membership, set a route or pass an approval flag.
+    assert set(tools["quo_send_sms"].input_schema["properties"]) == {"to_phone", "message"}
+    assert set(tools["google_send_email"].input_schema["properties"]) == {"to", "subject", "body"}
 
     # Hidden backend tools must NOT appear in tools/list.
     assert "_confirm_create_quo_contact" not in names
