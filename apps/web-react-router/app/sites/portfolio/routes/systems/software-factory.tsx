@@ -264,10 +264,11 @@ export default function SoftwareFactoryPage() {
             OpenAI (Codex). A task can cost $8 at most, and each company stops at a monthly limit.
           </p>
           <p>
-            The worker can also test pages that need a sign-in. For that it uses one key, to a small test
-            app that only the factory uses, and it sees only a stand-in. The real key is added outside its
-            container, on the way to the test app. If a stranger’s text ever tricks the worker, the key
-            reaches only that app and its made-up user, and none of the accounts I develop with.
+            The worker can also test pages that need a sign-in. For that it has a key to a small test
+            app with one made-up user. The keys for its tests are in 1Password, apart from the ones I
+            develop with, and only the factory uses them. The worker sees only a stand-in for each. The real
+            key is added outside its container, on the way to the service it belongs to. If a stranger’s
+            text ever tricks the worker, these are the only keys it can misuse. The reviewer gets none.
           </p>
         </div>
       </Section>

@@ -49,6 +49,18 @@ differently.
 
   It opens only a few pages. To look at another one, sign in the way `team-signed-in.spec.ts` does. If
   that does not work, say so in the pull request and which page you could not check.
+- If your change affects what the app sends to its AI models or reads from them, also run the tests
+  that call a real model. `PORTFOLIO_OPENROUTER_API_KEY` holds a stand-in for a key that works in a
+  header to `openrouter.ai`. It has a small spending limit each month, so run them once or twice:
+
+  ```bash
+  uv run pytest -q -m live api/src/tests/test_openrouter_integration.py
+  ```
+
+  Never run `-m live` without this file name, because other live tests need real accounts. If OpenRouter
+  refuses the key or its limit is reached, say so in the pull request and go on.
+- You have no key for ClickUp, Quo, Twilio or Google. Test what uses them with made-up answers, as the
+  existing tests do, and name in the pull request what you could not try.
 - After your last edit, repeat them and run `CLAUDE_CODE_REMOTE=true scripts/check.sh`. It checks
   the areas that your change touches: formatting, the web app with its tests, and the connector with
   its tests. That takes up to three minutes.
