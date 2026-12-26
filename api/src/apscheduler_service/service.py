@@ -139,6 +139,22 @@ def get_scheduler() -> AsyncIOScheduler:
         return _scheduler
 
 
+async def stop_scheduler(scheduler: AsyncIOScheduler, *, timeout: float = 10) -> None:
+    """Shut down, and give the jobs this cancels ``timeout`` seconds to save their state.
+
+    APScheduler cancels running jobs without waiting. The event loop closes soon
+    after and cancels them again, in the middle of what they save.
+    """
+    running = [
+        job
+        for executor in scheduler._executors.values()
+        for job in getattr(executor, "_pending_futures", ())
+    ]
+    scheduler.shutdown(wait=False)
+    if running:
+        await asyncio.wait(running, timeout=timeout)
+
+
 # Jobs no longer registered whose rows may still be in the production job store.
 # Each is deleted by id once the scheduler has started, without loading it: its
 # function is gone, and APScheduler would log an error on loading it before

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import warnings
+from contextvars import ContextVar
 
 import logfire
 from logfire import LogfireLoggingHandler
 from logfire.sampling import TailSamplingSpanInfo
+from logfire.types import ExceptionCallbackHelper
 from opentelemetry import trace as otel_trace
 from opentelemetry.propagate import set_global_textmap
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -40,6 +43,16 @@ class _RuleBasedLoggingHandler(LogfireLoggingHandler):
                 record.levelname = logging.getLevelName(level)
                 break  # First match wins
         super().emit(record)
+
+
+# True inside work that makes up for a cancelled run by itself, so nobody has to act on one.
+cancellation_is_routine: ContextVar[bool] = ContextVar("cancellation_is_routine", default=False)
+
+
+def _lower_routine_cancellation(helper: ExceptionCallbackHelper) -> None:
+    """Every span that a cancellation passes through would otherwise be an error."""
+    if cancellation_is_routine.get() and isinstance(helper.exception, asyncio.CancelledError):
+        helper.level = "warning"
 
 
 def _drop_dbos_sqlalchemy_sys_traces(span_info: TailSamplingSpanInfo) -> float:
@@ -138,6 +151,7 @@ def ensure_logfire_configured(
             # at import time there ("You are not logged into Logfire").
             send_to_logfire="if-token-present",
             distributed_tracing=False,
+            advanced=logfire.AdvancedOptions(exception_callback=_lower_routine_cancellation),
             sampling=logfire.SamplingOptions(head=1.0, tail=_drop_dbos_sqlalchemy_sys_traces),
         )
 

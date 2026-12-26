@@ -28,6 +28,7 @@ Delivery rules, applied identically on every path:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -333,7 +334,8 @@ async def run_and_finalize(
 
     The non-streaming paths (SMS and background triggers) use this. A failed
     run is logged and never raises — these run as background tasks with no
-    caller to report to.
+    caller to report to. A cancelled run is saved like a failed one and stays
+    cancelled.
 
     Args:
         keep_failed_run: Save the partial conversation when the run crashes.
@@ -363,6 +365,16 @@ async def run_and_finalize(
                     metadata=metadata,
                 )
             return None
+        except asyncio.CancelledError:
+            # The server is shutting down. Show how far the run got; never replay it.
+            if keep_failed_run:
+                await save_failed_run(
+                    captured,
+                    conversation_id=conversation_id,
+                    clerk_user_id=clerk_user_id,
+                    metadata=metadata,
+                )
+            raise
 
     return await finalize_run(
         result,

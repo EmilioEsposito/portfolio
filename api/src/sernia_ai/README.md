@@ -351,6 +351,10 @@ partial scan or an uncertain send leaves the prior cursor intact. Delivery
 holds span runs and approval continuations. See [scan progress and
 delivery](triggers/README.md#scan-progress-and-delivery).
 
+A deploy cancels a running check. Shutdown waits up to ten seconds while the
+partial conversation is saved, and logs a warning. The next scheduled check
+covers the gap.
+
 For investigation, `checkpoints.py` attaches harness `StepPersistence` to
 scheduled runs. `PostgresStepStore` uses the `sernia_sweep` table prefix,
 records the conversation ID in metadata and retains up to two snapshots per

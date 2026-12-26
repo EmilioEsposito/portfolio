@@ -15,6 +15,7 @@ Falls back to DEFAULT_SCHEDULE_* constants in config.py when no DB row exists.
 
 from __future__ import annotations
 
+import asyncio
 from zoneinfo import ZoneInfo
 
 import logfire
@@ -30,6 +31,7 @@ from api.src.sernia_ai.config import (
 )
 from api.src.sernia_ai.triggers.background_agent_runner import run_agent_for_trigger
 from api.src.utils.automation import _IS_PRODUCTION
+from api.src.utils.logfire_config import cancellation_is_routine
 
 JOB_ID = "sernia_scheduled_checks"
 ET = ZoneInfo("America/New_York")
@@ -65,16 +67,26 @@ JOB_INFO = JobInfo(
 @scheduled_job
 async def run_scheduled_checks() -> None:
     logfire.info("scheduled_trigger: running scheduled checks")
-    await run_agent_for_trigger(
-        trigger_source="scheduled_check",
-        trigger_prompt=(
-            "Scheduled inbox check. Follow the scheduled-checks skill. "
-            "The system handles lease reviews and USPS reminders separately. "
-            "Never send or request those messages during this run, even on failure."
-        ),
-        trigger_metadata={"trigger_source": "scheduled_check", "trigger_type": "scheduled_check"},
-        rate_limit_key="scheduled_check",
-    )
+    with cancellation_is_routine.set(True):
+        try:
+            await run_agent_for_trigger(
+                trigger_source="scheduled_check",
+                trigger_prompt=(
+                    "Scheduled inbox check. Follow the scheduled-checks skill. "
+                    "The system handles lease reviews and USPS reminders separately. "
+                    "Never send or request those messages during this run, even on failure."
+                ),
+                trigger_metadata={
+                    "trigger_source": "scheduled_check",
+                    "trigger_type": "scheduled_check",
+                },
+                rate_limit_key="scheduled_check",
+            )
+        except asyncio.CancelledError:
+            # Only the scheduler's shutdown cancels a job, which every deploy does. The scan
+            # cursor did not move, so the next check reads from where the last full one ended.
+            # Raising would have APScheduler report a failed job.
+            logfire.warn("scheduled_trigger: check stopped by a server shutdown")
 
 
 # ---------------------------------------------------------------------------
