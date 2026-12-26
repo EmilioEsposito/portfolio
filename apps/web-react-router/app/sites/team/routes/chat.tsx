@@ -6,7 +6,7 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import { useAuth } from "@clerk/react-router";
 import { Button } from "~/components/ui/button";
-import { Textarea } from "~/components/ui/textarea";
+import { useIsMobile } from "~/hooks/use-mobile";
 import { useScrollToBottom } from "~/sites/team/hooks/use-scroll-to-bottom";
 import { NotificationsButton, TeamDeviceBanner } from "~/sites/team/components/team-device";
 import { ChatRunNotice } from "~/sites/team/components/chat-run-notice";
@@ -52,6 +52,10 @@ import {
   FilePreviewStrip,
 } from "~/sites/team/components/chat/file-attachment-area";
 import { FileMessageDisplay } from "~/sites/team/components/chat/file-message-display";
+import {
+  AboveMessageBox,
+  MessageBox,
+} from "~/sites/team/components/chat/message-box";
 import {
   SidebarProvider,
   SidebarInset,
@@ -1091,13 +1095,10 @@ function ChatView({
       ? !input.trim() || attachment.hasFiles
       : !input.trim() && (!attachment.hasFiles || !!pendingApproval || lead));
 
-  // Auto-resize textarea
-  useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-      textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
-    }
-  }, [input]);
+  // On a phone the suggestions step aside for a message being written, which
+  // needs the room; tapping one would send it and leave that message behind.
+  const isMobile = useIsMobile();
+  const hasDraft = input !== "" || attachment.hasFiles;
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -1705,36 +1706,44 @@ function ChatView({
           SMS conversation — reply via text message
         </div>
       ) : (
-        <div className="chat-composer shrink-0 flex mx-auto px-4 bg-background pt-3 md:pt-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:pb-[calc(1rem+env(safe-area-inset-bottom))] gap-2 w-full md:max-w-3xl border-t">
+        <div className="chat-composer min-h-0 flex mx-auto px-4 bg-background pt-3 md:pt-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:pb-[calc(1rem+env(safe-area-inset-bottom))] gap-2 w-full md:max-w-3xl border-t">
           {messages.length === 0 && !openedWithSend ? (
             <div className="flex flex-col gap-4 w-full">
-              <p className="text-sm text-muted-foreground text-center">
-                Try a suggestion or type your own request
-              </p>
-              <div className="grid sm:grid-cols-3 gap-2">
-                {suggestedPrompts.map((suggestion, idx) => (
-                  <Button
-                    key={idx}
-                    variant="ghost"
-                    type="button"
-                    onClick={() => handleSuggestedPrompt(suggestion.prompt)}
-                    disabled={
-                      status === "submitted" ||
-                      status === "streaming" ||
-                      isProcessingApproval ||
-                      hasUnresolvedResponse
-                    }
-                    className="text-left border rounded-xl px-4 py-3.5 text-sm h-auto justify-start"
-                  >
-                    {suggestion.title}
-                  </Button>
-                ))}
-              </div>
-              <FilePreviewStrip
-                files={attachment.files}
-                onRemove={attachment.removeFile}
-              />
-              <div className="flex gap-2 items-end">
+              <AboveMessageBox className="gap-4">
+                {!(isMobile && hasDraft) && (
+                  <>
+                    <p className="text-sm text-muted-foreground text-center">
+                      Try a suggestion or type your own request
+                    </p>
+                    <div className="grid sm:grid-cols-3 gap-2">
+                      {suggestedPrompts.map((suggestion, idx) => (
+                        <Button
+                          key={idx}
+                          variant="ghost"
+                          type="button"
+                          onClick={() =>
+                            handleSuggestedPrompt(suggestion.prompt)
+                          }
+                          disabled={
+                            status === "submitted" ||
+                            status === "streaming" ||
+                            isProcessingApproval ||
+                            hasUnresolvedResponse
+                          }
+                          className="text-left border rounded-xl px-4 py-3.5 text-sm h-auto justify-start"
+                        >
+                          {suggestion.title}
+                        </Button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                <FilePreviewStrip
+                  files={attachment.files}
+                  onRemove={attachment.removeFile}
+                />
+              </AboveMessageBox>
+              <div className="flex min-h-0 gap-2 items-end">
                 <FileAttachmentButton
                   onClick={attachment.openFilePicker}
                   disabled={
@@ -1744,9 +1753,8 @@ function ChatView({
                     hasUnresolvedResponse
                   }
                 />
-                <Textarea
+                <MessageBox
                   ref={textareaRef}
-                  autoComplete="off"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -1757,8 +1765,6 @@ function ChatView({
                   }}
                   onPaste={attachment.handlePaste}
                   placeholder="Ask Sernia AI anything..."
-                  className="min-h-0 max-h-[calc(75dvh)] overflow-hidden resize-none rounded-lg py-2 text-base md:text-sm bg-muted"
-                  rows={1}
                   disabled={
                     status === "submitted" ||
                     status === "streaming" ||
@@ -1770,6 +1776,8 @@ function ChatView({
                   type="button"
                   onClick={() => handleSubmit()}
                   size="icon"
+                  aria-label="Send message"
+                  title="Send message"
                   disabled={
                     (!input.trim() && !attachment.hasFiles) ||
                     status === "submitted" ||
@@ -1785,59 +1793,61 @@ function ChatView({
             </div>
           ) : (
             <div className="flex flex-col gap-2 w-full">
-              {lead ? (
-                <>
-                  {leadThreadId && (
-                    <p className="text-xs px-1">
-                      <Link
-                        to={leadThreadPath(leadThreadId)}
-                        className="font-medium underline underline-offset-2"
-                      >
-                        Open lead
-                      </Link>
-                      <span className="text-muted-foreground">
-                        : their emails, showings, booking link and every run of
-                        the lead agent.
-                      </span>
-                    </p>
-                  )}
-                  {handOffTo && (
+              <AboveMessageBox className="gap-2">
+                {lead ? (
+                  <>
+                    {leadThreadId && (
+                      <p className="text-xs px-1">
+                        <Link
+                          to={leadThreadPath(leadThreadId)}
+                          className="font-medium underline underline-offset-2"
+                        >
+                          Open lead
+                        </Link>
+                        <span className="text-muted-foreground">
+                          : their emails, showings, booking link and every run of
+                          the lead agent.
+                        </span>
+                      </p>
+                    )}
+                    {handOffTo && (
+                      <p className="text-xs text-muted-foreground px-1">
+                        This lead was handed to Sernia AI.{" "}
+                        <Link
+                          to={`/team/chat?id=${encodeURIComponent(handOffTo)}`}
+                          className="underline underline-offset-2"
+                        >
+                          Open that chat
+                        </Link>
+                      </p>
+                    )}
                     <p className="text-xs text-muted-foreground px-1">
-                      This lead was handed to Sernia AI.{" "}
-                      <Link
-                        to={`/team/chat?id=${encodeURIComponent(handOffTo)}`}
-                        className="underline underline-offset-2"
-                      >
-                        Open that chat
-                      </Link>
+                      A message here opens a new chat where Sernia AI takes this
+                      lead on.
                     </p>
-                  )}
-                  <p className="text-xs text-muted-foreground px-1">
-                    A message here opens a new chat where Sernia AI takes this
-                    lead on.
-                  </p>
-                  {handOffError && (
-                    <p role="alert" className="text-sm text-destructive px-1">
-                      {handOffError}
+                    {handOffError && (
+                      <p role="alert" className="text-sm text-destructive px-1">
+                        {handOffError}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  pendingApproval && (
+                    <p className="text-xs text-amber-700 dark:text-amber-400 px-1">
+                      {relayDraftId
+                        ? "Sending here declines this draft. Only the team sees your message. Ask for a new draft at any time."
+                        : <>Sending a message will deny the pending action
+                          {allPendingApprovals.length > 1 ? "s" : ""} — your text
+                          becomes the feedback the AI sees.</>}
                     </p>
-                  )}
-                </>
-              ) : (
-                pendingApproval && (
-                  <p className="text-xs text-amber-700 dark:text-amber-400 px-1">
-                    {relayDraftId
-                      ? "Sending here declines this draft. Only the team sees your message. Ask for a new draft at any time."
-                      : <>Sending a message will deny the pending action
-                        {allPendingApprovals.length > 1 ? "s" : ""} — your text
-                        becomes the feedback the AI sees.</>}
-                  </p>
-                )
-              )}
-              <FilePreviewStrip
-                files={attachment.files}
-                onRemove={attachment.removeFile}
-              />
-              <div className="flex gap-2 items-end">
+                  )
+                )}
+                <FilePreviewStrip
+                  files={attachment.files}
+                  onRemove={attachment.removeFile}
+                />
+              </AboveMessageBox>
+              <div className="flex min-h-0 gap-2 items-end">
                 <FileAttachmentButton
                   onClick={attachment.openFilePicker}
                   disabled={
@@ -1849,9 +1859,8 @@ function ChatView({
                     hasUnresolvedResponse
                   }
                 />
-                <Textarea
+                <MessageBox
                   ref={textareaRef}
-                  autoComplete="off"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -1875,8 +1884,6 @@ function ChatView({
                           ? "Type feedback to deny pending action… or use the Approve/Deny buttons above."
                           : "Ask Sernia AI anything..."
                   }
-                  className="min-h-0 max-h-[calc(75dvh)] overflow-hidden resize-none rounded-lg py-2 text-base md:text-sm bg-muted"
-                  rows={1}
                   disabled={composerDisabled}
                 />
                 {pendingRequestMarker || serverRun?.status === "running" ? (
