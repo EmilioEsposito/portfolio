@@ -17,12 +17,13 @@ What the factory has to know about this repository is here:
 | [prepare.sh](prepare.sh) | Which certificates a job may trust |
 | [CODEOWNERS](../CODEOWNERS) | Which files the bots may change without the owner |
 
-Three workflows start it: [every day](../workflows/dependency_factory.yml) for updates,
-[twice a day](../workflows/logfire_investigate.yml) for errors, and
+Four workflows start it: [every day](../workflows/dependency_factory.yml) for updates,
+[twice a day](../workflows/logfire_investigate.yml) for errors,
+[one for the label](../workflows/issue_task.yml) `factory` on an issue, and
 [one for each task](../workflows/factory_agent.yml) of the agents. They run the newest
 code on the factory's `main`, so a change there works here from the next run on. If one breaks
 something, revert it there. To stay on an older version meanwhile, put its commit after the `@` in
-all three.
+all four.
 
 ## Only in this repository
 
@@ -44,6 +45,7 @@ all three.
 
 | To | Do this |
 | --- | --- |
+| Give the agents one of your issues | Put the label `factory` on it. [Only your own issues count](https://github.com/EmilioEsposito/software-factory/blob/main/docs/issue_task.md) |
 | Stop routine updates | `gh workflow disable dependency_factory.yml` |
 | Stop the agents | `gh variable delete FACTORY_AGENTS` |
 | Stop both | `gh variable delete REVIEWER_APP_CLIENT_ID` |

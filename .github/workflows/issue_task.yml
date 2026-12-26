@@ -1,0 +1,20 @@
+name: Issue task
+
+# Gives an issue to the factory's agents once the owner puts the label `factory` on it:
+# https://github.com/EmilioEsposito/software-factory/blob/main/docs/issue_task.md
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+# A run on main could otherwise write the cache that Tests reads. `permissions` does not cover it.
+cache-mode: none
+
+jobs:
+  factory:
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    uses: EmilioEsposito/software-factory/.github/workflows/issue_task.yml@main
