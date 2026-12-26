@@ -18,6 +18,8 @@ reviewer = "codex"
 # The container has older versions of Node and Python than this repository needs. uv gets Python from
 # the second one.
 allowed_hosts = ["nodejs.org", "releases.astral.sh"]
+# The key of the Clerk app "Portfolio Factory", which nothing else uses. The second host is that app's.
+worker_keys = { CLERK_SECRET_KEY = ["api.clerk.com", "warm-pheasant-1795.clerk.accounts.dev"] }
 # These packages decide who gets in, what waits for an approval, or what is sent to people.
 owner_packages = [
     "clerk", "auth(?!or)", "jose", "jwt", "cookie", "cryptography", "itsdangerous", "fastapi",
