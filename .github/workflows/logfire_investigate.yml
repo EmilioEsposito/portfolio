@@ -30,7 +30,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-    uses: EmilioEsposito/software-factory/.github/workflows/logfire_investigate.yml@6cfcfa27586a857d5a2d46b72053379a3ede4dfd
+    uses: EmilioEsposito/software-factory/.github/workflows/logfire_investigate.yml@c9dc7cded3ccbd7effffcea6954a828a58606499
     with:
       dry_run: ${{ inputs.dry_run || false }}
     secrets:
