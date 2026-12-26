@@ -250,6 +250,8 @@ async def test_a_call_with_unreadable_arguments_opens_but_cannot_be_approved(
             response = await client.get(f"{PREFIXES[0]}/conversation/{cid}{suffix}")
             assert response.status_code == 200
             assert response.json()["pending"] == pending
+        # The message has it in PydanticAI's wrapper, which the chat's cards take off.
+        assert response.json()["messages"][-1]["parts"][0]["input"] == {"INVALID_JSON": stored}
     finally:
         async with AsyncSessionFactory() as session:
             await session.execute(delete(AgentConversation).where(AgentConversation.id == cid))

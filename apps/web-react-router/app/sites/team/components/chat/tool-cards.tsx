@@ -49,6 +49,30 @@ export function convertAllPendingFromApi(
   }));
 }
 
+/**
+ * The stored text of a call's arguments when they are not a JSON object, or
+ * null when they can be read. The pending list has that text as it is. In a
+ * chat message PydanticAI wraps it, as `{ INVALID_JSON: text }`.
+ */
+function unreadableArgs(args: unknown): string | null {
+  if (typeof args === "string") return args;
+  if (!args || typeof args !== "object" || Object.keys(args).length !== 1) return null;
+  const text = (args as Record<string, unknown>).INVALID_JSON;
+  return typeof text === "string" ? text : null;
+}
+
+/** Arguments nobody can read, exactly as stored, in place of what a card says about a call. */
+function StoredArgs({ text }: { text: string }) {
+  return (
+    <div className="space-y-1 text-sm">
+      <p className="text-xs text-muted-foreground">
+        This call&rsquo;s arguments could not be read. Their stored text:
+      </p>
+      <pre className="max-h-56 overflow-auto rounded border bg-muted/50 p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</pre>
+    </div>
+  );
+}
+
 /** Decision state for a single pending approval */
 interface ApprovalItemDecision extends MessageEdit {
   approved: boolean | null; // null = undecided
@@ -99,6 +123,7 @@ export async function submitApprovalDecisions(params: {
 /** Get a short summary for a tool call (e.g., recipient for emails/sms) */
 function getToolSummary(p: PendingApproval): string {
   if (p.toolName === "agent_share") return relayAction(p.args);
+  if (unreadableArgs(p.args) !== null) return p.toolName;
   if (p.toolName === "quo_create_contact") {
     return [p.args.first_name, p.args.last_name].filter(Boolean).join(" ");
   }
@@ -175,7 +200,8 @@ export function ToolApprovalCard({
   const pendingList = allPending && allPending.length > 0 ? allPending : [pending];
   const hasMultiple = pendingList.length > 1;
   const hasRetired = pendingList.some((item) => item.toolName.startsWith("workspace_"));
-  const agentReview = !hasMultiple && pending.toolName === "agent_share";
+  const agentReview =
+    !hasMultiple && pending.toolName === "agent_share" && unreadableArgs(pending.args) === null;
   const createContact = !hasMultiple && pending.toolName === "quo_create_contact";
   const updateContact = !hasMultiple && pending.toolName === "quo_update_contact";
   const approvedLabel = agentReview
@@ -289,7 +315,7 @@ export function ToolApprovalCard({
           {pendingList.map((item) => (
             <details key={item.toolCallId}>
               <summary className="cursor-pointer">View requested change</summary>
-              <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(item.args, null, 2)}</pre>
+              <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all text-xs">{unreadableArgs(item.args) ?? JSON.stringify(item.args, null, 2)}</pre>
             </details>
           ))}
           <Button size="sm" variant="outline" disabled={isDisabled} onClick={() => submitDecisions(
@@ -444,11 +470,13 @@ function LeadNeedsPersonCard({
           const notes: string[] = Array.isArray(item.args?.team_notes)
             ? item.args.team_notes
             : [];
+          const unreadable = unreadableArgs(item.args);
           return (
             <div
               key={item.toolCallId}
               className="rounded-lg border bg-background px-3 py-2 space-y-2 text-sm"
             >
+              {unreadable !== null && <StoredArgs text={unreadable} />}
               {item.args?.question && (
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {item.args.question}
@@ -512,6 +540,7 @@ function ApprovalItem({
   disabled: boolean;
   showIndex: boolean;
 }) {
+  const unreadable = unreadableArgs(item.args);
   const { value: msgValue } = messageFromArgs(item.args);
   const hasMessageArg = msgValue !== "";
   // An email with an HTML body is shown and edited as that HTML.
@@ -565,7 +594,7 @@ function ApprovalItem({
         )}
       </button>
 
-      {(item.toolName === "quo_create_contact" || item.toolName === "quo_update_contact") && (
+      {unreadable === null && (item.toolName === "quo_create_contact" || item.toolName === "quo_update_contact") && (
         <div className="space-y-1 px-3 pb-2 text-sm [overflow-wrap:anywhere]">
           <p className="font-medium">If the company is internal, every number on this contact may gain access to Sernia AI by SMS.</p>
           {item.toolName === "quo_update_contact" && <p>Contact ID · {item.args.id}</p>}
@@ -587,7 +616,7 @@ function ApprovalItem({
       {/* Expanded content */}
       {isExpanded && (
         <div className="px-3 pb-3 pt-2 space-y-2 border-t">
-          {item.toolName === "agent_share" && (
+          {unreadable === null && item.toolName === "agent_share" && (
             <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
               <p className="text-xs text-muted-foreground">
                 {item.args.relay_delivery === "quiet"
@@ -685,7 +714,9 @@ function ApprovalItem({
           )}
 
           {/* Full args */}
-          {item.toolName === "agent_share" ? (
+          {unreadable !== null ? (
+            <StoredArgs text={unreadable} />
+          ) : item.toolName === "agent_share" ? (
             <details className="text-xs text-muted-foreground">
               <summary className="cursor-pointer">Technical details</summary>
               <pre className="mt-2 whitespace-pre-wrap break-all">{JSON.stringify(
@@ -843,9 +874,7 @@ export function ToolResultCard({
     : result;
 
   const inputText = args != null
-    ? typeof args === "string"
-      ? args
-      : JSON.stringify(args, null, 2)
+    ? unreadableArgs(args) ?? JSON.stringify(args, null, 2)
     : "(no input)";
 
   const card = (
