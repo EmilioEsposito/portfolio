@@ -39,6 +39,18 @@ def test_all_parts_follow_the_factorys_main():
         assert job["uses"] == f"{shared}@main"
 
 
+def test_a_label_gives_an_issue_to_the_agents():
+    config = workflow("issue_task")
+    # Not on a comment or an edit, which others can make. The factory checks who wrote the issue.
+    assert config["on"] == {"issues": {"types": ["labeled"]}}
+    assert config["permissions"] == {} and config["cache-mode"] == "none"
+    (job,) = config["jobs"].values()
+    assert job == {
+        "permissions": {"actions": "write", "contents": "read", "issues": "write"},
+        "uses": "EmilioEsposito/software-factory/.github/workflows/issue_task.yml@main",
+    }
+
+
 def test_the_agents_get_one_task_after_the_other():
     config = workflow("factory_agent")
     assert set(config["on"]) == {"workflow_dispatch"}
