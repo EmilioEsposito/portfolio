@@ -5,7 +5,7 @@ Two kinds of client are used throughout:
   * a card client declares the MCP Apps extension, as Claude does. It is given
     the confirm tools, so it can forward a card's button press to them;
   * a plain client does not. For it the confirm tools do not exist and the
-    entry tools refuse, because nobody could click.
+    entry tools refuse actions needing a card. Internal messages send immediately.
 
 Covers:
 
@@ -135,19 +135,19 @@ def _action(card, decision: str) -> dict:
 ROUTING = SmsRouting(
     contact_id="x",
     contact_name="Alice",
-    is_internal=True,
+    is_internal=False,
     from_phone_id="y",
-    line_name="Sernia AI",
+    line_name="Sernia Capital Team",
 )
 SMS_SENT = SmsResult(
     to_phone="+15551230000",
     contact_name="Alice",
-    line_name="Sernia AI",
+    line_name="Sernia Capital Team",
     parts_sent=1,
     message_chars=5,
 )
 EMAIL_SENT = EmailSendResult(
-    to=["ok@serniacapital.com"],
+    to=["outside@example.test"],
     subject="s",
     from_address="pat@serniacapital.com",
     message_id="TEST_ONLY",
@@ -165,9 +165,9 @@ def upstream(monkeypatch):
             return_value=GroupSmsRouting(
                 phones=["+15551230000", "+15551230001"],
                 recipient_names=["Alice", "Bob"],
-                all_internal=True,
+                all_internal=False,
                 from_phone_id="y",
-                line_name="Sernia AI",
+                line_name="Sernia Capital Team",
             )
         ),
     )
@@ -223,7 +223,7 @@ CARDS = {
     ),
     "email": (
         "google_send_email",
-        {"to": ["ok@serniacapital.com"], "subject": "s", "body": "b"},
+        {"to": ["outside@example.test"], "subject": "s", "body": "b"},
     ),
     "contact": (
         "quo_create_contact",
@@ -623,7 +623,7 @@ class TestEntryToolsQueueARequest:
         assert request["to_phone"] == "+15551230000"
         assert request["message"] == "hello"
         assert request["contact_name"] == "Alice"
-        assert request["is_internal"] is True
+        assert request["is_internal"] is False
         assert "created_at" in request
         card = result.structured_content
         assert card and "$prefab" in card and "view" in card
@@ -643,7 +643,7 @@ class TestEntryToolsQueueARequest:
 
         (request,) = approvals._PENDING.values()
         assert request["type"] == "email"
-        assert request["all_internal"] is True
+        assert request["all_internal"] is False
         assert result.structured_content and "$prefab" in result.structured_content
 
 
@@ -728,3 +728,116 @@ async def test_approval_cannot_change_the_reviewed_sms_route(
         await card_client.call_tool(action["tool"], action["arguments"])
     upstream[kind].assert_not_awaited()
     assert clear == [True]
+
+
+@pytest.fixture
+def internal(upstream):
+    """Verified internal destinations. Only the directory and domain confer that status."""
+    for kind, resolve, field in (
+        ("sms", approvals.resolve_sms_routing_core, "is_internal"),
+        ("group", approvals.resolve_group_sms_routing_core, "all_internal"),
+    ):
+        resolve.return_value = resolve.return_value.model_copy(
+            update={field: True, "from_phone_id": "internal", "line_name": "Sernia AI"}
+        )
+        upstream[kind].return_value = SMS_SENT.model_copy(update={"line_name": "Sernia AI"})
+    to = ["team+ops@serniacapital.com", "staff@SERNIAcapital.com"]
+    upstream["email"].return_value = EMAIL_SENT.model_copy(update={"to": to})
+    return {
+        "sms": CARDS["sms"],
+        "group": CARDS["group"],
+        "email": ("google_send_email", {"to": to, "subject": "s", "body": "b"}),
+    }
+
+
+@pytest.mark.parametrize("kind", ["sms", "group", "email"])
+async def test_internal_without_ui_sends_once_on_the_verified_route(
+    plain_client, upstream, internal, kind
+):
+    tool, args = internal[kind]
+    result = await plain_client.call_tool(tool, args)
+    assert "sent to" in result.content[0].text
+    assert not list(_buttons(result.structured_content))
+    assert not approvals._PENDING
+    if kind == "email":
+        upstream[kind].assert_awaited_once_with(
+            **args, user_email=approvals.resolve_user_email_for_request()
+        )
+    else:
+        resolve = (
+            approvals.resolve_group_sms_routing_core
+            if kind == "group"
+            else approvals.resolve_sms_routing_core
+        )
+        resolve.assert_awaited_once_with(args["to_phone"])
+        upstream[kind].assert_awaited_once_with(
+            args["to_phone"], args["message"], routing=resolve.return_value
+        )
+
+
+@pytest.mark.parametrize("kind", ["sms", "group", "email"])
+async def test_internal_card_client_still_needs_identity_but_no_storage(
+    card_client, upstream, internal, monkeypatch, kind
+):
+    storage = AsyncMock()
+    monkeypatch.setattr(approvals.persistence, "approval_store", storage)
+    token = SimpleNamespace(claims={"email": "owner@serniacapital.com"})
+    monkeypatch.setattr(approvals, "get_access_token", lambda: token)
+    with pytest.raises(ToolError, match="Sign in"):
+        await card_client.call_tool(*internal[kind])
+    upstream[kind].assert_not_awaited()
+
+    token.claims["sub"] = "user_1"
+    result = await card_client.call_tool(*internal[kind])
+    assert "sent to" in result.content[0].text
+    assert not list(_buttons(result.structured_content))
+    upstream[kind].assert_awaited_once()
+    storage.put.assert_not_awaited()
+    assert not approvals._PENDING
+
+
+async def test_direct_send_reports_partial_delivery_without_retry(card_client, upstream, internal):
+    upstream["sms"].side_effect = ExternalServiceError("failed on part 2")
+    with pytest.raises(ToolError, match="Read the thread before sending again"):
+        await card_client.call_tool(
+            "quo_send_sms", {"to_phone": "+15551230000", "message": "a" * 600}
+        )
+    upstream["sms"].assert_awaited_once()
+    assert not approvals._PENDING
+
+
+async def test_direct_email_missing_receipt_does_not_retry_or_queue(
+    card_client, upstream, internal
+):
+    sent = upstream["email"]
+    sent.return_value = sent.return_value.model_copy(update={"message_id": None})
+    with pytest.raises(ToolError, match="Check Sent before sending again"):
+        await card_client.call_tool(*internal["email"])
+    sent.assert_awaited_once()
+    assert not approvals._PENDING
+
+
+async def test_mixed_email_keeps_the_whole_message_on_one_card(card_client, upstream):
+    to = ["staff@serniacapital.com", "outside@example.test"]
+    await card_client.call_tool("google_send_email", {"to": to, "subject": "hello", "body": "test"})
+    (pending,) = approvals._PENDING.values()
+    assert pending["to"] == to and not pending["all_internal"]
+    upstream["email"].assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("to", "subject"),
+    [
+        ([], "empty"),
+        (["outside@example.test,staff@serniacapital.com"], "joined recipients"),
+        (["staff@serniacapital.com\r\nBcc: outside@example.test"], "malformed"),
+        (["staff@serniacapital.com"], "hello\nBcc: outside@example.test"),
+    ],
+)
+async def test_invalid_email_headers_never_send_or_queue(card_client, upstream, to, subject):
+    with pytest.raises(ToolError, match=r"email address|empty|single line"):
+        await card_client.call_tool(
+            "google_send_email", {"to": to, "subject": subject, "body": "test"}
+        )
+    upstream["email"].assert_not_awaited()
+    assert not approvals._PENDING

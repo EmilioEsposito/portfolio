@@ -10,10 +10,13 @@ from collections.abc import Callable
 import httpx
 import logfire
 
+from sernia_mcp.core.quo.recipients import sms_contact
+
 _CONTACT_CACHE_TTL = 300  # 5 minutes
 _contact_cache: list[dict] = []
 _cache_ts: float = float("-inf")
 _cache_generation = 0
+_minimum_fetch_time = float("-inf")
 _refresh_lock = asyncio.Lock()
 
 
@@ -37,6 +40,17 @@ def build_quo_client() -> httpx.AsyncClient:
     )
 
 
+def require_current_contacts() -> None:
+    """The next lookup must use a directory fetched after this point.
+
+    SMS gates cannot rely on the read cache. A Quo user or another worker
+    can change a number without invalidating this process's cache. Unlike a
+    mutation, a new reader shouldn't force in-flight lookups to restart.
+    """
+    global _minimum_fetch_time
+    _minimum_fetch_time = time.monotonic()
+
+
 async def get_all_contacts(
     client: httpx.AsyncClient | None = None,
     *,
@@ -55,7 +69,9 @@ async def get_all_contacts(
             resp = await c.get("/v1/contacts", params=params)
             resp.raise_for_status()
             data = resp.json()
-            contacts.extend(data.get("data", []))
+            if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+                raise httpx.TransportError("Incomplete Quo contact page. Try again.")
+            contacts.extend(data["data"])
             page_token = data.get("nextPageToken")
             if not page_token:
                 break
@@ -64,10 +80,15 @@ async def get_all_contacts(
     # A write on either surface can invalidate the cache in the middle of
     # pagination. Never publish that stale snapshot for SMS recipient routing.
     async with _refresh_lock:
-        if _contact_cache and time.monotonic() - _cache_ts < _CONTACT_CACHE_TTL:
+        if (
+            _contact_cache
+            and _cache_ts >= _minimum_fetch_time
+            and time.monotonic() - _cache_ts < _CONTACT_CACHE_TTL
+        ):
             return _contact_cache
         for _ in range(3):
             generation = _cache_generation
+            started = time.monotonic()
             if client is not None:
                 all_contacts = await _fetch(client)
             else:
@@ -76,7 +97,7 @@ async def get_all_contacts(
 
             if generation == _cache_generation:
                 _contact_cache = all_contacts
-                _cache_ts = time.monotonic()
+                _cache_ts = started
                 logfire.info("openphone contact cache refreshed", count=len(all_contacts))
                 return all_contacts
         raise httpx.TransportError("Quo contacts changed repeatedly during lookup. Try again.")
@@ -113,6 +134,5 @@ async def find_contact_by_phone(
     phone: str,
     client: httpx.AsyncClient | None = None,
 ) -> dict | None:
-    """First contact matching ``phone``, or None."""
-    matches = await find_contacts_by_phone(phone, client)
-    return matches[0] if matches else None
+    """Resolve a contact for SMS without choosing among conflicting team records."""
+    return sms_contact(phone, await find_contacts_by_phone(phone, client))

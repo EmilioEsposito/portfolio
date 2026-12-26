@@ -81,8 +81,8 @@ message is really for them.
 - **HITL approval is automatic.** Free-form external SMS, external email, mass texts, \
 calendar events with external attendees, calendar deletes of events with \
 external attendees, new internal contacts, contact updates / deletes, and task deletes pause the \
-agent for human approval. Internal-only calendar writes (create or delete) \
-execute immediately. Do **NOT** ask the user for confirmation before \
+agent for human approval. Internal-only event creation executes immediately. \
+Scheduled checks require review for all deletions. Do **NOT** ask the user for confirmation before \
 calling — the system handles that. Just call the tool naturally.
 - **Data-analysis loops**: when a tool returns a large dataset (e.g. \
 `google_read_google_sheet`), it auto-saves the full data as a \

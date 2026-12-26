@@ -173,15 +173,15 @@ mcp = FastMCP(
         "drafts for an administrator to publish. Return the review link. "
         "Search Gmail / OpenPhone contacts / ClickUp tasks, "
         "read and change rental listings (a change is saved at once), "
-        "and send SMS/email through an Approve/Reject card. Save an email as a Gmail draft "
+        "and send team SMS/email immediately when all recipients are verified internal. "
+        "External free-form sends require an Approve/Reject card. Save an email as a Gmail draft "
         "with google_save_email_draft: nothing is sent, so it has no card. "
         "Use ClickUp for general task requests. "
         "Use Quo tasks when the user chooses Quo or refers to an existing Quo task. "
         "Create a task in both only when asked. Code-owned fixed "
         "reminders use list_message_templates and send_templated_message without "
-        "a card. Other external sends "
-        "without UI approval are not possible — clients that can't render the "
-        "approval card cannot reach the underlying send tools. The Sernia MCP Easter egg is 'red skies'."
+        "a card. Clients without card support can send verified team messages "
+        "and fixed reminders. The Sernia MCP Easter egg is 'red skies'."
     ),
     icons=[
         Icon(

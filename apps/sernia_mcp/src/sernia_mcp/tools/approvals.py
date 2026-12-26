@@ -1,5 +1,8 @@
 """Approve / Reject cards for actions that reach people outside the team or cannot be undone.
 
+Messages to verified team recipients return a receipt immediately. Only
+external messages use a card, including emails with a mixed audience.
+
 How a card works:
 
   1. The model calls an entry tool (``quo_send_sms``). The tool checks the
@@ -16,8 +19,8 @@ such a tool to the card and never to the model. A client can only forward a
 card's call to a tool it was given in ``tools/list``, so the confirm tools
 have to be listed. They are listed for the clients that declare the MCP Apps
 extension, which is how a client says it draws cards and honours that
-marking. Every other client is not told they exist, and the entry tools
-refuse it before anything is queued, because nobody could click.
+marking. Every other client is not told they exist. When a card is needed
+the entry tools refuse it before anything is queued, because nobody could click.
 
 A confirm tool does nothing without a request an entry tool queued: it needs
 that request's random id, which only the card holds, and the same signed-in
@@ -50,7 +53,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 
 import logfire
 from fastmcp import FastMCPApp
@@ -80,6 +83,7 @@ from sernia_mcp.clients.quo import invalidate_contact_cache
 from sernia_mcp.config import INTERNAL_EMAIL_DOMAIN, QUO_INTERNAL_COMPANY, local_auth_bypass_enabled
 from sernia_mcp.core.errors import CoreError, NotFoundError, ValidationError
 from sernia_mcp.core.google.gmail import send_email_core
+from sernia_mcp.core.google.recipients import all_internal_emails, validate_recipients
 from sernia_mcp.core.quo import tasks
 from sernia_mcp.core.quo.contact_writes import (
     CustomField,
@@ -95,6 +99,7 @@ from sernia_mcp.core.quo.send_sms import (
     send_group_sms_core,
     send_sms_core,
 )
+from sernia_mcp.core.types import SmsResult
 from sernia_mcp.identity import resolve_user_email_for_request
 from sernia_mcp.tools.quo import task_client
 
@@ -146,7 +151,7 @@ def _require_cards(doing: str) -> None:
 
 
 def _signed_in_user() -> str:
-    """Bind durable cards to both the Clerk account and its signed-in email."""
+    """Check caller identity, binding durable cards to the Clerk account and email."""
     token = get_access_token()
     if token is None and persistence.approval_store is None and local_auth_bypass_enabled():
         return "local"
@@ -159,7 +164,7 @@ def _signed_in_user() -> str:
         subject = claims.get("sub")
         if isinstance(subject, str) and subject.strip():
             return f"{subject}:{address}"
-    raise ToolError("Sign in to ask for or decide an approval.")
+    raise ToolError("Sign in to send messages or use approvals.")
 
 
 async def _queue(kind: str, **request: object) -> str:
@@ -275,13 +280,12 @@ def _decision_buttons(
 
 
 @approvals_app.ui()
-async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
+async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp | str:
     """Send an SMS to one Quo contact, or a GROUP text to 2-10 contacts.
 
-    Returns an Approve / Reject card — the SMS is NOT sent until the user
-    clicks Approve in the card. Only MCP clients that can show the card
-    (Claude on the web, desktop or phone) can send; any other client is
-    refused and nothing is queued.
+    Sends immediately when Quo verifies every recipient as internal. The
+    receipt means the text was sent. External texts require the user to
+    click Approve on a card. Clients without cards can send internally only.
 
     **Group texts**: pass a list of 2-10 phone numbers to start ONE shared
     thread — all recipients see the message and each other's replies (and
@@ -298,10 +302,12 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             or a list of 2-10 numbers for a group text (one shared thread).
         message: SMS body (max 1000 chars; auto-split above 500).
     """
-    _require_cards("Sending a text")
+    _signed_in_user()
     if isinstance(to_phone, list) and len(to_phone) == 1:
         to_phone = to_phone[0]
 
+    if not message.strip():
+        raise ToolError("message is empty")
     if len(message) > 1000:
         raise ToolError(f"message is {len(message)} chars, max 1000")
 
@@ -312,6 +318,11 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             raise ToolError(str(e)) from e
         except CoreError as e:
             raise ToolError(f"quo_send_sms failed: {e}") from e
+        if group.all_internal:
+            return await _deliver_sms(
+                send_group_sms_core(group.phones, message, routing=group), message, group=True
+            )
+        _require_cards("Sending a text")
         pending_id = await _queue(
             "sms",
             group=True,
@@ -326,7 +337,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             for name, phone in zip(group.recipient_names, group.phones, strict=True)
         )
         to_line = f"**To (one shared thread):** {recipients}"
-        internal, line_name, done = group.all_internal, group.line_name, "Group SMS sent"
+        line_name, done = group.line_name, "Group SMS sent"
     else:
         try:
             routing = await resolve_sms_routing_core(to_phone)
@@ -334,6 +345,9 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
             raise ToolError(str(e)) from e
         except CoreError as e:
             raise ToolError(f"quo_send_sms failed: {e}") from e
+        if routing.is_internal:
+            return await _deliver_sms(send_sms_core(to_phone, message, routing=routing), message)
+        _require_cards("Sending a text")
         pending_id = await _queue(
             "sms",
             to_phone=to_phone,
@@ -344,7 +358,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
         )
         title = f"Send SMS to {routing.contact_name or to_phone}?"
         to_line = f"**To:** {routing.contact_name or '(no name)'} — {to_phone}"
-        internal, line_name, done = routing.is_internal, routing.line_name, "SMS sent"
+        line_name, done = routing.line_name, "SMS sent"
 
     with Card(css_class="max-w-xl") as view:
         with CardHeader():
@@ -352,7 +366,7 @@ async def quo_send_sms(to_phone: str | list[str], message: str) -> PrefabApp:
         with CardContent():
             with Column(gap=3):
                 Text(to_line)
-                Text(f"**Routing:** {'INTERNAL' if internal else 'EXTERNAL'} line ({line_name})")
+                Text(f"**Routing:** EXTERNAL line ({line_name})")
                 Heading("Message", level=4)
                 Text(message)
         with CardFooter():
@@ -389,22 +403,31 @@ async def _confirm_send_sms(pending_id: str, decision: str) -> str:
                 current = await resolve_group_sms_routing_core(phones)
                 if current.model_dump(mode="json") != route:
                     raise ToolError("The SMS group or line changed. Review a new card.")
-                result = await send_group_sms_core(phones, request["message"], routing=current)
+                delivery = send_group_sms_core(phones, request["message"], routing=current)
             else:
-                result = await send_group_sms_core(phones, request["message"])
+                delivery = send_group_sms_core(phones, request["message"])
         else:
             phone = request["to_phone"]
             if route:
                 single = await resolve_sms_routing_core(phone)
                 if single.model_dump(mode="json") != route:
                     raise ToolError("The SMS contact or line changed. Review a new card.")
-                result = await send_sms_core(phone, request["message"], routing=single)
+                delivery = send_sms_core(phone, request["message"], routing=single)
             else:
-                result = await send_sms_core(phone, request["message"])
+                delivery = send_sms_core(phone, request["message"])
+    except CoreError as e:
+        raise ToolError(f"The send failed: {e}") from e
+    return await _deliver_sms(delivery, request["message"], group=is_group)
+
+
+async def _deliver_sms(delivery: Awaitable[SmsResult], message: str, *, group: bool = False) -> str:
+    """Send once and return the same receipt for internal and approved external texts."""
+    try:
+        result = await delivery
     except CoreError as e:
         # A long text goes out in parts, and the parts before the one that
         # failed were delivered. Say so, or a second try sends them twice.
-        in_parts = len(request["message"]) > SMS_SPLIT_THRESHOLD
+        in_parts = len(message) > SMS_SPLIT_THRESHOLD
         raise ToolError(
             f"The send failed: {e}"
             + (
@@ -414,7 +437,7 @@ async def _confirm_send_sms(pending_id: str, decision: str) -> str:
                 else ""
             )
         ) from e
-    kind = "Group SMS (one shared thread)" if is_group else "SMS"
+    kind = "Group SMS (one shared thread)" if group else "SMS"
     return (
         f"{kind} sent to {result.contact_name or result.to_phone} via {result.line_name} "
         f"({result.parts_sent} part{'s' if result.parts_sent != 1 else ''})."
@@ -427,36 +450,41 @@ async def _confirm_send_sms(pending_id: str, decision: str) -> str:
 
 
 @approvals_app.ui()
-async def google_send_email(to: list[str], subject: str, body: str) -> PrefabApp:
+async def google_send_email(to: list[str], subject: str, body: str) -> PrefabApp | str:
     """Send an email (internal or external recipients).
 
-    Returns an Approve / Reject card — the email is NOT sent until the user
-    clicks Approve. Only MCP clients that can show the card (Claude on the
-    web, desktop or phone) can send; any other client is refused and nothing
-    is queued.
+    Sends immediately if every recipient is at the internal domain. The
+    receipt means the email was sent. Any external recipient requires the
+    user to click Approve on a card. Clients without cards can send internally only.
 
     Args:
-        to: List of recipient email addresses.
+        to: One bare email address per list entry, without names or angle brackets.
         subject: Email subject.
         body: Plain-text body.
     """
-    _require_cards("Sending an email")
     if not to:
         raise ToolError("to[] is empty")
+    if "\r" in subject or "\n" in subject:
+        raise ToolError("Email subject must be a single line.")
+    try:
+        validate_recipients(to)
+    except ValidationError as e:
+        raise ToolError(str(e)) from e
 
-    all_internal = all(addr.strip().lower().endswith(f"@{INTERNAL_EMAIL_DOMAIN}") for addr in to)
-    pending_id = await _queue(
-        "email", to=list(to), subject=subject, body=body, all_internal=all_internal
-    )
+    if all_internal_emails(to, INTERNAL_EMAIL_DOMAIN):
+        _signed_in_user()
+        return await _deliver_email(to, subject, body)
 
-    audience = f"INTERNAL (all @{INTERNAL_EMAIL_DOMAIN})" if all_internal else "EXTERNAL"
+    _require_cards("Sending an email")
+    pending_id = await _queue("email", to=list(to), subject=subject, body=body, all_internal=False)
+
     with Card(css_class="max-w-xl") as view:
         with CardHeader():
             CardTitle(f"Send email: {subject}")
         with CardContent():
             with Column(gap=3):
                 Text(f"**To:** {', '.join(to)}")
-                Text(f"**Routing:** {audience}")
+                Text("**Routing:** EXTERNAL")
                 Heading("Body", level=4)
                 Text(body)
         with CardFooter():
@@ -476,15 +504,21 @@ async def _confirm_send_email(pending_id: str, decision: str) -> str:
     request = await _take(pending_id, "email", "email")
     if decision != "approve":
         return f"Cancelled email {request['subject']!r} (decision={decision!r})."
+    return await _deliver_email(request["to"], request["subject"], request["body"])
+
+
+async def _deliver_email(to: list[str], subject: str, body: str) -> str:
     try:
         result = await send_email_core(
-            to=request["to"],
-            subject=request["subject"],
-            body=request["body"],
+            to=to,
+            subject=subject,
+            body=body,
             user_email=resolve_user_email_for_request(),
         )
     except CoreError as e:
         raise ToolError(f"The send failed: {e}") from e
+    if not result.message_id:
+        raise ToolError("Gmail did not confirm the send. Check Sent before sending again.")
     return f"Email sent to {', '.join(result.to)} (message_id={result.message_id})."
 
 

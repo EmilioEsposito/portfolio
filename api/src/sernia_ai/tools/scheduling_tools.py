@@ -3,7 +3,7 @@ Scheduling tools — schedule non-recurring SMS and email messages.
 
 Uses APScheduler date trigger for one-time future delivery.
 Routing (internal/external, phone ID, mailbox) is resolved at schedule time
-using the same core logic as the send tools.
+using the same core logic as the send tools. New jobs check the recipient again on delivery.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -18,10 +18,16 @@ from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
 from api.src.apscheduler_service.service import get_scheduler
 from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
 from api.src.open_phone.service import invalidate_contact_cache
+from api.src.sernia_ai.config import SMS_MAX_LENGTH
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.inbox_policy import review_sms
-from api.src.sernia_ai.scheduled_state.delivery import queue_hold, transition
-from api.src.sernia_ai.tools.google_tools import resolve_email_routing
+from api.src.sernia_ai.scheduled_state.delivery import (
+    HELD,
+    queue_hold,
+    reserve_automatic,
+    transition,
+)
+from api.src.sernia_ai.tools.google_tools import email_header_error, resolve_email_routing
 from api.src.sernia_ai.tools.quo_tools import (
     _build_quo_client,
     _seed_sms_conversation,
@@ -103,6 +109,8 @@ async def _execute_scheduled_sms(
     job_id: str = "",
     send_at: datetime | None = None,
     scheduled_attempt: tuple[str, str] | None = None,
+    expected_internal: bool | None = None,
+    expected_contact_id: str | None = None,
 ) -> None:
     """Execute a scheduled SMS. Called by APScheduler at run_date."""
     if not _may_start(job_id, send_at, f"text to {phone}: {message}"):
@@ -111,6 +119,17 @@ async def _execute_scheduled_sms(
         return
     client = _build_quo_client()
     try:
+        # A number may have been reassigned or removed since this job was queued.
+        # Old serialized jobs carry only the original line.
+        if expected_internal is not None:
+            routing = await resolve_sms_routing(phone, client, "scheduled")
+            if (
+                isinstance(routing, str)
+                or routing.is_internal is not expected_internal
+                or routing.from_phone_id != from_phone_id
+                or routing.contact_id != expected_contact_id
+            ):
+                raise RuntimeError(f"SMS to {phone} held. Recheck the Quo contact and line.")
         result = await deliver_sms(
             client,
             phone,
@@ -143,6 +162,7 @@ async def _execute_scheduled_email(
     job_id: str = "",
     send_at: datetime | None = None,
     scheduled_attempt: tuple[str, str] | None = None,
+    expected_internal: bool | None = None,
 ) -> None:
     """Execute a scheduled email. Called by APScheduler at run_date."""
     if not _may_start(job_id, send_at, f"email to {to_str}: {subject}\n\n{body}"):
@@ -152,6 +172,12 @@ async def _execute_scheduled_email(
     from api.src.google.common.service_account_auth import get_delegated_credentials
     from api.src.google.gmail.service import send_email as gmail_send_email
 
+    if expected_internal is not None:
+        recipients = [addr.strip() for addr in to_str.split(",")]
+        if email_header_error(recipients, subject) or (
+            resolve_email_routing(recipients, send_as_email).is_internal is not expected_internal
+        ):
+            raise RuntimeError(f"Email to {to_str} held. Recheck the recipients.")
     credentials = get_delegated_credentials(
         user_email=send_as_email,
         scopes=GMAIL_SCOPES,
@@ -214,10 +240,13 @@ async def schedule_sms(
         return routing
 
     # Same conditional approval as send_sms
-    if inbox and not review_sms(ctx, routing.is_internal):
+    if not review_sms(ctx, routing.is_internal):
         return "Blocked: the approved SMS contact changed lines. Review the recipient again."
     if not routing.is_internal and not ctx.tool_call_approved:
         raise ApprovalRequired()
+
+    if not message.strip() or len(message) > SMS_MAX_LENGTH:
+        return f"Blocked: supply a message of 1 to {SMS_MAX_LENGTH} characters."
 
     # Parse and validate schedule
     aware_dt = _parse_send_at(send_at, timezone)
@@ -225,6 +254,8 @@ async def schedule_sms(
         return aware_dt
 
     # Schedule the job
+    if not await reserve_automatic(ctx, "sms", to, scheduled_item_key):
+        return HELD
     job_id = f"{_SMS_JOB_PREFIX}{uuid4().hex[:8]}"
     scheduler = get_scheduler()
     scheduler.add_job(
@@ -233,6 +264,8 @@ async def schedule_sms(
             "phone": to,
             "message": message,
             "from_phone_id": routing.from_phone_id,
+            "expected_contact_id": routing.contact_id,
+            "expected_internal": routing.is_internal,
             "line_name": routing.line_name,
             "context": context,
             "job_id": job_id,
@@ -289,8 +322,8 @@ async def schedule_email(
     """
     logfire.info("schedule_email called", to=to, subject=subject[:80], send_at=str(send_at))
 
-    if not to:
-        return "Blocked: no recipients provided."
+    if error := email_header_error(to, subject):
+        return error
 
     routing = resolve_email_routing(to, ctx.deps.user_email)
 
@@ -319,6 +352,8 @@ async def schedule_email(
 
     # Schedule the job
     to_str = ", ".join(addr.strip() for addr in to)
+    if not await reserve_automatic(ctx, "email", to, scheduled_item_key):
+        return HELD
     job_id = f"{_EMAIL_JOB_PREFIX}{uuid4().hex[:8]}"
     scheduler = get_scheduler()
 
@@ -327,6 +362,7 @@ async def schedule_email(
         "subject": subject,
         "body": body,
         "send_as_email": routing.send_as_email,
+        "expected_internal": routing.is_internal,
         "sender_display": routing.sender_display,
         "job_id": job_id,
         "send_at": aware_dt,

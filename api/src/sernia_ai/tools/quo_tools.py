@@ -81,7 +81,7 @@ from api.src.sernia_ai.config import (
 )
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.inbox_policy import review_sms
-from api.src.sernia_ai.scheduled_state.delivery import receipt
+from api.src.sernia_ai.scheduled_state.delivery import HELD, receipt, reserve_automatic
 from api.src.sernia_ai.tools._logging import log_tool_error
 from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils import team_links
@@ -721,6 +721,8 @@ def _build_quo_toolset():
                 return "Blocked: the approved SMS group changed lines. Review the recipients again."
             if group.has_external and not ctx.tool_call_approved:
                 raise ApprovalRequired()
+            if not await reserve_automatic(ctx, "sms", to, scheduled_item_key):
+                return HELD
 
             logfire.info(
                 "send_sms sending group",
@@ -797,6 +799,8 @@ def _build_quo_toolset():
             return "Blocked: the approved SMS contact changed lines. Review the recipient again."
         if not routing.is_internal and not ctx.tool_call_approved:
             raise ApprovalRequired()
+        if not await reserve_automatic(ctx, "sms", to, scheduled_item_key):
+            return HELD
 
         logfire.info(
             "send_sms sending",

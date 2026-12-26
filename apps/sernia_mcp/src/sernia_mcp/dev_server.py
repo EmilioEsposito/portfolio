@@ -11,7 +11,9 @@ What this does:
     (``quo_delete_task``, ``quo_send_sms``, ``google_send_email``, ``showing_book``
     and ``showing_cancel``). Pick one, fill in the form,
     launch.
-  * The approval card renders. Click Approve or Reject; the MCP Log panel
+  * Internal recipients (numbers starting with +1555 or internal email)
+    return a receipt immediately. For external recipients, an approval
+    card renders. Click Approve or Reject. The MCP Log panel
     shows the ``tools/call _confirm_send_*`` traffic and the card shows a
     toast with the outcome.
 
