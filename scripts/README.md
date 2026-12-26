@@ -71,16 +71,13 @@ creation. Keep the Mac readers separate. Any repository or program in the
 same task can use its raw tokens. Only bind them to trusted workspaces.
 
 In [Codex Cloud settings](https://learn.chatgpt.com/docs/environments/cloud-environments#configure-environment-variables-and-network-secrets),
-request these **environment variables** from the Personal vault for the
-selected configurations. The SDK needs the actual token string.
+request only `PORTFOLIO_OP_SERVICE_ACCOUNT_TOKEN` from the Personal vault as
+an **environment variable**. The SDK needs the actual Cloud reader token.
+The backend Environment supplies the same [routing settings](#local-1password-startup)
+as on the Mac. No separate JSON binding is needed.
 
-| Variable | Value |
-| --- | --- |
-| `PORTFOLIO_OP_SERVICE_ACCOUNT_TOKEN` | Cloud reader token |
-| `PORTFOLIO_DEV_SETTINGS_JSON` | Non-secret `api` and `mcp` sections of [the routing settings](#local-1password-startup) as one JSON object. Omit local agent messaging settings. |
-
-Tasks need `CODEX_ENVIRONMENT_ID` or `CODEX_CLOUD=1`. Either Portfolio
-binding selects 1Password automatically. A failed read never retries with
+Tasks need `CODEX_ENVIRONMENT_ID` or `CODEX_CLOUD=1`. The reader token
+selects 1Password automatically. A failed read never retries with
 Railway or inherited application credentials. Use the existing checkout and the local `portfolio`
 Postgres database. Only `PORTFOLIO_DATABASE_URL` can override it, and only
 with a loopback URL. The API defaults to port 8100 in this mode.
@@ -96,8 +93,8 @@ After saving the configuration, verify both sources report `1password` with
 `./scripts/worktree-run.sh pnpm dev-with-fastapi` or
 `./scripts/worktree-run.sh pnpm mcp-dev`. Recheck both network policies before
 retiring legacy access.
-To roll back, remove both bindings from that configuration while its previous
-Railway access is still available.
+To return to Railway, remove the reader binding and any legacy settings
+binding from that configuration while its previous Railway access is still available.
 
 ## Local 1Password startup
 
@@ -135,10 +132,16 @@ and receive separate allowlists. Anyone holding that token can read the full
 backend Environment. Only use trusted checkouts under the same macOS login.
 Keep local inference separate from deployed inference.
 
-**Other settings.** Put non-secret routing settings under `api`, `mcp` or
-`expo` in the primary checkout's ignored `.local/dev-settings.json`. Use the
-reader's `SETTINGS` for accepted names. The API needs `SERNIA_TEAM_PHONE` and
-`TWILIO_ESCALATION_FROM_NUMBER` as E.164 strings. Expo reads its two public
+**Routing.** Store each name in [`API_ROUTING` and `MCP_ROUTING`](dev_config.py)
+as a separate variable in `portfolio-local-backend`. The API requires
+`SERNIA_TEAM_PHONE` and `TWILIO_ESCALATION_FROM_NUMBER` as E.164 strings.
+Only the standalone MCP service and the local API with embedded MCP receive
+the MCP routes. Update older checkouts before starting either backend because
+older readers reject unfamiliar names.
+
+The primary checkout's ignored `.local/dev-settings.json` is optional. Only
+the reader's Mac-only `LOCAL_API_SETTINGS` under `api` and the `expo` section
+belong there. Old routing values cannot override 1Password. Expo reads its two public
 [mobile settings](../apps/my-expo-app/README.md#development) without a token.
 Linked checkouts use their assigned ports and local PostgreSQL database.
 The primary checkout uses the local Compose database. Set `MCP_PORT` for a
