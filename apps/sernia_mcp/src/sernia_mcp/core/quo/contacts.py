@@ -346,10 +346,18 @@ async def _fetch_one_to_one_thread(
         return resp.json()
 
     try:
-        msg_data, call_data = await asyncio.gather(
+        # Let both reads finish before reporting a failure. Otherwise the caller
+        # closes the client under the slower one, and the transport takes the
+        # broken connection for a network error and sends that request again.
+        results = await asyncio.gather(
             _fetch("/v1/messages"),
             _fetch("/v1/calls"),
+            return_exceptions=True,
         )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        msg_data, call_data = results
     except httpx.HTTPError as exc:
         return f"Error fetching thread for {phone_number}: {exc}"
 
