@@ -4,6 +4,11 @@ import { RotateCcw } from "lucide-react";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 import { browserEmailHtml } from "~/sites/team/lib/email-html";
+import {
+  revealCaret,
+  scrollWithinEnd,
+  settleTextarea,
+} from "~/sites/team/lib/keep-in-view";
 
 /**
  * Where the visible part of the page is: the iOS keyboard shrinks it and can
@@ -27,59 +32,6 @@ function useVisibleViewport(active: boolean) {
     };
   }, [active]);
   return viewport;
-}
-
-const MIRRORED_STYLES = [
-  "boxSizing",
-  "width",
-  "paddingTop",
-  "paddingRight",
-  "paddingBottom",
-  "paddingLeft",
-  "borderTopWidth",
-  "borderRightWidth",
-  "borderBottomWidth",
-  "borderLeftWidth",
-  "fontFamily",
-  "fontSize",
-  "fontWeight",
-  "fontStyle",
-  "letterSpacing",
-  "lineHeight",
-  "textTransform",
-  "wordSpacing",
-  "textIndent",
-  "tabSize",
-] as const;
-
-/**
- * Scroll a textarea so its caret shows. Browsers do this as you type, but not
- * when the textarea shrinks under the caret, which is what the iOS keyboard
- * does to this editor as it opens.
- */
-function revealCaret(textarea: HTMLTextAreaElement) {
-  const style = window.getComputedStyle(textarea);
-  const mirror = document.createElement("div");
-  for (const name of MIRRORED_STYLES) mirror.style[name] = style[name];
-  mirror.style.position = "absolute";
-  mirror.style.visibility = "hidden";
-  mirror.style.top = "0";
-  mirror.style.left = "-9999px";
-  mirror.style.whiteSpace = "pre-wrap";
-  mirror.style.overflowWrap = "break-word";
-  mirror.textContent = textarea.value.slice(0, textarea.selectionEnd);
-  const caret = document.createElement("span");
-  caret.textContent = "​";
-  mirror.appendChild(caret);
-  document.body.appendChild(mirror);
-  const caretTop = caret.offsetTop;
-  const caretBottom = caretTop + caret.offsetHeight;
-  mirror.remove();
-
-  const { scrollTop, clientHeight } = textarea;
-  if (caretTop < scrollTop || caretBottom > scrollTop + clientHeight) {
-    textarea.scrollTop = Math.max(0, caretBottom - clientHeight * 0.6);
-  }
 }
 
 /**
@@ -192,11 +144,12 @@ function TextSheet({
     if (open) setText(value);
   }, [open, value]);
 
-  // Keep the caret in sight as the keyboard opens or the screen turns.
+  // Keep the text in reach and the caret in sight as the keyboard opens or
+  // closes, or the screen turns.
   useEffect(() => {
     const textarea = textareaRef.current;
-    if (!textarea || document.activeElement !== textarea) return;
-    const frame = requestAnimationFrame(() => revealCaret(textarea));
+    if (!textarea) return;
+    const frame = requestAnimationFrame(() => settleTextarea(textarea));
     return () => cancelAnimationFrame(frame);
   }, [viewport?.top, viewport?.height]);
 
@@ -288,12 +241,16 @@ function EmailSheet({ html, ...sheet }: SheetProps & { html: HtmlMessage }) {
     [readStatus],
   );
 
-  // Keep the caret in sight as the keyboard opens or the screen turns.
+  // Keep the email in reach and the caret in sight as the keyboard opens or
+  // closes, or the screen turns.
   useEffect(() => {
     const editor = editorRef.current;
     const scroller = scrollerRef.current;
-    if (!editor || !scroller || !editor.contains(document.activeElement)) return;
-    const frame = requestAnimationFrame(() => revealSelection(scroller, editor));
+    if (!editor || !scroller) return;
+    const frame = requestAnimationFrame(() => {
+      scrollWithinEnd(scroller);
+      if (editor.contains(document.activeElement)) revealSelection(scroller, editor);
+    });
     return () => cancelAnimationFrame(frame);
   }, [viewport?.top, viewport?.height]);
 
