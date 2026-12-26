@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import warnings
+from collections.abc import Callable
 from contextvars import ContextVar
 
 import logfire
@@ -45,13 +46,17 @@ class _RuleBasedLoggingHandler(LogfireLoggingHandler):
         super().emit(record)
 
 
-# True inside work that makes up for a cancelled run by itself, so nobody has to act on one.
-cancellation_is_routine: ContextVar[bool] = ContextVar("cancellation_is_routine", default=False)
+# Set around work that makes up for some cancellations by itself. Asked when one happens,
+# it says whether that is one of them, so nobody has to act on it.
+cancellation_is_routine: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "cancellation_is_routine", default=None
+)
 
 
 def _lower_routine_cancellation(helper: ExceptionCallbackHelper) -> None:
     """Every span that a cancellation passes through would otherwise be an error."""
-    if cancellation_is_routine.get() and isinstance(helper.exception, asyncio.CancelledError):
+    is_routine = cancellation_is_routine.get()
+    if is_routine and isinstance(helper.exception, asyncio.CancelledError) and is_routine():
         helper.level = "warning"
 
 

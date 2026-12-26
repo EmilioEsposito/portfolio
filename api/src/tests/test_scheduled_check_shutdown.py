@@ -1,12 +1,14 @@
-"""A deploy stops the server in the middle of a scheduled check."""
+"""A scheduled check is cancelled: by a deploy that stops the server, or by something else."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import logfire
 import pytest
+import pytest_asyncio
 from logfire.testing import capfire as capfire
 from openai import AsyncOpenAI
 from pydantic_ai.providers.openrouter import OpenRouterProvider
@@ -59,75 +61,125 @@ def errors(exporter) -> list[str]:
     ]
 
 
-@pytest.mark.asyncio
-async def test_a_shutdown_saves_the_running_check_and_reports_no_error(
-    production_logging, monkeypatch
-):
-    asked = asyncio.Event()
+class Check:
+    """A scheduled check in a running app, up to its first model request."""
 
-    async def never_answers(request):
-        asked.set()
-        await asyncio.Event().wait()
+    def __init__(self):
+        self.asked = asyncio.Event()
+        self.answer = asyncio.get_running_loop().create_future()
+        self.started = []
+        self.owner_is_told = AsyncMock()
 
+    async def respond(self, request):
+        self.asked.set()
+        return await self.answer
+
+    async def conversations(self):
+        async with AsyncSessionFactory() as session:
+            return (
+                await session.scalars(
+                    select(AgentConversation).where(AgentConversation.id.in_(self.started))
+                )
+            ).all()
+
+    @asynccontextmanager
+    async def running(self):
+        startup = asyncio.get_running_loop().create_future()
+        startup.set_result(None)
+        app = SimpleNamespace(state=SimpleNamespace(apscheduler_startup_task=startup))
+        with sernia_agent.override(native_tools=[]):
+            async with index.lifespan(app):
+                scheduler = service.get_scheduler()
+                scheduler.start()
+                scheduler.add_job(run_scheduled_checks)
+                await asyncio.wait_for(self.asked.wait(), timeout=20)
+                yield
+
+
+@pytest_asyncio.fixture
+async def check(monkeypatch):
+    check = Check()
     openrouter = AsyncOpenAI(
         base_url="https://openrouter.example",
         api_key="test",
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(never_answers)),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(check.respond)),
     )
     model = SerniaOpenRouterModel(
         "openai/gpt-6-luna", provider=OpenRouterProvider(openai_client=openrouter)
     )
-
-    async def conversations():
-        async with AsyncSessionFactory() as session:
-            return (
-                await session.scalars(
-                    select(AgentConversation).where(AgentConversation.id.in_(started))
-                )
-            ).all()
-
-    started = []
     monkeypatch.setattr(
-        runner, "run_lease_reminders", AsyncMock(side_effect=lambda cid: started.append(cid))
+        runner, "run_lease_reminders", AsyncMock(side_effect=lambda cid: check.started.append(cid))
     )
     monkeypatch.setattr(runner, "is_sernia_ai_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(runner, "_trigger_cooldowns", {})
     monkeypatch.setattr(runs, "resolve_active_run_kwargs", AsyncMock(return_value={"model": model}))
-    owner_is_told = AsyncMock()
-    monkeypatch.setattr(service, "handle_job_error", owner_is_told)
-    monkeypatch.setenv("BACKGROUND_AUTOMATION_ENABLED", "false")  # only the job added below
+    monkeypatch.setattr(service, "handle_job_error", check.owner_is_told)
+    monkeypatch.setenv("BACKGROUND_AUTOMATION_ENABLED", "false")  # only the job of the test
     monkeypatch.delenv("RAILWAY_ENVIRONMENT_NAME", raising=False)
     monkeypatch.setattr(index, "is_hosted", False)
     monkeypatch.setattr(index, "initialize_workspace", AsyncMock())
     monkeypatch.setattr(service, "_scheduler", None)
-    scheduler = service.get_scheduler()
-    startup = asyncio.get_running_loop().create_future()
-    startup.set_result(None)
-    app = SimpleNamespace(state=SimpleNamespace(apscheduler_startup_task=startup))
-    try:
-        with sernia_agent.override(native_tools=[]):
-            async with index.lifespan(app):
-                scheduler.start()
-                scheduler.add_job(run_scheduled_checks)
-                await asyncio.wait_for(asked.wait(), timeout=20)
+    yield check
+    async with AsyncSessionFactory() as session:
+        await session.execute(
+            delete(AgentConversation).where(AgentConversation.id.in_(check.started))
+        )
+        await session.commit()
 
-        (saved,) = await conversations()
-        assert saved.metadata_["partial"]
-        assert saved.metadata_["trigger_source"] == "scheduled_check"
-        assert "Scheduled inbox check" in str(saved.messages)
 
-        await asyncio.sleep(0)
-        owner_is_told.assert_not_called()
-        names = [span["name"] for span in production_logging.exported_spans_as_dict()]
-        assert "scheduled_trigger: check stopped by a server shutdown" in names
-        assert any(name.startswith("Chat Completion") for name in names)
-        assert errors(production_logging) == []
-    finally:
-        async with AsyncSessionFactory() as session:
-            await session.execute(
-                delete(AgentConversation).where(AgentConversation.id.in_(started))
-            )
-            await session.commit()
+STOPPED = "sernia run: scheduled check stopped by a server shutdown"
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_saves_the_running_check_and_reports_no_error(production_logging, check):
+    async with check.running():
+        pass
+
+    (saved,) = await check.conversations()
+    assert saved.metadata_["partial"]
+    assert saved.metadata_["trigger_source"] == "scheduled_check"
+    assert "Scheduled inbox check" in str(saved.messages)
+
+    await asyncio.sleep(0)
+    check.owner_is_told.assert_not_called()
+    names = [span["name"] for span in production_logging.exported_spans_as_dict()]
+    assert STOPPED in names
+    assert any(name.startswith("Chat Completion") for name in names)
+    assert errors(production_logging) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown_follows", [False, True])
+async def test_another_cancellation_of_the_agent_is_still_reported(
+    production_logging, check, monkeypatch, shutdown_follows
+):
+    saving = asyncio.Event()
+    save = runs.save_failed_run
+
+    async def slow_save(*args, **kwargs):
+        await save(*args, **kwargs)
+        saving.set()
+        if shutdown_follows:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(runs, "save_failed_run", slow_save)
+    async with check.running():
+        check.answer.cancel()
+        await asyncio.wait_for(saving.wait(), timeout=20)
+        if not shutdown_follows:
+            for _ in range(100):
+                if check.owner_is_told.called:
+                    break
+                await asyncio.sleep(0.05)
+            check.owner_is_told.assert_called_once()
+
+    check.owner_is_told.assert_called_once()
+    assert isinstance(check.owner_is_told.call_args.args[0].exception, asyncio.CancelledError)
+    (saved,) = await check.conversations()
+    assert saved.metadata_["partial"]
+    names = [span["name"] for span in production_logging.exported_spans_as_dict()]
+    assert STOPPED not in names
+    assert any(name.startswith("Chat Completion") for name in errors(production_logging))
 
 
 @pytest.mark.asyncio

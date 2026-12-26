@@ -1,6 +1,8 @@
 import asyncio
+import contextlib
 import os
 import threading
+import weakref
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -41,6 +43,8 @@ logfire.info("APScheduler Job.__str__ has been monkey-patched to include job_id.
 
 _scheduler_lock = threading.Lock()
 _scheduler: AsyncIOScheduler | None = None
+_stopped_jobs: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()
+_alerts: set[asyncio.Task] = set()
 
 
 class ResilientAsyncIOScheduler(AsyncIOScheduler):
@@ -143,16 +147,33 @@ async def stop_scheduler(scheduler: AsyncIOScheduler, *, timeout: float = 10) ->
     """Shut down, and give the jobs this cancels ``timeout`` seconds to save their state.
 
     APScheduler cancels running jobs without waiting. The event loop closes soon
-    after and cancels them again, in the middle of what they save.
+    after and cancels them again, in the middle of what they save. It would also
+    cancel the emails about failed jobs, so the same time covers those.
     """
     running = [
         job
         for executor in scheduler._executors.values()
         for job in getattr(executor, "_pending_futures", ())
     ]
+    # Something else may have cancelled a job just before. That is no shutdown.
+    to_stop = [
+        job
+        for job in running
+        if isinstance(job, asyncio.Task) and not job.done() and not job.cancelling()
+    ]
     scheduler.shutdown(wait=False)
-    if running:
-        await asyncio.wait(running, timeout=timeout)
+    _stopped_jobs.update(to_stop)
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(timeout):
+            if running:
+                await asyncio.wait(running)
+            if _alerts:
+                await asyncio.wait(_alerts)
+
+
+def stopped_by_shutdown(job: asyncio.Task | None) -> bool:
+    """Whether ``stop_scheduler`` cancelled the job that runs in this task."""
+    return job in _stopped_jobs
 
 
 # Jobs no longer registered whose rows may still be in the production job store.
@@ -291,7 +312,9 @@ def sync_error_listener_wrapper(event):
     logfire.info(
         f"--- sync_error_listener_wrapper received event for job {event.job_id}, creating task for handle_job_error ---"
     )
-    asyncio.create_task(handle_job_error(event))
+    alert = asyncio.create_task(handle_job_error(event))
+    _alerts.add(alert)
+    alert.add_done_callback(_alerts.discard)
 
 
 # --- Centralized Job Error Handling --- END
