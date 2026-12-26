@@ -6,6 +6,7 @@ exact request shape sent to ClickUp's v2 API. No network.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -77,6 +78,54 @@ async def test_create_task_includes_optional_fields_and_due_date():
     assert sent["priority"] == 2
     assert isinstance(sent["due_date"], int)  # ms-since-epoch
     assert sent["custom_fields"] == [{"id": "cf1", "value": "v"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("due_date", "expected"),
+    [
+        # A day without a time is noon Eastern, in winter and in summer.
+        ("2026-12-28", datetime(2026, 12, 28, 17, tzinfo=UTC)),
+        ("2026-07-01", datetime(2026, 7, 1, 16, tzinfo=UTC)),
+        # A time without an offset is Eastern. An offset is kept.
+        ("2026-12-28T20:00:00", datetime(2026, 12, 29, 1, tzinfo=UTC)),
+        ("2026-12-28T20:00:00-08:00", datetime(2026, 12, 29, 4, tzinfo=UTC)),
+    ],
+)
+async def test_due_date_keeps_its_day(due_date, expected):
+    """Midnight UTC is the day before in Pittsburgh, so ClickUp saved tasks a day early."""
+    fake = AsyncMock(return_value=_ok_response({"id": "T1", "name": "x", "url": "u"}))
+    with patch("sernia_mcp.core.clickup.writes.clickup_request", fake):
+        from sernia_mcp.core.clickup.writes import create_task_core, update_task_core
+
+        await create_task_core("L1", "x", due_date=due_date)
+        await update_task_core("T1", due_date=due_date)
+
+    sent = [call.kwargs["json"]["due_date"] for call in fake.await_args_list]
+    assert sent == [int(expected.timestamp() * 1000)] * 2
+
+
+def test_due_day_is_the_day_in_pittsburgh():
+    from sernia_mcp.core.clickup.dates import due_day
+
+    # ClickUp saves a due date without a time as 4 AM.
+    assert due_day("1798448400000") == "2026-12-28"
+    # 8 PM on December 28 is already December 29 in UTC.
+    assert due_day(int(datetime(2026, 12, 29, 1, tzinfo=UTC).timestamp() * 1000)) == "2026-12-28"
+
+
+@pytest.mark.asyncio
+async def test_search_filters_start_at_midnight_eastern():
+    from sernia_mcp.core.clickup.tasks import search_tasks_core
+
+    fake = AsyncMock(return_value=_ok_response({"tasks": []}))
+    with patch("sernia_mcp.core.clickup.reads.clickup_request", fake):
+        await search_tasks_core(due_date_gt="2026-12-28", due_date_lt="2026-12-29")
+
+    params = fake.await_args.kwargs["params"]
+    midnight = int(datetime(2026, 12, 28, 5, tzinfo=UTC).timestamp() * 1000)
+    assert params["due_date_gt"] == str(midnight)
+    assert params["due_date_lt"] == str(midnight + 24 * 3600 * 1000)
 
 
 @pytest.mark.asyncio

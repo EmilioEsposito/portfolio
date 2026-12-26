@@ -8,26 +8,25 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 import httpx
 
 from sernia_mcp.core.clickup import format_assignees
 from sernia_mcp.core.clickup._client import clickup_request
+from sernia_mcp.core.clickup.dates import due_ms
 from sernia_mcp.core.errors import ExternalServiceError, ValidationError
 
 
 def _due_date_to_ms(due_date: str) -> int:
     """Convert an ISO date string to ClickUp's required ms-since-epoch."""
     try:
-        dt = datetime.fromisoformat(due_date)
+        return due_ms(due_date)
     except ValueError as exc:
         raise ValidationError(
             f"due_date must be ISO 8601 (e.g. '2026-04-30' or "
             f"'2026-04-30T17:00:00'); got {due_date!r}"
         ) from exc
-    return int(dt.timestamp() * 1000)
 
 
 def _provider_error(response: httpx.Response) -> str:
