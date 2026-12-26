@@ -172,3 +172,23 @@ async def test_unreviewed_team_contacts_cannot_reach_provider(company):
         with pytest.raises(ValidationError, match="requires approval"):
             await create_contact_core("Dana", "Example", company=company)
     post.assert_not_awaited()
+
+
+def test_only_the_default_company_field_confers_team_access():
+    from sernia_mcp.config import QUO_INTERNAL_COMPANY
+    from sernia_mcp.core.quo.contact_writes import NewContact, _build_contact_payload
+    from sernia_mcp.core.quo.recipients import is_internal_sms_contact
+
+    contact = NewContact(
+        first_name=QUO_INTERNAL_COMPANY,
+        last_name="Example",
+        role=QUO_INTERNAL_COMPANY,
+        company="Vendor",
+        tags=[QUO_INTERNAL_COMPANY],
+        custom_fields=[{"key": "company", "value": QUO_INTERNAL_COMPANY}],
+        phone_numbers=[{"value": "+14125550123"}],
+    )
+    assert not contact.needs_review(QUO_INTERNAL_COMPANY)
+    payload = _build_contact_payload(**contact.model_dump())
+    assert not is_internal_sms_contact(payload, QUO_INTERNAL_COMPANY)
+    assert not is_internal_sms_contact(payload, QUO_INTERNAL_COMPANY, inbound=True)

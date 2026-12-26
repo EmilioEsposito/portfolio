@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import requests
+from fastapi import HTTPException
 from sernia_mcp.clients import tls
 
 from api.src.clickup.service import get_peppino_view_tasks
@@ -34,7 +35,7 @@ SHEET_ROW = {
     "Role": "Test",
 }
 NONE_FOUND = {"data": []}
-ONE_FOUND = {"data": [{"id": "contact-1"}]}
+ONE_FOUND = {"data": [{"id": "contact-1", "defaultFields": {"company": "Vendor"}}]}
 
 
 @pytest.fixture
@@ -121,3 +122,46 @@ async def test_provider_failure_ends_the_call_once(
             provider="clickup" if call is get_peppino_view_tasks else "quo",
             failure_category="certificate_verification",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protected", ["local", "remote", "incomplete"])
+async def test_upsert_cannot_replace_a_team_record(db, monkeypatch, protected):
+    if protected == "local":
+        db.execute.return_value.scalars.return_value.first.return_value.company = (
+            "Sernia Capital LLC"
+        )
+    existing = {"id": "test-id"}
+    if protected == "remote":
+        existing["defaultFields"] = {"company": " SERNIA CAPITAL LLC "}
+
+    lookup = Mock()
+    lookup.json.return_value = {"data": [existing]}
+    monkeypatch.setattr(requests, "get", Mock(return_value=lookup))
+    monkeypatch.setattr(requests, "patch", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(requests, "post", Mock(side_effect=AssertionError))
+    with pytest.raises(HTTPException, match="Manage team contacts"):
+        await upsert()
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protected", ["sheet", "remote"])
+async def test_spreadsheet_cannot_assign_or_overwrite_team_access(monkeypatch, protected):
+    row = dict(SHEET_ROW)
+    if protected == "sheet":
+        row["Company"] = "  Sernia  Capital LLC "
+    records = ONE_FOUND["data"].copy()
+    if protected == "remote":
+        records.append({"id": "other", "defaultFields": {"company": "Sernia Capital LLC"}})
+
+    fields = Mock()
+    fields.json.return_value = NONE_FOUND
+    monkeypatch.setattr(requests, "get", Mock(return_value=fields))
+    monkeypatch.setattr(requests, "delete", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(requests, "post", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(routes, "get_contacts_sheet_as_json", lambda: [row])
+    monkeypatch.setattr(
+        routes, "get_contacts_by_external_ids", AsyncMock(return_value={"data": records})
+    )
+    await create_all()

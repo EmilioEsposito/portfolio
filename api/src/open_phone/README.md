@@ -525,3 +525,17 @@ user with a verified `@serniacapital.com` email, just like the contact lookup
 route. Passwords in request bodies cannot authorize these operations. The legacy
 password-only `DELETE /api/open_phone/contact/{id}` endpoint has been removed.
 Quo webhook signature verification still uses `QUO_WEBHOOK_SECRET`.
+
+
+### Who can use the AI line
+
+For each incoming AI command and agent-initiated SMS, Quo supplies the current
+contacts. All participants in a group must pass the same checks. A team number
+must have one matching Quo contact with the internal company in its default
+fields. A Lead never qualifies. A duplicate involving a team marker blocks
+routing and command access until someone resolves the duplicate in Quo.
+
+Editing an existing contact or giving a new contact the team company requires
+approval. The legacy spreadsheet import skips protected contacts, and the
+contact sync helper refuses to create or replace them. To reassign a team
+phone, remove the old number in Quo and verify the new number there.

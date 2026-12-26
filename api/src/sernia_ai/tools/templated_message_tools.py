@@ -43,7 +43,7 @@ async def send_templated_message(
     template_id: TemplateId,
     contact_id: str,
     delivery: Delivery,
-) -> TemplateSendResult:
+) -> TemplateSendResult | str:
     """Send a hard-coded external reminder by SMS, email, or both, without HITL.
 
     Scheduled checks already handle routine USPS texts. Do not send a second one.
@@ -53,6 +53,10 @@ async def send_templated_message(
     once per lease; never automatically retry accepted/unknown channel results.
     No custom message, subject, sender, attachments, or reply headers accepted.
     """
+    if getattr(ctx.deps, "scheduled_inbox", False) and template_id == "lease_end_mail_forwarding":
+        # The deterministic job has already run. The model must not bypass
+        # that job's history check and one-per-lease reservation on a retry.
+        return "No additional send. The scheduled lease job handles USPS reminders automatically."
     return await local_mcp.call_tool(
         ctx,
         _delivery().send_templated_message,

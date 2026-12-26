@@ -71,13 +71,16 @@ permissions, add checks rather than bypassing it.
 names that FastMCP's ordinary lookup does not resolve. Hashed action calls still
 require the email-domain identity check. Preserve the tests in `test_auth.py`.
 
-Which writes need a card: an action that reaches people outside the team or
-cannot be undone (an SMS, an email, a deletion, a showing booked or cancelled). A change that stays inside
-the team and can be put back (a rental listing, a task, an email draft) is saved at once, and
-whether the person is asked first is the client's setting, not this service's
-(Claude asks before a tool set to "Always ask", and in its default Auto mode may
-run one without asking); give such tools accurate `ToolAnnotations`. Do not add a card to a reversible internal write,
-and do not introduce an unguarded tool for the other kind.
+Send SMS and email immediately when the server verifies every recipient as
+internal, including all-internal Quo groups. Use fresh Quo routing and the
+shared email recipient classifier. Never take a model-supplied trust flag.
+Block mixed SMS groups. Any external email recipient requires review of the
+whole email. Keep cards for external free-form messages, internal Quo contact
+grants, Quo task deletion and booking or cancelling a showing.
+
+Reversible internal changes (a rental listing, task or email draft) save at
+once. The client's settings determine whether it asks first. Give such tools
+accurate `ToolAnnotations`.
 
 A card works like this (README, "Approval cards", has the full account):
 
@@ -86,7 +89,8 @@ A card works like this (README, "Approval cards", has the full account):
 3. The confirm tool carries out the decision once, and raises unless it did.
 
 `ApprovalApp` lists the confirm tools only for clients that declare the MCP
-Apps extension, and the entry tools refuse every other client before queuing.
+Apps extension. For actions requiring review, entry tools refuse every
+other client before queuing.
 A confirm tool acts only on a queued request, by its random id and for the
 signed-in user who asked.
 The confirm tools must stay in `tools/list` for card clients: a client forwards

@@ -42,7 +42,11 @@ def message(request, monkeypatch):
     sent = AsyncMock(return_value={"id": "sent"})
     if request.param == "text":
         routing = SimpleNamespace(
-            is_internal=True, from_phone_id="AI", line_name="AI", contact_name="Robin"
+            is_internal=True,
+            from_phone_id="AI",
+            contact_id="CT1",
+            line_name="AI",
+            contact_name="Robin",
         )
         monkeypatch.setattr(tools, "_build_quo_client", AsyncMock)
         monkeypatch.setattr(tools, "resolve_sms_routing", AsyncMock(return_value=routing))

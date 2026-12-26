@@ -27,8 +27,10 @@ from api.src.open_phone.escalation_delivery import (
 from api.src.open_phone.models import OpenPhoneEvent
 from api.src.open_phone.schema import OpenPhoneWebhookPayload
 from api.src.open_phone.service import (
+    can_sync_contact,
     get_contacts_by_external_ids,
     get_contacts_sheet_as_json,
+    invalidate_contact_cache,
     send_message,
 )
 from api.src.sernia_ai.config import QUO_SERNIA_AI_PHONE_ID
@@ -348,7 +350,6 @@ async def create_contacts_in_openphone(overwrite=False, source_name=None):
     custom_field_key_to_name = {field["key"]: field["name"] for field in custom_fields_raw}
 
     contacts = get_contacts_sheet_as_json()
-    contact = contacts[35]
 
     response_codes = []
     responses = []
@@ -388,6 +389,9 @@ async def create_contacts_in_openphone(overwrite=False, source_name=None):
         existing_contacts = await get_contacts_by_external_ids(
             external_ids=[contact["external_id"]]
         )
+        if not can_sync_contact(contact["Company"], existing_contacts["data"]):
+            logfire.warn("Skipping protected Quo contact in spreadsheet import")
+            continue
         skip = False
         if len(existing_contacts["data"]) > 0:
             if overwrite:
@@ -397,6 +401,7 @@ async def create_contacts_in_openphone(overwrite=False, source_name=None):
                     url = f"https://api.openphone.com/v1/contacts/{existing_contact['id']}"
                     with observe_tls("quo"):
                         response = requests.delete(url, headers=headers, timeout=15)
+                    invalidate_contact_cache()
                     pprint(response)
             else:
                 print("Contact already exists, skipping...")
@@ -408,6 +413,7 @@ async def create_contacts_in_openphone(overwrite=False, source_name=None):
                 response = requests.post(
                     "https://api.openphone.com/v1/contacts", headers=headers, json=data, timeout=15
                 )
+            invalidate_contact_cache()
             response_codes.append(response.status_code)
             pprint(response.json())
             pprint(response.status_code)

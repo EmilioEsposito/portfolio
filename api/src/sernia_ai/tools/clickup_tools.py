@@ -394,14 +394,21 @@ async def _check_task(task_id: str, field_id: str) -> str | None:
     return None
 
 
-def _writes() -> ClickUpWrites:
+def _writes(ctx: RunContext[SerniaDeps] | None) -> ClickUpWrites:
+    # InboxPolicy already required fresh task/list metadata and validated field
+    # values for unattended writes. Don't repeat those provider requests.
+    checked = (
+        ctx is not None
+        and getattr(ctx.deps, "scheduled_inbox", False) is True
+        and not ctx.tool_call_approved
+    )
     return ClickUpWrites(
         request=_clickup_request,
         error=lambda resp: f"ClickUp API error (HTTP {resp.status_code}): {resp.text[:300]}",
         invalid=str,
         due_ms=lambda value: int(datetime.fromisoformat(value).timestamp() * 1000),
-        check_fields=_check_fields,
-        check_task=_check_task,
+        check_fields=None if checked else _check_fields,
+        check_task=None if checked else _check_task,
     )
 
 
@@ -437,7 +444,7 @@ async def create_task(
     """
     return await call_tool(
         ctx,
-        _writes().clickup_create_task,
+        _writes(ctx).clickup_create_task,
         list_id=list_id,
         name=name,
         description=description,
@@ -475,7 +482,7 @@ async def update_task(
     """
     return await call_tool(
         ctx,
-        _writes().clickup_update_task,
+        _writes(ctx).clickup_update_task,
         task_id=task_id,
         name=name,
         description=description,
@@ -503,7 +510,7 @@ async def set_task_custom_field(
     """
     return await call_tool(
         ctx,
-        _writes().clickup_set_task_custom_field,
+        _writes(ctx).clickup_set_task_custom_field,
         task_id=task_id,
         field_id=field_id,
         value=value,
