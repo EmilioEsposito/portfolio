@@ -336,6 +336,9 @@ page is signed out and Clerk's script is blocked: what a signed-in team member
 sees is not covered. `theme.spec.ts` opens every portfolio page in dark and in
 light mode, once by the system setting and once by the site's Light/Dark switch,
 and compares the colors of every element and whether it shows.
+`chat-keyboard.spec.ts` mounts the team chat as the staff test does, on a phone
+whose keyboard covers half the page, and checks that a long message with a
+photo, its last line and Send stay in reach.
 It builds the app, starts the API and `node server.js` with a clean environment (`test/e2e/setup.ts`:
 made-up keys only, no secret, capture mode), opens the page on
 `serniacapital.localhost`, answers Turnstile's script in the browser and blocks
