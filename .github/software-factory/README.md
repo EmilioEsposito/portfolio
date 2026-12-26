@@ -11,7 +11,7 @@ What the factory has to know about this repository is here:
 
 | File | What it says |
 | --- | --- |
-| [settings.toml](settings.toml) | The apps, services and folders, the packages on hold, and the packages that wait for the owner |
+| [settings.toml](settings.toml) | The apps, services and folders, the packages on hold, the packages that wait for the owner, and the worker's keys |
 | [worker.md](worker.md) | How the worker prepares its container and runs the tests |
 | [reviewer.md](reviewer.md) | What the tests cover |
 | [prepare.sh](prepare.sh) | Which certificates a job may trust |
@@ -33,6 +33,9 @@ all three.
   So Railway's setting "Enable Bot PR Environments" has to stay off, and
   [tests.yml](../workflows/tests.yml) and [neon_workflow.yml](../workflows/neon_workflow.yml) leave
   out the bots' branches.
+- **Keys for the worker's tests** come from a 1Password Environment that only the factory uses.
+  [The 1Password guide](../../scripts/README.md#software-factory-1password-environment) says who can
+  read it and how to add a key.
 - **Logfire** gets the commit of each deploy, and nothing from a caller's `baggage` header. Both are
   set in [logfire_config.py](../../api/src/utils/logfire_config.py), and the factory depends on them.
 - **Slack** still gets every error within minutes, from [Logfire's alerts](../../logfire/alerts/README.md).

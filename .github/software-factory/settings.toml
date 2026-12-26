@@ -27,7 +27,8 @@ owner_packages = [
 
 # The keys in the 1Password Environment of the factory, each with the hosts that may get it. To add one,
 # save it there and add a line here. Nothing else may use these keys, and none may reach a real
-# tenant, task or mailbox. worker.md says what each is for.
+# tenant, task or mailbox. worker.md says what each is for, and
+# scripts/README.md how the Environment works.
 [agents.worker_keys]
 CLERK_SECRET_KEY = ["api.clerk.com", "warm-pheasant-1795.clerk.accounts.dev"] # the second is the app's
 PORTFOLIO_OPENROUTER_API_KEY = ["openrouter.ai"]
