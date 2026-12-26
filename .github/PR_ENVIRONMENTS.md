@@ -2,8 +2,9 @@
 
 The preview at `https://react-router-portfolio-pr-<number>.up.railway.app/`
 serves the portfolio, showings and team routes. Use the fictional unit at
-`/showings/900-01` to exercise booking. Test accounts belong to a separate
-Clerk development application. Do not enter customer data or business credentials.
+`/showings/900-01` to exercise booking. The team chat opens but cannot answer,
+because previews have no AI key. Test accounts belong to a separate Clerk
+development application. Do not enter customer data or business credentials.
 
 ## Signing in
 
@@ -24,8 +25,8 @@ because anyone can open a preview.
   [mount the page with made-up data](../apps/web-react-router/README.md#browser-test).
 
 The team's pages refuse `+clerk_test` addresses, because anyone can sign in to one
-with a published code. The `integration` environment has a Clerk application and
-accounts of its own. On dev.eesposito.com the team signs in with Google.
+with a published code. The `integration` environment has a Clerk application of its
+own, so it needs its own accounts. On dev.eesposito.com the team signs in with Google.
 
 ## Provisioning
 
