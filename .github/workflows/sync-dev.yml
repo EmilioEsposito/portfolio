@@ -31,4 +31,9 @@ jobs:
           git push --force origin HEAD:refs/sync/dev
           gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" \
             -f state=success -f context=sync-dev --silent
+          # The rule can take a moment to see the new status, and refuses the push until then.
+          for seconds in 3 10 30; do
+            git push origin dev && exit 0
+            sleep "$seconds"
+          done
           git push origin dev
