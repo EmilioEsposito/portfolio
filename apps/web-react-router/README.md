@@ -13,6 +13,7 @@ pnpm dev                 # Frontend
 pnpm dev-with-fastapi    # Frontend and backend
 pnpm --filter web-react-router typecheck
 pnpm --filter web-react-router test
+pnpm --filter web-react-router signed-in <pull request number>  # The team's pages, on a preview's data
 pnpm build
 ```
 
@@ -333,9 +334,10 @@ the Team link, that portfolio and Sernia public pages make no request to Clerk,
 the portfolio's `/systems/leasing-leads` without tabs, and the proxy rule. The
 web server gets made-up Clerk keys whose Clerk host does not exist, so every team
 page is signed out and Clerk's script is blocked: what a signed-in team member
-sees is not covered. `theme.spec.ts` opens every portfolio page in dark and in
-light mode, once by the system setting and once by the site's Light/Dark switch,
-and compares the colors of every element and whether it shows.
+sees is not covered. To look at that, [sign in to a
+preview](../../.github/PR_ENVIRONMENTS.md#signing-in). `theme.spec.ts` opens every
+portfolio page in dark and in light mode, once by the system setting and once by the
+site's Light/Dark switch, and compares the colors of every element and whether it shows.
 `chat-keyboard.spec.ts` mounts the team chat as the staff test does, on a phone
 whose keyboard covers half the page, and checks that a long message with a
 photo, its last line and Send stay in reach.

@@ -33,7 +33,7 @@ own, but Gmail, Quo, Twilio and ClickUp calls leave the machine.
   tests, which mock providers, or a stubbed sender for that step.
 - Leave background automation off, and leave showings in capture mode, which records
   messages without sending them.
-- PR previews can hold copied data and real integrations; apply the same limits there.
+- PR previews hold sample data and have no delivery accounts. Apply the same limits there.
 - Remove rows you added by hand.
 
 ## Check the changed part
@@ -43,8 +43,11 @@ own, but Gmail, Quo, Twilio and ClickUp calls leave the machine.
   something at once, even on a slow API.
 - **Booking flow**: run the browser test, which uses capture mode and made-up keys. Its
   setup is in [the web guide](../../../apps/web-react-router/README.md#browser-test).
-- **Team pages** (`/team`): these need a signed-in development Clerk user. Without one,
-  check the page's tests and the API routes, and say that the signed-in page was not seen.
+- **Team pages** (`/team`): look at them signed in. Push first, because the preview's API
+  answers. Then run `./scripts/worktree-run.sh pnpm --filter web-react-router signed-in <PR number>`
+  and follow what it prints. It needs the Clerk connector
+  ([more](../../../.github/PR_ENVIRONMENTS.md#signing-in)). Without the connector, check the
+  page's tests and the API routes, and say that the signed-in page was not seen.
 - **API**: call the route on the API address. `/api/docs` lists them. Check that a request
   without authentication is refused where it should be.
 - **Agent behavior** (prompts, tool descriptions): unit tests cannot show it. Run the
