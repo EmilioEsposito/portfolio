@@ -43,7 +43,7 @@ node_is_compatible() {
     const need = process.argv[1].split(".").map(Number);
     process.exit((got.map((value, i) => value - need[i]).find(Boolean) || 0) < 0 ? 1 : 0)' \
     "$minimum_node" >/dev/null 2>&1 &&
-    node "$SCRIPT_DIR/check-node-trust.cjs" >/dev/null 2>&1
+    node "$SCRIPT_DIR/check-node-trust.cjs" --development >/dev/null 2>&1
 }
 
 if ! node_is_compatible; then

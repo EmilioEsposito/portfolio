@@ -87,6 +87,45 @@ test('the formatter reads both harnesses\' edit payloads', { skip: !fs.existsSyn
   assert.equal(text('notes.md'), ugly);
 });
 
+test('only Codex development can replace an immutable CA store with the same roots minus G3', t => {
+  const { checkSystem } = require('../check-node-trust.cjs');
+  const { X509Certificate } = require('node:crypto');
+  const [first, proxy, other] = require('node:tls').rootCertificates;
+  const dir = tempRepo(t);
+  const file = path.join(dir, 'filtered.pem');
+  const empty = path.join(dir, 'empty');
+  const extra = path.join(dir, 'proxy.pem');
+  fs.mkdirSync(empty);
+  fs.writeFileSync(extra, proxy);
+  const g3 = execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', '/dev/null',
+    '-subj', '/CN=emSign ECC Root CA - G3', '-days', '1',
+  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const system = [first, proxy, g3].map(pem => new X509Certificate(pem));
+  const env = {
+    CODEX_CLOUD: '1', SSL_CERT_DIR: empty, SSL_CERT_FILE: file,
+    CURL_CA_BUNDLE: file, REQUESTS_CA_BUNDLE: file, NODE_EXTRA_CA_CERTS: extra,
+  };
+  const verify = (overrides = {}, development = true) =>
+    checkSystem(system, 'test system', development, { ...env, ...overrides });
+  const write = (...certs) => fs.writeFileSync(file, certs.join('\n'));
+  write(proxy, first);
+  verify();
+  assert.throws(() => verify({}, false), /compromised G3/);
+  assert.throws(() => verify({ CODEX_CLOUD: '' }), /compromised G3/);
+  assert.throws(() => verify({ SSL_CERT_DIR: dir }), /must be empty/);
+  assert.throws(() => verify({ CURL_CA_BUNDLE: '' }), /same CA bundle/);
+  assert.throws(() => verify({ REQUESTS_CA_BUNDLE: extra }), /same CA bundle/);
+  assert.throws(() => verify({ NODE_TLS_REJECT_UNAUTHORIZED: '0' }), /verification/);
+  for (const certs of [[first], [first, other], [first, proxy, other], [first, proxy, g3], []]) {
+    write(...certs);
+    assert.throws(() => verify(), /system roots|compromised G3|no certificates/);
+  }
+  write(first, proxy);
+  fs.writeFileSync(extra, g3);
+  assert.throws(() => verify(), /NODE_EXTRA_CA_CERTS/);
+});
+
 test('Cloud setup rejects a substituted Node archive before extraction', { skip: process.platform !== 'linux' }, t => {
   const dir = tempRepo(t);
   fs.mkdirSync(path.join(dir, 'scripts'));
