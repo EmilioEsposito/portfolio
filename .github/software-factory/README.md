@@ -43,6 +43,7 @@ in all three, and reverting the change brings back the old one.
 | Stop routine updates | `gh workflow disable dependency_factory.yml` |
 | Stop the agents | `gh variable delete FACTORY_AGENTS` |
 | Stop both | `gh variable delete REVIEWER_APP_CLIENT_ID` |
+| Put the reviews back on Claude | Write `reviewer = "claude"` in [settings.toml](settings.toml) |
 | Undo a merge | `gh pr revert <number>`, then merge that. For an update, also put the package on hold |
 | Keep a package on its version | Add it to `holds` in [settings.toml](settings.toml) |
 | See the errors that would come next | `gh workflow run logfire_investigate.yml -f dry_run=true` |
