@@ -7,5 +7,7 @@
   "project": ["**/*.{ts,tsx,js,mjs,css}"],
   // These are copied from shadcn/ui as a whole, and not every part is used.
   "ignore": ["app/components/ui/**"],
+  // React Router writes these types when the type check runs, so a fresh checkout has none.
+  "ignoreUnresolved": ["/\\+types/"],
   "ignoreExportsUsedInFile": true
 }
