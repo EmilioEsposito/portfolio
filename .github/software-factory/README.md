@@ -19,9 +19,10 @@ What the factory has to know about this repository is here:
 
 Three workflows start it: [every day](../workflows/dependency_factory.yml) for updates,
 [twice a day](../workflows/logfire_investigate.yml) for errors, and
-[one for each task](../workflows/factory_agent.yml) of the agents. Each one names the commit of the
-factory that it uses. A newer version reaches this repository only when somebody changes that commit
-in all three, and reverting the change brings back the old one.
+[one for each task](../workflows/factory_agent.yml) of the agents. They run the newest
+code on the factory's `main`, so a change there works here from the next run on. If one breaks
+something, revert it there. To stay on an older version meanwhile, put its commit after the `@` in
+all three.
 
 ## Only in this repository
 

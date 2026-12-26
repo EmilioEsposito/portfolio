@@ -23,8 +23,7 @@ def workflow(name: str) -> dict:
     return yaml.load((ROOT / f".github/workflows/{name}.yml").read_text(), Loader=yaml.BaseLoader)
 
 
-def test_all_parts_run_at_one_exact_commit():
-    pins = set()
+def test_all_parts_follow_the_factorys_main():
     for name in ("dependency_factory", "factory_agent", "logfire_investigate"):
         config = workflow(name)
         assert config["on"].keys() <= {"schedule", "workflow_dispatch"}
@@ -36,11 +35,8 @@ def test_all_parts_run_at_one_exact_commit():
         # Only the two bots can write code. This token starts runs and writes in the issue.
         writes = {name for name, access in job["permissions"].items() if access == "write"}
         assert writes <= {"actions", "id-token", "issues"}
-        file, _, pin = job["uses"].partition("@")
-        assert file == f"EmilioEsposito/software-factory/.github/workflows/{name}.yml"
-        pins.add(pin)
-    (pin,) = pins
-    assert re.fullmatch("[0-9a-f]{40}", pin)
+        shared = f"EmilioEsposito/software-factory/.github/workflows/{name}.yml"
+        assert job["uses"] == f"{shared}@main"
 
 
 def test_the_agents_get_one_task_after_the_other():
