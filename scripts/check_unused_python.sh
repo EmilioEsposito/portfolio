@@ -13,6 +13,7 @@ fi
 # It also lists fields and methods, but libraries such as pydantic often use those by name.
 if unused=$(grep -E ': unused (function|class) ' <<<"$found"); then
   echo "$unused"
-  echo "Remove what nothing uses. If it has to stay, add it to ignore_names in [tool.vulture] and say why."
+  echo "Nothing uses these yet. If the change is not finished, leave them for now. When it is, remove"
+  echo "them, or add them to ignore_names in [tool.vulture] in pyproject.toml and say why."
   exit 1
 fi

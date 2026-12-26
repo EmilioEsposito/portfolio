@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Checks to pass before calling a change done. The same command serves people, any coding
-# agent, and the cloud Stop hook.
+# Checks to pass before calling a change done, for people and any coding agent.
 #
 #   scripts/check.sh          fast checks for the areas that differ from origin/main
 #   scripts/check.sh --full   every area, plus the backend suite and the web build
 #
-# Every check runs even after a failure, and the failures are listed at the end. CI
+# A check that passes prints one line, because an agent reads the whole output. After a
+# failure the others still run, and the failures are listed at the end. CI
 # (.github/workflows/tests.yml) stays the full contract: it adds the browser test and the
 # production images.
 set -uo pipefail
@@ -30,12 +30,21 @@ changed() { $FULL || grep -qE "$1" <<<"$CHANGED"; }
 
 FAILED=()
 RAN=0
+LOGS=$(mktemp -d) || exit 1
 check() {
   local name="$1"
   shift
   RAN=$((RAN + 1))
-  echo "==> $name"
-  "$@" || FAILED+=("$name")
+  local log="$LOGS/$RAN.log"
+  printf '%s: ' "$name"
+  if "$@" >"$log" 2>&1; then
+    echo "ok"
+    return
+  fi
+  FAILED+=("$name")
+  echo "FAILED. The last lines of $log:"
+  tail -n 60 "$log" # The tools sum up at the end.
+  echo
 }
 
 mcp_tests() { (cd apps/sernia_mcp && uv run pytest -q -m 'not live'); }
@@ -80,4 +89,5 @@ if ((${#FAILED[@]})); then
   echo "Failed: $(IFS=,; echo "${FAILED[*]}" | sed 's/,/, /g')"
   exit 1
 fi
+rm -r "$LOGS"
 echo "Passed: $RAN check(s)."

@@ -62,6 +62,8 @@ In a cloud session, run backend tests with `uv run pytest -q <test paths>`.
 the [verify skill](.agents/skills/verify/SKILL.md) to run the app. Report what you ran and
 what you could not check.
 
+- Run `check.sh` at the end of a change, not after each step. It also reports code that nothing
+  uses, which is normal until then, so do not delete what the next step needs.
 - Mock external calls. Mark tests that reach a real provider or model `live`; they are
   excluded by default. Tests that need ignored fixtures skip when those are absent.
 - Never send real SMS to external contacts from tests. Only a test that is marked `live` for this

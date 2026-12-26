@@ -129,39 +129,38 @@ test('a new Cloud shell runs checks with the Node and pnpm selected during setup
     -e|*check-node-trust.cjs) exit 0 ;;
     *) exit 1 ;;
   esac`);
-  executable(bin, 'pnpm', 'if [ "$1" = --version ]; then echo 1.2.3; else echo "$1 with $(node --version)"; fi');
+  executable(bin, 'pnpm', 'if [ "$1" = --version ]; then echo 1.2.3; else echo "$1 with $(node --version)" > "$HOME/ran"; fi');
   const env = { HOME: dir, PATH: `${old}:${process.env.PATH}` };
   // Setup exits before the checks run. Its PATH cannot reach the new shells.
   execFileSync('bash', ['scripts/setup-remote-node.sh'], { cwd: dir, env });
   for (const marker of [{ CODEX_CLOUD: '1' }, { CODEX_ENVIRONMENT_ID: 'fixture' }, { CLAUDE_CODE_REMOTE: 'true' }]) {
-    const output = execFileSync('bash', ['scripts/check.sh'], {
-      cwd: dir, env: { ...env, ...marker }, encoding: 'utf8',
-    });
-    assert.ok(output.includes(`test:security with v${version}`), output);
+    execFileSync('bash', ['scripts/check.sh'], { cwd: dir, env: { ...env, ...marker } });
+    const ran = path.join(dir, 'ran');
+    assert.equal(fs.readFileSync(ran, 'utf8'), `test:security with v${version}\n`);
+    fs.rmSync(ran);
   }
 });
 
-test('the Stop hook retries three times in the cloud and never blocks locally', t => {
+test('check.sh prints one line for a check that passes and the end of one that fails', t => {
   const dir = tempRepo(t);
   fs.mkdirSync(path.join(dir, 'scripts'));
-  const check = body => fs.writeFileSync(path.join(dir, 'scripts/check.sh'), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  const stop = (active, remote = 'true') =>
-    run('.claude/hooks/check-on-stop.sh', [], { stop_hook_active: active }, { CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_REMOTE: remote });
-
-  check('echo "Failed: web tests"; exit 1');
-  assert.equal(stop(false, '').status, 0);
-  const first = stop(false);
-  assert.equal(first.status, 2);
-  assert.match(first.stderr, /Failed: web tests/);
-  // Claude Code treats an exit 2 with empty stdout as a missing script in some cases.
-  assert.notEqual(first.stdout, '');
-  assert.deepEqual([stop(true).status, stop(true).status], [2, 2]);
-  const last = stop(true);
-  assert.equal(last.status, 0);
-  assert.match(JSON.parse(last.stdout).systemMessage, /not verified/);
-  assert.equal(stop(false).status, 2, 'a new turn starts a new count');
-  check('exit 0');
-  assert.equal(stop(true).status, 0);
+  fs.copyFileSync(path.join(root, 'scripts/check.sh'), path.join(dir, 'scripts/check.sh'));
+  execFileSync('git', ['add', 'scripts/check.sh'], { cwd: dir });
+  // A changed check.sh starts one check, and this stands in for it.
+  const checks = exit => {
+    const body = `#!/bin/sh\nseq 1 100\nexit ${exit}\n`;
+    fs.writeFileSync(path.join(dir, 'scripts/worktree-run.sh'), body, { mode: 0o755 });
+    return spawnSync('bash', ['scripts/check.sh'], { cwd: dir, encoding: 'utf8' });
+  };
+  const passed = checks(0);
+  assert.equal(passed.stdout, 'security and agent setup tests: ok\n\nPassed: 1 check(s).\n');
+  assert.equal(passed.status, 0);
+  const failed = checks(1);
+  assert.equal(failed.status, 1);
+  const [, log] = failed.stdout.match(/tests: FAILED\. The last lines of (\S+):\n41\n/);
+  assert.match(failed.stdout, /\n100\n[\s\S]*Failed: security and agent setup tests\n$/);
+  assert.equal(fs.readFileSync(log, 'utf8').split('\n')[0], '1', 'the file has all of it');
+  fs.rmSync(path.dirname(log), { recursive: true });
 });
 
 test('shared skills load in both harnesses', () => {
