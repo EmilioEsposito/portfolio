@@ -1,0 +1,32 @@
+name: Large files
+
+# A big file stays in every clone for good, even if a later commit deletes it. To allow one,
+# add the `large-file-ok` label to the pull request. The check then runs again and is skipped.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  large-files:
+    name: No new file over 1 MB
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'large-file-ok') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # HEAD merges the pull request (^2) into its base (^1). Sizes are compressed, as Git stores them.
+      - name: Look for large files in the new commits
+        run: |
+          large=$(git rev-list --objects HEAD^1..HEAD^2 |
+            git cat-file --batch-check='%(objecttype) %(objectsize:disk) %(rest)' |
+            awk '$1 == "blob" && $2 > 1000000')
+          [ -z "$large" ] && exit 0
+          echo "$large"
+          echo "::error::This adds a file over 1 MB (type, bytes and path are above). Take it out of the branch's commits, or add the large-file-ok label to keep it."
+          exit 1
