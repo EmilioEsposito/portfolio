@@ -47,10 +47,12 @@ def test_all_parts_follow_the_factorys_main():
         assert job["uses"] == f"{shared}@main"
 
 
-def test_a_label_gives_an_issue_to_the_agents():
+def test_a_label_or_a_retry_starts_the_agents():
     config = workflow("issue_task")
-    # Not on a comment or an edit, which others can make. The factory checks who wrote the issue.
-    assert config["on"] == {"issues": {"types": ["labeled"]}}
+    # Others can comment, too. The factory checks who wrote the issue, and takes only the owner's
+    # `retry` on an issue that it opened itself.
+    events = {"issues": {"types": ["labeled"]}, "issue_comment": {"types": ["created"]}}
+    assert config["on"] == events
     assert config["permissions"] == {} and config["cache-mode"] == "none"
     (job,) = config["jobs"].values()
     assert job == {

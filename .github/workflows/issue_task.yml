@@ -2,9 +2,13 @@ name: factory-issues
 
 # Gives an issue to the factory's agents once the owner puts the label `factory` on it:
 # https://github.com/EmilioEsposito/software-factory/blob/main/docs/issue_task.md
+# Also tries again what is stuck, once the owner comments `retry` on its issue:
+# https://github.com/EmilioEsposito/software-factory/blob/main/docs/needs_help.md
 on:
   issues:
     types: [labeled]
+  issue_comment:
+    types: [created]
 
 permissions: {}
 
