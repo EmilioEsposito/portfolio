@@ -309,7 +309,26 @@ async def test_a_second_visit_to_the_same_unit_gets_no_second_apply_text(world):
     assert report.apply_texts == 1
     assert len(apply_texts(world)) == 1
     assert len(apply_texts(world, ROBIN_MOBILE)) == 1
-    assert {notice.recipient for notice in await of_kind(APPLY)} == {ALEX_MOBILE, ROBIN_MOBILE}
+    notices = await of_kind(APPLY)
+    assert sorted((n.recipient, n.status) for n in notices) == sorted(
+        [(ALEX_MOBILE, "sent"), (ALEX_MOBILE, "skipped"), (ROBIN_MOBILE, "sent")]
+    )
+    (skipped,) = [n for n in notices if n.status == "skipped"]
+    assert skipped.guard_reason == daily_texts.APPLY_ALREADY_TEXTED
+    # Recorded, so the job finds nothing more to do for it.
+    report = await run(world, at(18, 30, day=friday))
+    assert report.apply_texts == 0 and len(apply_texts(world)) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_visits_due_in_one_run_get_one_apply_text(world):
+    await live()
+    await book(world)  # Wednesday 4 PM
+    await book(world, booking(at(17)))  # and again at 5 PM, the same day
+    # The job was off until 8 PM: both are due at once.
+    report = await run(world, at(20))
+    assert report.apply_texts == 1
+    assert apply_texts(world) == [APPLY_TEXT]
 
 
 @pytest.mark.asyncio

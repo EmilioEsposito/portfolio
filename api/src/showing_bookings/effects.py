@@ -134,21 +134,16 @@ async def lead_thread_for(thread_id: str, session: AsyncSession | None = None) -
     lead's showings are keyed by the lead's thread id (``lead_thread_id`` on the
     lead agent's conversation), while a queued email's job, and the Sernia AI
     Gmail tools, can carry another. Booking or looking up a lead by that other id
-    would make a second link and a showing tied to no lead, so it is mapped
-    through the job's conversation first.
+    would make a second link and a showing tied to no lead, so an id a job's
+    conversation maps is mapped first, even when a link was already made for it
+    by mistake. An id nothing maps is the lead's own only when a conversation or
+    a link already names it; a job alone, with no conversation saved yet, is not
+    enough, because its id is usually another mailbox's.
     """
     if session is None:
         async with AsyncSessionFactory() as own:
             return await lead_thread_for(thread_id, own)
     lead_id = AgentConversation.metadata_["lead_thread_id"].as_string()
-    if await session.scalar(
-        select(ZillowLeadLink.thread_id).where(ZillowLeadLink.thread_id == thread_id)
-    ) or await session.scalar(select(AgentConversation.id).where(lead_id == thread_id).limit(1)):
-        return thread_id
-    if not await session.scalar(
-        select(ZillowEmailJob.id).where(ZillowEmailJob.thread_id == thread_id).limit(1)
-    ):
-        return None
     mapped = await session.scalar(
         select(lead_id)
         .join(ZillowEmailJob, ZillowEmailJob.conversation_id == AgentConversation.id)
@@ -156,7 +151,15 @@ async def lead_thread_for(thread_id: str, session: AsyncSession | None = None) -
         .order_by(ZillowEmailJob.id.desc())
         .limit(1)
     )
-    return mapped or thread_id
+    if mapped:
+        return mapped
+    if await session.scalar(
+        select(AgentConversation.id).where(lead_id == thread_id).limit(1)
+    ) or await session.scalar(
+        select(ZillowLeadLink.thread_id).where(ZillowLeadLink.thread_id == thread_id)
+    ):
+        return thread_id
+    return None
 
 
 UNKNOWN_THREAD = (

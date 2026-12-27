@@ -182,36 +182,48 @@ async def lead_booking_for(
     )
 
 
-async def own_showings_now(thread_id: str, now: datetime) -> list[OwnShowing] | None:
+async def own_showings_now(
+    thread_id: str, now: datetime, *, apart_from_conversation: str | None = None
+) -> list[OwnShowing] | None:
     """The thread's own upcoming showings, as a case lists them. Read only.
 
     Unlike ``lead_booking_for`` it makes no booking link, so a check that only
     reads (an approval comparing the showings with its draft's) leaves no trace.
-    None, logged, when they cannot be read.
+    ``apart_from_conversation`` leaves out places booked for that conversation's
+    own reply, which its draft could not list. None, logged, when they cannot be
+    read.
     """
     try:
         async with AsyncSessionFactory() as session:
-            return await _own_showings(session, thread_id, now)
+            return await _own_showings(session, thread_id, now, apart_from_conversation)
     except Exception:
         logfire.exception("zillow lead: lead's showings unreadable")
         return None
 
 
-async def _own_showings(session: AsyncSession, thread_id: str, now: datetime) -> list[OwnShowing]:
-    rows = (
-        await session.execute(
-            select(ShowingAttendee, Showing)
-            .join(Showing, Showing.id == ShowingAttendee.showing_id)
-            .where(
-                ShowingAttendee.zillow_thread_id == thread_id,
-                Showing.starts_at > now,
-                # A place booked for a reply that was never sent: the
-                # lead never heard of it (``lead_bookings.py``).
-                ShowingAttendee.cancel_reason.is_distinct_from("reply_not_sent"),
-            )
-            .order_by(Showing.starts_at, ShowingAttendee.id)
+async def _own_showings(
+    session: AsyncSession,
+    thread_id: str,
+    now: datetime,
+    apart_from_conversation: str | None = None,
+) -> list[OwnShowing]:
+    query = (
+        select(ShowingAttendee, Showing)
+        .join(Showing, Showing.id == ShowingAttendee.showing_id)
+        .where(
+            ShowingAttendee.zillow_thread_id == thread_id,
+            Showing.starts_at > now,
+            # A place booked for a reply that was never sent: the
+            # lead never heard of it (``lead_bookings.py``).
+            ShowingAttendee.cancel_reason.is_distinct_from("reply_not_sent"),
         )
-    ).all()
+        .order_by(Showing.starts_at, ShowingAttendee.id)
+    )
+    if apart_from_conversation is not None:
+        query = query.where(
+            ShowingAttendee.lead_conversation_id.is_distinct_from(apart_from_conversation)
+        )
+    rows = (await session.execute(query)).all()
     return [
         _own(attendee, showing).model_copy(update={"unit": key})
         for attendee, showing in rows

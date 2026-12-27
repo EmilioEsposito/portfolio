@@ -667,7 +667,9 @@ async def apply_approval(
             # The lead booked, moved or cancelled after the draft was written: it
             # may offer or confirm a tour that no longer fits. Held either way,
             # edited or not, until approved again with the change shown.
-            changed = await _showings_changed(metadata, args, datetime.now(UTC))
+            changed = await _showings_changed(
+                conversation_id, metadata, args, datetime.now(UTC), edited=edited
+            )
             if changed is not None:
                 notes = [SHOWINGS_CHANGED, changed, *([EDIT_NOT_SENT] if edited else [])]
                 add_card_notes(messages, notes, decision.tool_call_id)
@@ -834,12 +836,18 @@ EDIT_NOT_SENT = "Your edited words were not sent; edit again if you still want t
 
 
 async def _showings_changed(
-    metadata: dict[str, Any], args: dict[str, Any], now: datetime
+    conversation_id: str,
+    metadata: dict[str, Any],
+    args: dict[str, Any],
+    now: datetime,
+    *,
+    edited: bool,
 ) -> str | None:
     """A line with the lead's showings now, when they differ from the draft's case.
 
-    Only for a reply that changes no tour (it answers a question, or points to
-    the booking link), the kind no booking check covers. None when they match,
+    For a reply that changes no tour (it answers a question, or points to the
+    booking link), and for any edited reply: the kinds no booking check covers.
+    None when they match,
     when the draft's case had no showings section (the booking service was not
     in use), when they cannot be read, and when this
     card already shows the same line: the person has seen the change and
@@ -850,18 +858,23 @@ async def _showings_changed(
     if drafted is None or not thread_id:
         return None
     reply = _stored_reply(metadata)
-    if reply is not None and reply.tour.status in TOUR_CHANGES:
-        # A reply that books, moves or cancels is checked against the showings
-        # when it is applied (``lead_bookings.plan_reply``), with its own hold.
+    if not edited and reply is not None and reply.tour.status in TOUR_CHANGES:
+        # Unedited, a reply that books, moves or cancels is checked against the
+        # showings when it is applied (``lead_bookings.plan_reply``), with its own
+        # hold. Edited words apply no booking change and get no such check.
         return None
-    current = await own_showings_now(thread_id, now)
+    current = await own_showings_now(thread_id, now, apart_from_conversation=conversation_id)
     if current is None:
         return None
 
     def key(item: OwnShowing) -> tuple[str, datetime, str]:
         return (item.unit.casefold(), item.start, item.status)
 
-    then = {key(item) for item in map(OwnShowing.model_validate, drafted) if item.start > now}
+    try:
+        saved = [OwnShowing.model_validate(item) for item in drafted]
+    except ValueError:  # a case saved in another shape: the draft's showings are unknown
+        return None
+    then = {key(item) for item in saved if item.start > now}
     if then == {key(item) for item in current}:
         return None
     line = SHOWINGS_NOW_PREFIX + _describe_showings(current, _timezone(metadata))

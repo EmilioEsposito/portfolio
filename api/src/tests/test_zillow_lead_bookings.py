@@ -2216,3 +2216,20 @@ async def test_with_the_switch_off_at_draft_time_nothing_is_held(lead):
 
     assert result["status"] == "completed"
     handle.send_reply.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_edited_confirmation_is_held_when_the_lead_cancelled_since(lead):
+    await booked_and_told(lead)
+    conversation_id = await lead.decide(outcome())  # a later reply that repeats it
+    _, attendees, _ = await rows()
+    async with lead.world.client() as client:
+        answer = await client.post(
+            f"{PUBLIC}/bookings/cancel", json={"cancel_token": attendees[0].cancel_token}
+        )
+    assert answer.status_code == 200, answer.text
+
+    result = await lead.decide_on(conversation_id, body="See you Wednesday!\n\nSernia")
+
+    assert result["status"] == "pending_approval"
+    assert handle.EDIT_NOT_SENT in await card_notes(conversation_id)

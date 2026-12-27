@@ -59,6 +59,7 @@ from api.src.tests.showing_public import (
     statuses,
 )
 from api.src.tests.test_rental_listings import clear_rental_data
+from api.src.zillow_leads import lead_links
 from api.src.zillow_leads.listing_data import as_listing_data
 from api.src.zillow_leads.models import ZillowEmailJob, ZillowLeadLink
 
@@ -138,13 +139,18 @@ async def read(**args) -> dict:
 
 
 async def add_lead_thread(thread_id: str) -> None:
-    """A Zillow lead's thread the lead agent has handled: one email job."""
+    """A Zillow lead's thread the lead agent has handled: an email job and its conversation."""
+    await add_job_from_another_mailbox(thread_id, thread_id)
+
+
+async def add_unhandled_job(thread_id: str) -> None:
+    """An email job the lead agent has not handled yet: no conversation is saved."""
     async with AsyncSessionFactory() as session:
         session.add(
             ZillowEmailJob(
                 message_id=f"msg-tools-{thread_id}",
                 thread_id=thread_id,
-                state="done",
+                state="pending",
                 created_at=NOW,
                 next_attempt_at=NOW,
                 expires_at=NOW,
@@ -316,6 +322,30 @@ async def test_a_thread_id_from_another_mailbox_reads_the_leads_own_link(world):
 
 def thread_token_in(thread: dict) -> str:
     return thread["booking_links"][UNIT].split("t=", 1)[1]
+
+
+@pytest.mark.asyncio
+async def test_a_link_made_by_mistake_for_another_mailboxs_id_is_passed_over(world):
+    await add_lead_thread(THREAD)
+    await add_job_from_another_mailbox(OTHER_MAILBOX_THREAD, THREAD)
+    orphan = await lead_links.token_for_thread(OTHER_MAILBOX_THREAD)
+
+    thread = (await read(zillow_thread_id=OTHER_MAILBOX_THREAD))["thread"]
+
+    assert thread["zillow_thread_id"] == THREAD
+    assert thread_token_in(thread) == await thread_token(THREAD) != orphan
+
+
+@pytest.mark.asyncio
+async def test_a_job_with_no_conversation_yet_is_unknown_and_gets_no_token(world):
+    await add_unhandled_job(OTHER_MAILBOX_THREAD)
+
+    thread = (await read(zillow_thread_id=OTHER_MAILBOX_THREAD))["thread"]
+
+    assert thread["problem"].startswith("No Zillow lead thread")
+    assert await thread_token(OTHER_MAILBOX_THREAD) is None
+    said = await tools.showing_book(ctx(), **CASEY, zillow_thread_id=OTHER_MAILBOX_THREAD)
+    assert said.startswith("Not booked. No Zillow lead thread")
 
 
 @pytest.mark.asyncio

@@ -76,6 +76,7 @@ APPLY_AFTER = delivery_checks.APPLY_AFTER
 APPLY_LOOKBACK = delivery_checks.APPLY_LOOKBACK
 # Apply texts that count as already given: queued, or may have reached the person.
 APPLY_COUNTED = ("pending", "held", "sent", "unknown")
+APPLY_ALREADY_TEXTED = "This mobile already has an apply text for the same apartment."
 
 
 class DailyTextReport(BaseModel):
@@ -204,17 +205,12 @@ async def _queue_apply_texts(session: AsyncSession, now: datetime, rules: Showin
         )
     }
     texted = await _units_texted_to_apply(session, {person.mobile for person in people})
-    people = [
-        person
-        for person in people
-        if not set(itinerary.requests(person, showings[person.showing_id]))
-        <= texted.get(person.mobile, set())
-    ]
-    if not people:
-        return 0
     link = apply_url()
+    queued = 0
     for person in people:
-        await outbox.enqueue(
+        showing = showings[person.showing_id]
+        units = set(itinerary.requests(person, showing))
+        notice = await outbox.enqueue(
             session,
             kind=APPLY_KIND,
             channel="sms",
@@ -223,14 +219,20 @@ async def _queue_apply_texts(session: AsyncSession, now: datetime, rules: Showin
             recipient=person.mobile,
             recipient_key=f"attendee:{person.id}",
             payload=TextPayload(
-                body=wording.apply_text(
-                    bookings.visit_of(showings[person.showing_id], rules, person), link
-                ),
+                body=wording.apply_text(bookings.visit_of(showing, rules, person), link),
                 daytime_timezone=rules.timezone,
             ),
             now=now,
         )
-    return len(people)
+        if units <= texted.get(person.mobile, set()):
+            # A second visit to the same apartment: saved as skipped, with the
+            # reason, so it is not picked up again and the team can see why.
+            notice.status = "skipped"
+            notice.guard_reason = APPLY_ALREADY_TEXTED
+            continue
+        texted.setdefault(person.mobile, set()).update(units)
+        queued += 1
+    return queued
 
 
 async def _units_texted_to_apply(session: AsyncSession, mobiles: set[str]) -> dict[str, set[str]]:
