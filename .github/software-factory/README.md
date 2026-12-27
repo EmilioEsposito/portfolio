@@ -14,6 +14,7 @@ What the factory has to know about this repository is here:
 | [settings.toml](settings.toml) | The apps, services and folders, the packages on hold, the packages that wait for the owner, and the worker's keys |
 | [worker.md](worker.md) | How the worker prepares its container and runs the tests |
 | [reviewer.md](reviewer.md) | What the tests cover |
+| [lessons.md](lessons.md) | What Emilio said about the factory's changes, and [what it became](https://github.com/EmilioEsposito/software-factory/blob/main/docs/lessons.md) |
 | [prepare.sh](prepare.sh) | Which certificates a job may trust |
 | [CODEOWNERS](../CODEOWNERS) | Which files the bots may change without the owner |
 
