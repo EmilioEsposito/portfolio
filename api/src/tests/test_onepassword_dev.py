@@ -577,7 +577,6 @@ def test_cloud_passes_only_portfolio_inputs_to_reader(monkeypatch, service, mark
         {dev_config.CLOUD_TOKEN: ""},
         {dev_config.CLOUD_TOKEN: "placeholder"},
         {dev_config.CLOUD_TOKEN: "ops_test", "RAILWAY_SERVICE_ID": "service"},
-        {dev_config.CLOUD_TOKEN: "ops_test", "CLAUDE_CODE_REMOTE": "true"},
     ],
 )
 def test_partial_or_conflicting_cloud_setup_fails_closed(monkeypatch, extra, capsys):
@@ -628,6 +627,37 @@ async def test_extra_vault_or_duplicate_id_stops_before_secret_read(problem):
     with pytest.raises(reader.ConfigError):
         await reader.read_settings(client, "web", cloud=True)
     client.environments.list_secrets.assert_not_awaited()
+
+
+@pytest.mark.parametrize("service", ["web", "api", "mcp"])
+def test_claude_session_gets_no_key_that_reaches_real_accounts(monkeypatch, capfd, service):
+    host = {"PATH": "/bin", "CLAUDE_CODE_REMOTE": "true", dev_config.CLOUD_TOKEN: "ops_test"}
+    monkeypatch.setattr(dev_config.os, "environ", host)
+    run = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(dev_config.subprocess, "run", run)
+    assert dev_config.main([service, "check"]) == 0
+    assert run.call_args.kwargs["env"] == host
+
+    stored = PAIR if service == "web" else dict.fromkeys(reader.SECRETS["api"], "real")
+    stored = stored | (BACKEND_PAIR if service != "web" else {})
+    client = cloud_client([reader.WEB, reader.BACKEND], stored)
+    monkeypatch.setitem(
+        sys.modules,
+        "onepassword",
+        SimpleNamespace(Client=SimpleNamespace(authenticate=AsyncMock(return_value=client))),
+    )
+    monkeypatch.setattr(reader, "service_token", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(sys, "argv", ["onepassword_dev.py", service, "check"])
+    launch = Mock(return_value=0)
+    monkeypatch.setattr(dev_config, "launch", launch)
+    assert reader.main() == 0
+    env, values = launch.call_args.args[2:4]
+    for given in (env, values):
+        passed_on = {k for k, v in stored.items() if given.get(k) == v}
+        assert passed_on and passed_on <= reader.CLAUDE_KEYS
+    if service != "mcp":
+        assert dev_config.validate(service, env) == []
+    assert ("TWILIO_AUTH_TOKEN" in capfd.readouterr().out) is (service == "api")
 
 
 @pytest.mark.parametrize("service", ["web", "api", "mcp"])

@@ -31,8 +31,9 @@ The wrapper selects the tools installed by setup for that command and its
 children. `scripts/check.sh` does this automatically.
 
 [Configured Codex Cloud tasks](#codex-cloud-1password-startup)
-use the same development Environments as macOS. Unconfigured Codex Cloud and
-Claude remote sessions use Railway's **development** environment for the
+use the same development Environments as macOS, and
+[configured Claude sessions](#claude-cloud-1password-startup) a part of them. Unconfigured Codex
+Cloud and Claude sessions use Railway's **development** environment for the
 selected service. The launcher stops if it cannot resolve that target.
 To override detection, set `DEV_CONFIG_SOURCE` to `railway` or `local`, or pass
 `--source`. A Railway token on a laptop does not change the default local source.
@@ -102,6 +103,20 @@ After saving the configuration, verify both sources report `1password` with
 retiring legacy access.
 To return to Railway, remove the reader binding and any legacy settings
 binding from that configuration while its previous Railway access is still available.
+
+## Claude cloud 1Password startup
+
+Claude Code on the web uses the same launcher. Save `PORTFOLIO_OP_SERVICE_ACCOUNT_TOKEN` in the
+cloud environment's settings, from a read-only account of its own with the same access as the Codex
+one. Its network must reach 1Password. Without the token, Claude sessions keep using Railway.
+
+These sessions read web pages and issues with an open network, so the launcher passes on only
+[`CLAUDE_KEYS`](onepassword_dev.py): sign-in for development, the development OpenRouter key and keys
+that only this app uses. ClickUp, Google, Quo and Twilio get no real key. `MADE_UP` fills in what the
+API needs to start, and calls to those services fail. Test them with made-up answers.
+
+This keeps the keys out of the app, its scripts and its logs. It is not a wall: a program that uses
+the token directly can still read both Environments.
 
 ## Local 1Password startup
 

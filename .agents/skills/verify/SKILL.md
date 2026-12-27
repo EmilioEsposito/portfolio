@@ -13,7 +13,7 @@ including one input that should be refused, and report what you saw.
 | Checkout | Command | Address |
 | --- | --- | --- |
 | Linked worktree | `./scripts/worktree-run.sh pnpm dev-with-fastapi` | `web_port` and `api_port` in `portfolio-worktree.json`, inside `git rev-parse --git-dir` |
-| Cloud checkout | `./scripts/worktree-run.sh pnpm dev-with-fastapi` | web 5173, API 8100 in Codex Cloud or 8000 in Claude Code |
+| Cloud checkout | `./scripts/worktree-run.sh pnpm dev-with-fastapi` | web 5173, API 8100 with a 1Password token, otherwise 8000 |
 | Primary checkout | `pnpm dev-with-fastapi` | web 5173, API 8000 |
 
 Run it in the background and wait until `/api/health` on the web address returns 200,

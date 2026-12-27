@@ -12,8 +12,9 @@ configuration enables private, reviewed seed fixtures; see
 [development setup](../docs/DEVELOPMENT.md#sanitized-seed-data-dev-environments).
 
 The Railway CLI is not installed; use the Railway connector for Railway
-operations. `RAILWAY_MCP_TOKEN` remains so the dev launchers can fetch development
-configuration. PR environments are named `portfolio-pr-<number>`.
+operations. The dev launchers read development keys from
+[1Password](../scripts/README.md#claude-cloud-1password-startup) when the session has its token, and
+otherwise from Railway with `RAILWAY_MCP_TOKEN`. PR environments are named `portfolio-pr-<number>`.
 Check `/tmp/.claude_remote_setup_ran` to confirm setup completed. Start services
 through the root `pnpm dev`, `pnpm fastapi-dev`, or `pnpm dev-with-fastapi` commands.
 
