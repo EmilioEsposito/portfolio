@@ -21,4 +21,4 @@ jobs:
       actions: write
       contents: read
       issues: write
-    uses: EmilioEsposito/software-factory/.github/workflows/issue_task.yml@main
+    uses: EmilioEsposito/software-factory/.github/workflows/factory-issues.yml@main

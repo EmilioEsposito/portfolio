@@ -32,7 +32,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-    uses: EmilioEsposito/software-factory/.github/workflows/logfire_investigate.yml@main
+    uses: EmilioEsposito/software-factory/.github/workflows/factory-errors.yml@main
     with:
       dry_run: ${{ inputs.dry_run || false }}
     secrets:
