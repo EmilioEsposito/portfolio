@@ -22,7 +22,9 @@ catches up after a missed run.
   text with the apply link (``<public base URL>/apply``) to each person still
   booked in a showing that was not cancelled, with a mobile and consent to
   texts, whose number is not known to be wrong and who is not marked a
-  no-show. One per person, never repeated. It goes from 8 AM to 9 PM, waiting
+  no-show. One per person, never repeated, and none for a person whose mobile
+  already has one for the same units from an earlier showing (a second visit
+  to the same apartment). It goes from 8 AM to 9 PM, waiting
   for 8 AM otherwise, and is checked again when delivered, so someone marked
   a no-show after it was queued gets nothing. Showings older than
   ``APPLY_LOOKBACK`` are left alone, so a job that was off for days does not
@@ -51,7 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.database.database import AsyncSessionFactory
 from api.src.rental_listings import service as listings_service
 from api.src.rental_listings.schema import ShowingRules
-from api.src.showing_bookings import bookings, delivery_checks, outbox, wording
+from api.src.showing_bookings import bookings, delivery_checks, itinerary, outbox, wording
 from api.src.showing_bookings.delivery_checks import (
     APPLY_KIND,
     HOST_MORNING_KIND,
@@ -72,6 +74,8 @@ from api.src.showing_bookings.schema import TextPayload
 
 APPLY_AFTER = delivery_checks.APPLY_AFTER
 APPLY_LOOKBACK = delivery_checks.APPLY_LOOKBACK
+# Apply texts that count as already given: queued, or may have reached the person.
+APPLY_COUNTED = ("pending", "held", "sent", "unknown")
 
 
 class DailyTextReport(BaseModel):
@@ -199,6 +203,15 @@ async def _queue_apply_texts(session: AsyncSession, now: datetime, rules: Showin
             select(Showing).where(Showing.id.in_({person.showing_id for person in people}))
         )
     }
+    texted = await _units_texted_to_apply(session, {person.mobile for person in people})
+    people = [
+        person
+        for person in people
+        if not set(itinerary.requests(person, showings[person.showing_id]))
+        <= texted.get(person.mobile, set())
+    ]
+    if not people:
+        return 0
     link = apply_url()
     for person in people:
         await outbox.enqueue(
@@ -218,6 +231,28 @@ async def _queue_apply_texts(session: AsyncSession, now: datetime, rules: Showin
             now=now,
         )
     return len(people)
+
+
+async def _units_texted_to_apply(session: AsyncSession, mobiles: set[str]) -> dict[str, set[str]]:
+    """The units each of these mobiles already has an apply text for, from any showing.
+
+    A text counts once it is queued or may have gone (``APPLY_COUNTED``); one
+    that failed, was skipped or cancelled, or was only captured does not.
+    """
+    rows = await session.execute(
+        select(ShowingNotice.recipient, ShowingAttendee, Showing)
+        .join(ShowingAttendee, ShowingAttendee.id == ShowingNotice.attendee_id)
+        .join(Showing, Showing.id == ShowingNotice.showing_id)
+        .where(
+            ShowingNotice.kind == APPLY_KIND,
+            ShowingNotice.status.in_(APPLY_COUNTED),
+            ShowingNotice.recipient.in_(mobiles),
+        )
+    )
+    texted: dict[str, set[str]] = {}
+    for mobile, person, showing in rows:
+        texted.setdefault(mobile, set()).update(itinerary.requests(person, showing))
+    return texted
 
 
 async def _queue_hour_texts(session: AsyncSession, now: datetime, rules: ShowingRules) -> int:

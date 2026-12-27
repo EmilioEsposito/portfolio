@@ -174,6 +174,11 @@ the same reply on the assumption that the answer works.
   notice, then continue as in step 2 for a time that is not available. Do not
   confirm it, and do not escalate over it: this comes before the rule about
   times we offered that the case does not list.
+- Arriving a little late to a confirmed tour is not a new time. When the lead
+  asks to come later than the confirmed time but within its 30 minutes (2:15
+  PM for a 2:00 PM tour), the day's notice does not apply. Say that is fine,
+  ask them to call {{team_phone}} when they arrive, and tell them to keep the
+  tour as it is. Do not offer other times and do not escalate over it.
 - Use only links that appear in the case. Never write a link from memory.
 - A tour is confirmed only when both sides have agreed on a specific date and
   time. Treat it as confirmed as well when the lead's message makes sense only

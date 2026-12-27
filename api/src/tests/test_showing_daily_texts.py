@@ -294,6 +294,25 @@ async def test_the_apply_text_goes_two_hours_after_the_start_and_once_only(world
 
 
 @pytest.mark.asyncio
+async def test_a_second_visit_to_the_same_unit_gets_no_second_apply_text(world):
+    await live()
+    await book(world)  # Wednesday 4 PM
+    await run(world, at(18))
+    assert apply_texts(world) == [APPLY_TEXT]
+
+    # Alex comes back on Friday; Robin sees it for the first time in the same showing.
+    friday = date(2027, 4, 16)
+    world.now = at(19)
+    await book(world, booking(at(16, day=friday)))
+    await book(world, robin(at(16, day=friday)))
+    report = await run(world, at(18, day=friday))
+    assert report.apply_texts == 1
+    assert len(apply_texts(world)) == 1
+    assert len(apply_texts(world, ROBIN_MOBILE)) == 1
+    assert {notice.recipient for notice in await of_kind(APPLY)} == {ALEX_MOBILE, ROBIN_MOBILE}
+
+
+@pytest.mark.asyncio
 async def test_the_apply_text_waits_for_8_am_when_it_falls_at_night(world):
     await live()
     await book(world)

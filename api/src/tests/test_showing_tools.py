@@ -20,6 +20,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy import delete, select
 
+from api.src.agent_conversations.models import AgentConversation
 from api.src.database.database import AsyncSessionFactory
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.general_agent import sernia_agent
@@ -64,6 +65,8 @@ from api.src.zillow_leads.models import ZillowEmailJob, ZillowLeadLink
 PUBLIC = "/api/showing-bookings/public"
 THREAD = "thread-tools-casey"
 UNKNOWN_THREAD = "thread-tools-nobody"
+# The same lead's thread as another mailbox's Gmail gives its id.
+OTHER_MAILBOX_THREAD = "thread-tools-casey-other-mailbox"
 WHEN = "Wed, Apr 14 at 4:00 PM"
 PLACE = "320 Example St (unit 320-03)"
 TEST_MODE = (
@@ -80,6 +83,9 @@ async def _clear_threads() -> None:
         )
         await session.execute(
             delete(ZillowEmailJob).where(ZillowEmailJob.message_id.like("msg-tools-%"))
+        )
+        await session.execute(
+            delete(AgentConversation).where(AgentConversation.id.like("conversation-tools-%"))
         )
         await session.commit()
 
@@ -142,6 +148,31 @@ async def add_lead_thread(thread_id: str) -> None:
                 created_at=NOW,
                 next_attempt_at=NOW,
                 expires_at=NOW,
+            )
+        )
+        await session.commit()
+
+
+async def add_job_from_another_mailbox(job_thread: str, lead_thread: str) -> None:
+    """An email job whose Gmail thread id is not the lead's: its conversation names the lead's."""
+    async with AsyncSessionFactory() as session:
+        session.add(
+            AgentConversation(
+                id=f"conversation-tools-{job_thread}",
+                agent_name="zillow_lead_agent",
+                messages=[],
+                metadata_={"lead_thread_id": lead_thread},
+            )
+        )
+        session.add(
+            ZillowEmailJob(
+                message_id=f"msg-tools-{job_thread}",
+                thread_id=job_thread,
+                state="done",
+                created_at=NOW,
+                next_attempt_at=NOW,
+                expires_at=NOW,
+                conversation_id=f"conversation-tools-{job_thread}",
             )
         )
         await session.commit()
@@ -269,6 +300,22 @@ async def test_a_threads_link_says_why_there_is_none(world):
     assert thread["booking_links"][UNIT]["no_link_because"].startswith(
         "Public booking is switched off"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_thread_id_from_another_mailbox_reads_the_leads_own_link(world):
+    await add_lead_thread(THREAD)
+    await add_job_from_another_mailbox(OTHER_MAILBOX_THREAD, THREAD)
+
+    thread = (await read(zillow_thread_id=OTHER_MAILBOX_THREAD))["thread"]
+
+    assert thread["zillow_thread_id"] == THREAD
+    assert thread_token_in(thread) == await thread_token(THREAD)
+    assert await thread_token(OTHER_MAILBOX_THREAD) is None
+
+
+def thread_token_in(thread: dict) -> str:
+    return thread["booking_links"][UNIT].split("t=", 1)[1]
 
 
 @pytest.mark.asyncio
@@ -508,6 +555,17 @@ async def test_a_booking_for_a_lead_is_the_threads_own_showing(world):
     (person,) = document["booked"][0]["people"]
     assert person["this_thread"] is True
     assert document["thread"]["own_showings"] == [{"unit": UNIT, "when": WHEN, "status": "booked"}]
+
+
+@pytest.mark.asyncio
+async def test_a_booking_by_another_mailboxs_thread_id_is_tied_to_the_lead(world):
+    await add_lead_thread(THREAD)
+    await add_job_from_another_mailbox(OTHER_MAILBOX_THREAD, THREAD)
+
+    await book_approved(**CASEY, texts_accepted=True, zillow_thread_id=OTHER_MAILBOX_THREAD)
+
+    _, (casey,), _ = await rows()
+    assert casey.zillow_thread_id == THREAD
 
 
 @pytest.mark.asyncio

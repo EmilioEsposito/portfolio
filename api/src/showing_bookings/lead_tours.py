@@ -45,6 +45,7 @@ from zoneinfo import ZoneInfo
 
 import logfire
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.database.database import AsyncSessionFactory
 from api.src.showing_bookings import bookings
@@ -170,33 +171,52 @@ async def lead_booking_for(
         token = await lead_links.token_for_thread(thread_id, now=now)
         async with AsyncSessionFactory() as session:
             settings = await read_settings(session)
-            rows = (
-                await session.execute(
-                    select(ShowingAttendee, Showing)
-                    .join(Showing, Showing.id == ShowingAttendee.showing_id)
-                    .where(
-                        ShowingAttendee.zillow_thread_id == thread_id,
-                        Showing.starts_at > now,
-                        # A place booked for a reply that was never sent: the
-                        # lead never heard of it (``lead_bookings.py``).
-                        ShowingAttendee.cancel_reason.is_distinct_from("reply_not_sent"),
-                    )
-                    .order_by(Showing.starts_at, ShowingAttendee.id)
-                )
-            ).all()
+            own_showings = await _own_showings(session, thread_id, now)
     except Exception:
         logfire.exception("zillow lead: lead's booking links and showings unreadable")
         return None
-    own_showings = [
-        _own(attendee, showing).model_copy(update={"unit": key})
-        for attendee, showing in rows
-        for key in (attendee.requested_units or [showing.unit])
-    ]
     booked = {own.unit.casefold() for own in own_showings if own.status == "booked"}
     return LeadBooking(
         booking_links=_links(settings, listing_data, token, booked),
         own_showings=own_showings,
     )
+
+
+async def own_showings_now(thread_id: str, now: datetime) -> list[OwnShowing] | None:
+    """The thread's own upcoming showings, as a case lists them. Read only.
+
+    Unlike ``lead_booking_for`` it makes no booking link, so a check that only
+    reads (an approval comparing the showings with its draft's) leaves no trace.
+    None, logged, when they cannot be read.
+    """
+    try:
+        async with AsyncSessionFactory() as session:
+            return await _own_showings(session, thread_id, now)
+    except Exception:
+        logfire.exception("zillow lead: lead's showings unreadable")
+        return None
+
+
+async def _own_showings(session: AsyncSession, thread_id: str, now: datetime) -> list[OwnShowing]:
+    rows = (
+        await session.execute(
+            select(ShowingAttendee, Showing)
+            .join(Showing, Showing.id == ShowingAttendee.showing_id)
+            .where(
+                ShowingAttendee.zillow_thread_id == thread_id,
+                Showing.starts_at > now,
+                # A place booked for a reply that was never sent: the
+                # lead never heard of it (``lead_bookings.py``).
+                ShowingAttendee.cancel_reason.is_distinct_from("reply_not_sent"),
+            )
+            .order_by(Showing.starts_at, ShowingAttendee.id)
+        )
+    ).all()
+    return [
+        _own(attendee, showing).model_copy(update={"unit": key})
+        for attendee, showing in rows
+        for key in (attendee.requested_units or [showing.unit])
+    ]
 
 
 def _own(attendee: ShowingAttendee, showing: Showing) -> OwnShowing:

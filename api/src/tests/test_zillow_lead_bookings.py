@@ -2137,3 +2137,82 @@ async def test_an_extra_offer_and_an_acceptance_each_wait_for_review(lead, monke
     assert len(showings) == len(attendees) == 1
     assert attendees[0].requested_units == [UNIT, more.unit]
     assert {notice.resident_unit for notice in notices if notice.resident_unit} == {UNIT, more.unit}
+
+
+# ---------------------------------------------------------------------------
+# A draft written before the lead booked, moved or cancelled is held
+# ---------------------------------------------------------------------------
+
+
+def link_only() -> LeadOutcome:
+    """A reply that only points the lead to their booking link: it books nothing."""
+    return outcome(tour={"status": "proposed", "start": None}, reply_body="Book here.\n\nSernia")
+
+
+async def book_through_link(lead: Lead) -> None:
+    token = await lead_links.token_for_thread(THREAD)
+    async with lead.world.client() as client:
+        answer = await client.post(
+            f"{PUBLIC}/units/{UNIT}/bookings", json=booking(lead_token=token)
+        )
+    assert answer.status_code == 201, answer.text
+
+
+@pytest.mark.asyncio
+async def test_a_draft_written_before_the_lead_booked_is_held_with_their_showings(lead):
+    conversation_id = await lead.decide(link_only())
+    await book_through_link(lead)
+
+    result = await lead.decide_on(conversation_id)
+
+    assert result["status"] == "pending_approval"
+    handle.send_reply.assert_not_awaited()
+    notes = await card_notes(conversation_id)
+    assert notes[-2:] == [
+        handle.SHOWINGS_CHANGED,
+        f"{handle.SHOWINGS_NOW_PREFIX}{UNIT} Wed Apr 14 at 4:00 PM, booked.",
+    ]
+
+    # Seen and approved again: it goes, and the booking stands.
+    result = await lead.decide_on(conversation_id)
+    assert result["status"] == "completed"
+    handle.send_reply.assert_awaited_once()
+    _, attendees, _ = await rows()
+    assert [a.status for a in attendees] == ["booked"]
+
+
+@pytest.mark.asyncio
+async def test_an_edited_draft_is_held_too_and_says_the_edit_was_not_sent(lead):
+    conversation_id = await lead.decide(link_only())
+    await book_through_link(lead)
+
+    result = await lead.decide_on(conversation_id, body="Edited words.\n\nSernia")
+
+    assert result["status"] == "pending_approval"
+    handle.send_reply.assert_not_awaited()
+    assert (await card_notes(conversation_id))[-1] == handle.EDIT_NOT_SENT
+
+
+@pytest.mark.asyncio
+async def test_a_draft_whose_showings_did_not_change_is_sent_at_once(lead):
+    await book_through_link(lead)
+    conversation_id = await lead.decide(link_only())
+
+    result = await lead.decide_on(conversation_id)
+
+    assert result["status"] == "completed"
+    handle.send_reply.assert_awaited_once()
+    assert handle.SHOWINGS_CHANGED not in result["output"]
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_at_draft_time_nothing_is_held(lead):
+    await switch_off()
+    conversation_id = await lead.decide(link_only())
+    await store_settings(lead_agent_uses_open_times=True)
+    await book_through_link(lead)
+
+    result = await lead.decide_on(conversation_id)
+
+    assert result["status"] == "completed"
+    handle.send_reply.assert_awaited_once()

@@ -33,6 +33,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.agent_conversations.models import AgentConversation
 from api.src.database.database import AsyncSessionFactory
 from api.src.rental_listings import service as listings_service
 from api.src.rental_listings.checks import RentalDataInvalid
@@ -125,17 +126,37 @@ def sending_sentence(settings: ShowingBookingSettings, unit: str | None = None) 
     return "Bookings are live for this unit: these go out."
 
 
-async def known_lead_thread(thread_id: str, session: AsyncSession | None = None) -> bool:
-    """Whether a Zillow lead thread has this id: the lead agent has handled it."""
+async def lead_thread_for(thread_id: str, session: AsyncSession | None = None) -> str | None:
+    """The lead's own thread id for an id the team passes, or None for a thread the
+    lead agent never handled.
+
+    Gmail gives each mailbox its own id for one thread. Booking links and the
+    lead's showings are keyed by the lead's thread id (``lead_thread_id`` on the
+    lead agent's conversation), while a queued email's job, and the Sernia AI
+    Gmail tools, can carry another. Booking or looking up a lead by that other id
+    would make a second link and a showing tied to no lead, so it is mapped
+    through the job's conversation first.
+    """
     if session is None:
         async with AsyncSessionFactory() as own:
-            return await known_lead_thread(thread_id, own)
-    found = await session.scalar(
-        select(ZillowEmailJob.thread_id).where(ZillowEmailJob.thread_id == thread_id).limit(1)
-    ) or await session.scalar(
+            return await lead_thread_for(thread_id, own)
+    lead_id = AgentConversation.metadata_["lead_thread_id"].as_string()
+    if await session.scalar(
         select(ZillowLeadLink.thread_id).where(ZillowLeadLink.thread_id == thread_id)
+    ) or await session.scalar(select(AgentConversation.id).where(lead_id == thread_id).limit(1)):
+        return thread_id
+    if not await session.scalar(
+        select(ZillowEmailJob.id).where(ZillowEmailJob.thread_id == thread_id).limit(1)
+    ):
+        return None
+    mapped = await session.scalar(
+        select(lead_id)
+        .join(ZillowEmailJob, ZillowEmailJob.conversation_id == AgentConversation.id)
+        .where(ZillowEmailJob.thread_id == thread_id, lead_id.is_not(None))
+        .order_by(ZillowEmailJob.id.desc())
+        .limit(1)
     )
-    return found is not None
+    return mapped or thread_id
 
 
 UNKNOWN_THREAD = (
@@ -218,8 +239,11 @@ async def _booking_preview(
     start, name, mobile, email = _check_fields(body)
     listing, rules = await bookings._listing(session, body.unit, now, only_open=False)
     settings = await read_settings(session)
-    if zillow_thread_id is not None and not await known_lead_thread(zillow_thread_id, session):
-        raise Refused(404, "unknown_thread", UNKNOWN_THREAD.format(thread=zillow_thread_id))
+    if zillow_thread_id is not None:
+        resolved = await lead_thread_for(zillow_thread_id, session)
+        if resolved is None:
+            raise Refused(404, "unknown_thread", UNKNOWN_THREAD.format(thread=zillow_thread_id))
+        zillow_thread_id = resolved
     try:
         # The same re-check ``place_booking`` makes, with calendars read afresh, so
         # the host named here is the host the booking would get.
