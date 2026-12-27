@@ -37,14 +37,14 @@ const roles: { name: string; aka: string; actor: Actor; decides: string }[] = [
     aka: "deterministic automation",
     actor: "script",
     decides:
-      "Which alerts are routine: the fix keeps the same major version, is at least three days old, and matches the hash on npm or PyPI. An alert without a fix, or for a package that no test covers, is left to me. For errors, which one comes next.",
+      "Which alerts are routine: the fix keeps the same major version, is at least three days old, and matches the hash on npm or PyPI. An alert without a fix, or for a package that no test covers, is left to me. For errors, which ones are new or came back.",
   },
   {
     name: "Worker",
     aka: "maker, generator",
     actor: "agent",
     decides:
-      "How to make the change, or that an error needs none. It can push only to its own branches, and it cannot approve or merge.",
+      "How to make the change, or that an error needs none. With several errors, also which ones matter most. It can push only to its own branches, and it cannot approve or merge.",
   },
   {
     name: "Reviewer",
@@ -222,7 +222,11 @@ export default function SoftwareFactoryPage() {
       </header>
 
       <Section id="flow-title" title="How a fix reaches production">
-        <p className={`mb-6 mt-2 max-w-3xl ${prose}`}>
+        <p className={`mt-2 max-w-3xl ${prose}`}>
+          A trigger starts the work: a security alert, an error in production, or an issue that I pick.
+          I can also start the worker by hand, with a few sentences.
+        </p>
+        <p className={`mb-6 mt-3 max-w-3xl ${prose}`}>
           A routine update takes the same steps every time, so a script does it. Its first batch, on
           December 22, 2026, fixed 32 alerts, about six in ten of those open (<Pull number={546} />),
           and I merged that one myself. A new major version can change how a package behaves, so an AI
@@ -260,15 +264,21 @@ export default function SoftwareFactoryPage() {
             could contain orders for them (prompt injection). So the limits are enforced outside the
             agents. GitHub refuses a bot’s merge without an approval, the script refuses changes to the
             files that steer the tests or the agents, and the agents’ containers hold no GitHub
-            token. The worker’s container is at Anthropic (Claude Managed Agents) and the reviewer’s at
-            OpenAI (Codex). A task can cost $8 at most, and each company stops at a monthly limit.
+            token. Each agent can run on Claude or on Codex, and a setting decides. In this repository, the
+            worker’s container is at Anthropic (Claude Managed Agents) and the reviewer’s at OpenAI
+            (Codex). A task can cost $8 at most, and each company stops at a monthly limit.
           </p>
           <p>
-            The worker can also test pages that need a sign-in. For that it has a key to a small test
-            app with one made-up user. The keys for its tests are in 1Password, apart from the ones I
-            develop with, and only the factory uses them. The worker sees only a stand-in for each. The real
-            key is added outside its container, on the way to the service it belongs to. If a stranger’s
-            text ever tricks the worker, these are the only keys it can misuse. The reviewer gets none.
+            The worker runs the app and the tests before it opens a pull request. When people can see the
+            change, it adds marked pictures from before and after, on a phone and on a desktop. For its tests
+            it has keys to a small test app with one made-up user, for pages that need a sign-in, and to an
+            AI service. Another key lets it look up the documentation of software libraries.
+          </p>
+          <p>
+            These keys are in 1Password, apart from the ones I develop with, and only the factory uses them.
+            The worker never sees a real one. It is added outside the worker’s container, on the way to the
+            service it belongs to. If a stranger’s text ever tricks the worker, these are the only keys it can
+            misuse. The reviewer gets none.
           </p>
         </div>
       </Section>
@@ -277,9 +287,14 @@ export default function SoftwareFactoryPage() {
         <div className={`mt-2 max-w-3xl space-y-3 ${prose}`}>
           <p>
             Twice a day, a script looks for new errors in Logfire, which records what happens in
-            production. It gives the worker one at a time, starting with the one that began first. The
-            worker looks for the cause and fixes it. If nobody has to act, or the facts fit several
-            causes, it says so and does not guess.
+            production. It gives the worker all that are not settled yet, 20 at most, and the worker decides
+            which matter most, starting with harm. The worker looks for the cause and fixes it, with up
+            to three small fixes in one pull request. If nobody has to act, or the facts fit several causes, it
+            says so and does not guess.
+          </p>
+          <p>
+            Every decision goes into one GitHub issue, with a short reason. The script reads that issue before
+            the next run, so it is the factory’s memory. A settled error is left alone until it comes back.
           </p>
           <p>
             The worker gets only facts: the type of the error, the line of code, the route or the job,
@@ -305,6 +320,20 @@ export default function SoftwareFactoryPage() {
           could contain orders for the agent, so it never becomes a task this way. The change then takes
           the same path as any other, and I read it before it ships.
         </p>
+      </Section>
+
+      <Section id="help-title" title="When it needs me">
+        <div className={`mt-2 max-w-3xl space-y-3 ${prose}`}>
+          <p>
+            Whatever waits for me is assigned to me on GitHub, which can reach my phone. Usually that is a
+            pull request. If the factory gets stuck without one, it opens an issue that says what went wrong.
+            I answer with a comment that starts with “retry”, and the agents try again with what I wrote.
+          </p>
+          <p>
+            Once a week, another AI agent reads what I said about the pull requests and proposes tests, checks
+            and rules, so that I do not have to say the same thing twice. I read those before they count, too.
+          </p>
+        </div>
       </Section>
 
       <Section id="upgrade-title" title="One real upgrade">
@@ -389,6 +418,14 @@ export default function SoftwareFactoryPage() {
           className={`inline-flex items-center gap-2 ${link}`}
         >
           Read how an issue becomes a task <ExternalLink aria-hidden="true" className="size-4" />
+        </a>
+        <a
+          href={`${FACTORY}/blob/main/docs/factory_agent.md`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`inline-flex items-center gap-2 ${link}`}
+        >
+          Read what the agents may do <ExternalLink aria-hidden="true" className="size-4" />
         </a>
       </footer>
     </main>
