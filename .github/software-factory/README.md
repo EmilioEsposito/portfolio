@@ -50,6 +50,7 @@ GitHub's list of workflows shows them as `factory-agent`, `factory-dependencies`
 | To | Do this |
 | --- | --- |
 | Give the agents one of your issues | Put the label `factory` on it. [Only your own issues count](https://github.com/EmilioEsposito/software-factory/blob/main/docs/issue_task.md) |
+| Help when the factory is stuck | Open the issue "Factory needs help: …" that is assigned to you, and comment `retry` with what the agents should know. [More about it](https://github.com/EmilioEsposito/software-factory/blob/main/docs/needs_help.md) |
 | Stop routine updates | `gh workflow disable dependency_factory.yml` |
 | Stop the agents | `gh variable delete FACTORY_AGENTS` |
 | Stop both | `gh variable delete REVIEWER_APP_CLIENT_ID` |
