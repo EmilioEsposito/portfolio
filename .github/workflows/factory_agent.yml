@@ -1,4 +1,4 @@
-name: factory-adhoc-agent
+name: factory-agent
 
 # Takes one task to a merged pull request. One AI agent does the work and another one reviews it.
 # How it works, what it costs and how to stop it:

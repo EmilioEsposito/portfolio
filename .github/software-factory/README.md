@@ -26,7 +26,7 @@ code on the factory's `main`, so a change there works here from the next run on.
 something, revert it there. To stay on an older version meanwhile, put its commit after the `@` in
 all four.
 
-GitHub's list of workflows shows them as `factory-adhoc-agent`, `factory-dependencies`, `factory-errors` and
+GitHub's list of workflows shows them as `factory-agent`, `factory-dependencies`, `factory-errors` and
 `factory-issues`.
 
 ## Only in this repository
