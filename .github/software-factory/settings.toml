@@ -24,6 +24,8 @@ owner_packages = [
     "starlette", "key-value", "svix", "standardwebhooks", "twilio", "web-?push", "vapid", "http-ece",
     "google-api", "dompurify", "mcp", "modelcontextprotocol", "pydantic-ai", "^ai$", "^@ai-sdk/",
 ]
+# A trial. Its questions leave the container, which is fine here because this code is public.
+worker_mcps = ["context7"]
 
 # The keys in the 1Password Environment of the factory, each with the hosts that may get it. To add one,
 # save it there and add a line here. Nothing else may use these keys, and none may reach a real
