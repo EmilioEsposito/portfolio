@@ -155,11 +155,15 @@ async def _thread_view(
     now: datetime,
 ) -> dict[str, Any]:
     """The thread's own links and showings, as the lead agent's case shows them."""
-    if not await effects.known_lead_thread(thread_id):
+    # Links and showings are keyed by the lead's own thread id: an id from another
+    # mailbox is mapped to it, so a lookup never makes a link tied to no lead.
+    resolved = await effects.lead_thread_for(thread_id)
+    if resolved is None:
         return {
             "zillow_thread_id": thread_id,
             "problem": effects.UNKNOWN_THREAD.format(thread=thread_id),
         }
+    thread_id = resolved
     # Asked as the lead agent asks with the booking service in use, whatever its
     # switch says: the link and the thread's showings do not depend on it.
     found = await lead_tours.lead_booking_for(
@@ -235,6 +239,12 @@ async def read(
     by_unit = {listing.unit.casefold(): listing for listing in listings}
     today = now.astimezone(ZoneInfo(rules.timezone)).date()
     limit = TIMES_FOR_ONE_UNIT if unit else TIMES_FOR_EACH_UNIT
+    # The lead's own thread id, which their showings carry (``effects.lead_thread_for``).
+    lead_thread = (
+        await effects.lead_thread_for(zillow_thread_id.strip()) or zillow_thread_id.strip()
+        if zillow_thread_id and zillow_thread_id.strip()
+        else None
+    )
     units = []
     for item in found.units:
         listing = by_unit[item.unit.casefold()]
@@ -259,7 +269,7 @@ async def read(
         "public_booking": public_booking_on(settings, current_environment()),
         "lead_agent_uses_booking_service": settings.lead_agent_uses_open_times,
         "units": units,
-        "booked": await _booked(now, found.timezone, unit, zillow_thread_id),
+        "booked": await _booked(now, found.timezone, unit, lead_thread),
         "agent_calendars": [
             {
                 "name": agent.name,
