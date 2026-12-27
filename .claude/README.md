@@ -6,8 +6,18 @@ Shared instructions, skills and checks are described in
 ## Cloud environment
 
 When `CLAUDE_CODE_REMOTE=true`, the session-start hook runs `setup_remote.sh`.
-It installs dependencies, starts local PostgreSQL, applies migrations, seeds
-non-production demo data, and builds the web app. Optional `SEED_BUCKET_*`
+It installs the pinned tools and all packages, starts local PostgreSQL, applies
+migrations and seeds non-production demo data.
+
+The hook does not run in a session with several repositories, or in a thread of a
+Claude project. There, run the same setup yourself, which takes under a minute:
+
+```bash
+bash .github/software-factory/container.sh
+. /tmp/portfolio-settings.sh  # in each new shell
+```
+
+The software factory's worker uses that script too. Optional `SEED_BUCKET_*`
 configuration enables private, reviewed seed fixtures; see
 [development setup](../docs/DEVELOPMENT.md#sanitized-seed-data-dev-environments).
 
