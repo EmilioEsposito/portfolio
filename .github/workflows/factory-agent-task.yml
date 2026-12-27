@@ -1,4 +1,4 @@
-name: factory-agent
+name: factory-agent-task
 
 # Takes one task to a merged pull request. One AI agent does the work and another one reviews it.
 # How it works, what it costs and how to stop it:
@@ -50,7 +50,7 @@ jobs:
       issues: write
       pull-requests: write
       statuses: read
-    uses: EmilioEsposito/software-factory/.github/workflows/factory_agent.yml@main
+    uses: EmilioEsposito/software-factory/.github/workflows/factory-agent-task.yml@main
     with:
       title: ${{ inputs.title }}
       task: ${{ inputs.task }}
