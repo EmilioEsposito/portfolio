@@ -30,12 +30,13 @@ cache-mode: none
 
 jobs:
   factory:
+    # The most that any of its jobs gets. Only the one that attaches the screenshots can write code.
     permissions:
       actions: read
-      contents: read
+      contents: write
       id-token: write
       issues: write
-      pull-requests: read
+      pull-requests: write
       statuses: read
     uses: EmilioEsposito/software-factory/.github/workflows/factory_agent.yml@main
     with:
