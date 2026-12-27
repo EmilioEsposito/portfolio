@@ -54,6 +54,8 @@ the main diagrams should be enough to see what the system does and where each pa
 
 - Call a thing by the same name in the code, the docs, the diagrams and the interface, unless the
   nearest guide gives a reason for two names.
+- Things that belong together one to one, such as a workflow and the script it runs, share a name. Where it
+  reads naturally, prefer a common prefix or suffix for peers, so that they also sort together.
 - If your change makes a name, a folder or a diagram misleading, correct that in the same change.
   Propose a larger reorganization on its own, and so any new name for something outside the code
   that others rely on, such as a URL or a setting.
