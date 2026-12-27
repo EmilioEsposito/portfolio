@@ -38,9 +38,11 @@ def test_all_parts_follow_the_factorys_main():
         assert config["cache-mode"] == "none"
         (job,) = config["jobs"].values()
         assert job.keys() == {"permissions", "uses", "with", "secrets"}
-        # Only the two bots can write code. This token starts runs and writes in the issue.
-        writes = {name for name, access in job["permissions"].items() if access == "write"}
-        assert writes <= {"actions", "id-token", "issues"}
+        # This token starts runs and writes in the issue. For the agents' workflow, the factory
+        # gives the rest only to a job that attaches screenshots and runs nothing of an agent.
+        writes = {scope for scope, access in job["permissions"].items() if access == "write"}
+        more = {"contents", "pull-requests"} if name == "factory_agent" else set()
+        assert writes - {"actions", "id-token", "issues"} == more
         shared = f"EmilioEsposito/software-factory/.github/workflows/{name}.yml"
         assert job["uses"] == f"{shared}@main"
 
