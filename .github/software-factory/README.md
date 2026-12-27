@@ -19,16 +19,13 @@ What the factory has to know about this repository is here:
 | [prepare.sh](prepare.sh) | Which certificates a job may trust |
 | [CODEOWNERS](../CODEOWNERS) | Which files the bots may change without the owner |
 
-Four workflows start it: [every day](../workflows/dependency_factory.yml) for updates,
-[twice a day](../workflows/logfire_investigate.yml) for errors,
-[one for the label](../workflows/issue_task.yml) `factory` on an issue, and
-[one for each task](../workflows/factory_agent.yml) of the agents. They run the newest
+Four workflows start it: [every day](../workflows/factory-dependencies.yml) for updates,
+[twice a day](../workflows/factory-errors.yml) for errors,
+[one for the label](../workflows/factory-issues.yml) `factory` on an issue, and
+[one for each task](../workflows/factory-agent-task.yml) of the agents. They run the newest
 code on the factory's `main`, so a change there works here from the next run on. If one breaks
 something, revert it there. To stay on an older version meanwhile, put its commit after the `@` in
 all four.
-
-GitHub's list of workflows shows them as `factory-agent`, `factory-dependencies`, `factory-errors` and
-`factory-issues`.
 
 ## Only in this repository
 
@@ -52,11 +49,11 @@ GitHub's list of workflows shows them as `factory-agent`, `factory-dependencies`
 | --- | --- |
 | Give the agents one of your issues | Put the label `factory` on it. [Only your own issues count](https://github.com/EmilioEsposito/software-factory/blob/main/docs/issue_task.md) |
 | Help when the factory is stuck | Open the issue "Factory needs help: …" that is assigned to you, and comment `retry` with what the agents should know. [More about it](https://github.com/EmilioEsposito/software-factory/blob/main/docs/needs_help.md) |
-| Test the factory itself cheaply | Start [`factory-agent`](../workflows/factory_agent.yml) by hand, pick a small `model` and name every step in the task. [More about it](https://github.com/EmilioEsposito/software-factory/blob/main/docs/factory_agent.md#another-model-for-one-run) |
-| Stop routine updates | `gh workflow disable dependency_factory.yml` |
+| Test the factory itself cheaply | Start [`factory-agent-task`](../workflows/factory-agent-task.yml) by hand, pick a small `model` and name every step in the task. [More about it](https://github.com/EmilioEsposito/software-factory/blob/main/docs/factory_agent.md#another-model-for-one-run) |
+| Stop routine updates | `gh workflow disable factory-dependencies.yml` |
 | Stop the agents | `gh variable delete FACTORY_AGENTS` |
 | Stop both | `gh variable delete REVIEWER_APP_CLIENT_ID` |
 | Put the reviews back on Claude | Write `reviewer = "claude"` in [settings.toml](settings.toml) |
 | Undo a merge | `gh pr revert <number>`, then merge that. For an update, also put the package on hold |
 | Keep a package on its version | Add it to `holds` in [settings.toml](settings.toml) |
-| See the errors that would come next | `gh workflow run logfire_investigate.yml -f dry_run=true` |
+| See the errors that would come next | `gh workflow run factory-errors.yml -f dry_run=true` |

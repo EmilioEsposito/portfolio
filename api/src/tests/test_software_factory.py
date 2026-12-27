@@ -30,7 +30,7 @@ def test_githubs_list_shows_the_factorys_workflows_together():
 
 
 def test_all_parts_follow_the_factorys_main():
-    for name in ("dependency_factory", "factory_agent", "logfire_investigate"):
+    for name in ("factory-dependencies", "factory-agent-task", "factory-errors"):
         config = workflow(name)
         assert config["on"].keys() <= {"schedule", "workflow_dispatch"}
         assert config["permissions"] == {}
@@ -41,14 +41,14 @@ def test_all_parts_follow_the_factorys_main():
         # This token starts runs and writes in the issue. For the agents' workflow, the factory
         # gives the rest only to a job that attaches screenshots and runs nothing of an agent.
         writes = {scope for scope, access in job["permissions"].items() if access == "write"}
-        more = {"contents", "pull-requests"} if name == "factory_agent" else set()
+        more = {"contents", "pull-requests"} if name == "factory-agent-task" else set()
         assert writes - {"actions", "id-token", "issues"} == more
         shared = f"EmilioEsposito/software-factory/.github/workflows/{name}.yml"
         assert job["uses"] == f"{shared}@main"
 
 
 def test_a_label_or_a_retry_starts_the_agents():
-    config = workflow("issue_task")
+    config = workflow("factory-issues")
     # Others can comment, too. The factory checks who wrote the issue, and takes only the owner's
     # `retry` on an issue that it opened itself.
     events = {"issues": {"types": ["labeled"]}, "issue_comment": {"types": ["created"]}}
@@ -57,12 +57,12 @@ def test_a_label_or_a_retry_starts_the_agents():
     (job,) = config["jobs"].values()
     assert job == {
         "permissions": {"actions": "write", "contents": "read", "issues": "write"},
-        "uses": "EmilioEsposito/software-factory/.github/workflows/issue_task.yml@main",
+        "uses": "EmilioEsposito/software-factory/.github/workflows/factory-issues.yml@main",
     }
 
 
 def test_the_agents_get_one_task_after_the_other():
-    config = workflow("factory_agent")
+    config = workflow("factory-agent-task")
     assert set(config["on"]) == {"workflow_dispatch"}
     assert config["run-name"] == "${{ inputs.title }}", "the factory looks for a task by this name"
     # Without `max`, GitHub drops all waiting tasks but the newest one.
