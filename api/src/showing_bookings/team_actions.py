@@ -190,13 +190,21 @@ async def book_for_caller(
     anything is saved or sent, and ``effects.EffectChanged`` is raised, carrying the
     paragraph as it now reads, unless it is the same.
     """
+    from api.src.showing_bookings import effects  # effects imports this module
+
     async with AsyncSessionFactory() as session:
         listing, rules = await bookings._listing(session, body.unit, now, only_open=False)
+        if zillow_thread_id is not None:
+            # Tied by the lead's own thread id, as a booking through their link is.
+            resolved = await effects.lead_thread_for(zillow_thread_id, session)
+            if resolved is None:
+                raise Refused(
+                    404, "unknown_thread", effects.UNKNOWN_THREAD.format(thread=zillow_thread_id)
+                )
+            zillow_thread_id = resolved
     start, name, mobile, email = _check_fields(body)
     checks = None
     if expected_effect is not None:
-        from api.src.showing_bookings import effects  # effects imports this module
-
         checks = effects.booking_still_as_approved(
             body, expected_effect, now=now, zillow_thread_id=zillow_thread_id
         )

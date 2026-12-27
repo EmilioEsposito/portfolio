@@ -78,7 +78,11 @@ from api.src.google.common.service_account_auth import get_delegated_credentials
 from api.src.google.gmail.service import send_email as _send_email
 from api.src.google.gmail.threading import GMAIL_SCOPES, _get_threading_headers
 from api.src.showing_bookings import guard, lead_bookings, lead_contacts
-from api.src.showing_bookings.lead_tours import lead_booking_for, tour_source_for_lead_agent
+from api.src.showing_bookings.lead_tours import (
+    lead_booking_for,
+    own_showings_now,
+    tour_source_for_lead_agent,
+)
 from api.src.showing_bookings.settings import current_environment, read_test_recipients
 from api.src.utils import team_links
 from api.src.utils.background_tasks import create_logged_task
@@ -92,7 +96,13 @@ from api.src.zillow_leads.agent import (
     TourState,
     respond,
 )
-from api.src.zillow_leads.case import TourSlot, build_case, case_record, render_case
+from api.src.zillow_leads.case import (
+    OwnShowing,
+    TourSlot,
+    build_case,
+    case_record,
+    render_case,
+)
 from api.src.zillow_leads.identity import HANDLER
 from api.src.zillow_leads.relay import relay_address
 from api.src.zillow_leads.thread import LeadThread, load_lead_thread
@@ -654,6 +664,18 @@ async def apply_approval(
             # override is ignored, and the recipient comes from the stored route.
             written = (decision.override_args or {}).get("body") or args.get("body", "")
             edited = written != args.get("body", "")
+            # The lead booked, moved or cancelled after the draft was written: it
+            # may offer or confirm a tour that no longer fits. Held either way,
+            # edited or not, until approved again with the change shown.
+            changed = await _showings_changed(
+                conversation_id, metadata, args, datetime.now(UTC), edited=edited
+            )
+            if changed is not None:
+                notes = [SHOWINGS_CHANGED, changed, *([EDIT_NOT_SENT] if edited else [])]
+                add_card_notes(messages, notes, decision.tool_call_id)
+                held.append(decision.tool_call_id)
+                held_lines.append(" ".join(["Not sent.", *notes]))
+                continue
             # Every link to a unit's booking page goes out with this thread's own
             # token, so a booking through it is tied to this lead (``reply_links``).
             # Whether the words were edited is decided on what the person wrote.
@@ -801,6 +823,75 @@ async def apply_approval(
             if d.tool_call_id in results
         ],
     }
+
+
+# A reply held because the lead's own showings changed after it was drafted.
+SHOWINGS_CHANGED = (
+    "This lead's showings changed after this reply was drafted, so it may offer or "
+    "confirm a tour that no longer fits. Read it again; approve again to send it."
+)
+SHOWINGS_NOW_PREFIX = "This lead's showings now: "
+TOUR_CHANGES = {"confirmed", "rescheduled", "cancelled"}
+EDIT_NOT_SENT = "Your edited words were not sent; edit again if you still want them."
+
+
+async def _showings_changed(
+    conversation_id: str,
+    metadata: dict[str, Any],
+    args: dict[str, Any],
+    now: datetime,
+    *,
+    edited: bool,
+) -> str | None:
+    """A line with the lead's showings now, when they differ from the draft's case.
+
+    For a reply that changes no tour (it answers a question, or points to the
+    booking link), and for any edited reply: the kinds no booking check covers.
+    None when they match,
+    when the draft's case had no showings section (the booking service was not
+    in use), when they cannot be read, and when this
+    card already shows the same line: the person has seen the change and
+    approved again.
+    """
+    drafted = (metadata.get("case") or {}).get("own_showings")
+    thread_id = metadata.get("lead_thread_id")
+    if drafted is None or not thread_id:
+        return None
+    reply = _stored_reply(metadata)
+    if not edited and reply is not None and reply.tour.status in TOUR_CHANGES:
+        # Unedited, a reply that books, moves or cancels is checked against the
+        # showings when it is applied (``lead_bookings.plan_reply``), with its own
+        # hold. Edited words apply no booking change and get no such check.
+        return None
+    current = await own_showings_now(thread_id, now, apart_from_conversation=conversation_id)
+    if current is None:
+        return None
+
+    def key(item: OwnShowing) -> tuple[str, datetime, str]:
+        return (item.unit.casefold(), item.start, item.status)
+
+    try:
+        saved = [OwnShowing.model_validate(item) for item in drafted]
+    except ValueError:  # a case saved in another shape: the draft's showings are unknown
+        return None
+    then = {key(item) for item in saved if item.start > now}
+    if then == {key(item) for item in current}:
+        return None
+    line = SHOWINGS_NOW_PREFIX + _describe_showings(current, _timezone(metadata))
+    return None if line in (args.get("team_notes") or []) else line
+
+
+def _describe_showings(showings: list[OwnShowing], timezone: str) -> str:
+    if not showings:
+        return "none."
+    zone = ZoneInfo(timezone)
+    return (
+        "; ".join(
+            f"{item.unit} {item.start.astimezone(zone):%a %b %-d at %-I:%M %p}, {item.status}"
+            for item in showings
+        )
+        + "."
+    )
 
 
 def _with_links_note(outcome: str, links_fixed: int) -> str:
