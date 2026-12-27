@@ -23,6 +23,9 @@ node test/e2e/serve.ts api > /tmp/api.log 2>&1 &
 node test/e2e/serve.ts web > /tmp/web.log 2>&1 &
 ```
 
+Then, in the same folder, `pnpm exec playwright cli open http://localhost:5765` opens it in the browser that
+is already here. The other commands, such as `snapshot`, `click` and `screenshot`, start the same way.
+
 # Test
 
 - Run the backend tests that cover your change with `uv run pytest -q <test files>`. Choose a few
