@@ -47,6 +47,20 @@ the code cannot show, give the reason with each rule, and put tool-specific setu
 - `apps/sernia_mcp` has its own environment and [guide](apps/sernia_mcp/AGENTS.md).
   Production runs it [inside FastAPI](api/src/sernia_mcp_host/README.md).
 
+## Understandable from above
+
+The owner steers at a high level and rarely reads the code line by line. So the folders, the names and
+the main diagrams should be enough to see what the system does and where each part of it is.
+
+- Call a thing by the same name in the code, the docs, the diagrams and the interface, unless the
+  nearest guide gives a reason for two names.
+- If your change makes a name, a folder or a diagram misleading, correct that in the same change.
+  Propose a larger reorganization on its own, and so any new name for something outside the code
+  that others rely on, such as a URL or a setting.
+- When the structure changes, show it before and after in the pull request.
+
+This describes the result. How to get there is your judgment.
+
 ## Verification
 
 A change is done when these pass and you have seen the changed behavior work:
@@ -88,6 +102,8 @@ one of these as blocking.
 - When a bug is one case of a pattern, list the other cases so they are fixed together.
 - Flag a change that weakens a check: skipped tests, looser guards or allowlists in
   `.claude/`, `.codex/` or `.github/`, or a widened recipient gate.
+- Flag a name, folder or diagram that the change makes misleading. Correcting one is part of the
+  change, but do not ask for a reorganization that the task does not need.
 - Leave out formatting, lockfiles, and anything CI already checks. Report at most five
   minor points, because each one costs another round.
 - On a second review, look only at what changed since the first.
