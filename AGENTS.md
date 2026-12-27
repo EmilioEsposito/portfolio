@@ -57,7 +57,8 @@ scripts/check.sh                           # fast checks for the areas you chang
 scripts/check.sh --full                    # everything, including the backend suite and web build
 ```
 
-In a cloud session, run backend tests with `uv run pytest -q <test paths>`.
+In a cloud session, run backend tests with `uv run pytest -q <test paths>`. If the tools or the
+database are missing there, [set the container up](.claude/README.md#cloud-environment) first.
 [CI](.github/workflows/tests.yml) is the full contract. For a user-visible change, follow
 the [verify skill](.agents/skills/verify/SKILL.md) to run the app. Report what you ran and
 what you could not check.

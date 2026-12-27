@@ -3,19 +3,25 @@
 ```bash
 cd /workspace/portfolio
 git fetch origin main:refs/remotes/origin/main
-export PIP_BREAK_SYSTEM_PACKAGES=1 NODE_USE_ENV_PROXY=1 PATH=/usr/local/bin:$PATH
-sh apps/sernia_mcp/trust/distrust-emsign.sh
-sh apps/sernia_mcp/trust/bootstrap-pip.sh python3
-python3 -m pip install -qU certifi "uv==$(grep -oPm1 'astral-sh/uv:\K[\d.]+' api/Dockerfile)"
-CLAUDE_CODE_REMOTE=true CLAUDE_ENV_FILE=/tmp/settings.sh bash .claude/setup_remote.sh
-. /tmp/settings.sh
+[ -f /tmp/portfolio-settings.sh ] || bash .github/software-factory/container.sh
+. /tmp/portfolio-settings.sh
 ```
 
-This tells Git what `origin/main` is, so that your change can be compared with it. Then it installs
-the packages and starts a test database, in about a minute. The GitHub CLI cannot be downloaded,
-which does not matter. If anything else fails, read the script and do what is needed. Use the
-versions of uv and pnpm that the repository pins, because another version can write a lockfile
-differently.
+This tells Git what `origin/main` is, so that your change can be compared with it. The script installs
+the versions of Node, pnpm and uv that the repository pins and all packages, and starts a test
+database, in about a minute. The settings hold for one shell, so repeat the last line in each new
+one. If a step fails, read the script and do what is needed. Another version of pnpm or uv can write
+a lockfile differently.
+
+To look at the app yourself, start the API on port 8765 and the web app on port 5765. They need no key:
+
+```bash
+psql "$DATABASE_URL" -c 'CREATE DATABASE portfolio_e2e'
+pnpm --filter web-react-router build
+cd apps/web-react-router
+node test/e2e/serve.ts api > /tmp/api.log 2>&1 &
+node test/e2e/serve.ts web > /tmp/web.log 2>&1 &
+```
 
 # Test
 
