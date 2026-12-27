@@ -1,4 +1,6 @@
 name: factory-dependencies
+# Without a title, GitHub shows the newest commit on main, which has nothing to do with the run.
+run-name: ${{ github.event_name == 'schedule' && 'Scheduled' || github.actor == 'github-actions[bot]' && 'Follow-up' || 'Manual' }} dependency check${{ inputs.packages && format(' of {0}', inputs.packages) || '' }}
 
 # Fixes routine Dependabot alerts and merges them without a person. What it lands and how to stop it:
 # https://github.com/EmilioEsposito/software-factory/blob/main/docs/dependency_factory.md

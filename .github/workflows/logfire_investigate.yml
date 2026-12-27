@@ -1,4 +1,6 @@
 name: factory-errors
+# Without a title, GitHub shows the newest commit on main, which has nothing to do with the run.
+run-name: ${{ github.event_name == 'schedule' && 'Scheduled' || 'Manual' }} error check${{ inputs.dry_run && ' (dry run)' || '' }}
 
 # Twice a day, gives a new error from production to the factory's agents. What they get to see:
 # https://github.com/EmilioEsposito/software-factory/blob/main/docs/logfire_investigate.md
