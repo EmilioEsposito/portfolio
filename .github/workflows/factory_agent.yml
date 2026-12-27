@@ -14,6 +14,18 @@ on:
         description: What to do, and how to know that it is done
         type: string
         required: true
+      model:
+        description: What the worker runs on, only in this run
+        type: choice
+        default: usual # as the settings say
+        options:
+          - usual
+          - claude/claude-haiku-5-5 # this one and Luna are for cheap tests of the factory itself
+          - codex/gpt-6-luna
+          - claude/claude-sonnet-5-6
+          - codex/gpt-6.2-sol
+          - claude/claude-opus-5-6
+          - codex/gpt-6.3-astra
 
 # The factory reads these names, and the name of this file, to see which tasks the agents have had.
 run-name: ${{ inputs.title }}
@@ -42,6 +54,7 @@ jobs:
     with:
       title: ${{ inputs.title }}
       task: ${{ inputs.task }}
+      model: ${{ inputs.model }}
     secrets:
       FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
       REVIEWER_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
