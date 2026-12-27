@@ -1,4 +1,4 @@
-name: Dependency factory
+name: factory-dependencies
 
 # Fixes routine Dependabot alerts and merges them without a person. What it lands and how to stop it:
 # https://github.com/EmilioEsposito/software-factory/blob/main/docs/dependency_factory.md

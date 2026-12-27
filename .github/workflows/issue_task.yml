@@ -1,4 +1,4 @@
-name: Issue task
+name: factory-issues
 
 # Gives an issue to the factory's agents once the owner puts the label `factory` on it:
 # https://github.com/EmilioEsposito/software-factory/blob/main/docs/issue_task.md
