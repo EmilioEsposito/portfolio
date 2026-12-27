@@ -23,6 +23,12 @@ def workflow(name: str) -> dict:
     return yaml.load((ROOT / f".github/workflows/{name}.yml").read_text(), Loader=yaml.BaseLoader)
 
 
+def test_githubs_list_shows_the_factorys_workflows_together():
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        if "EmilioEsposito/software-factory/.github/" in path.read_text():
+            assert workflow(path.stem)["name"].startswith("factory-"), path.name
+
+
 def test_all_parts_follow_the_factorys_main():
     for name in ("dependency_factory", "factory_agent", "logfire_investigate"):
         config = workflow(name)

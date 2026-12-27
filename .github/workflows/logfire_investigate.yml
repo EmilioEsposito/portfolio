@@ -1,4 +1,4 @@
-name: Logfire investigate
+name: factory-errors
 
 # Twice a day, gives a new error from production to the factory's agents. What they get to see:
 # https://github.com/EmilioEsposito/software-factory/blob/main/docs/logfire_investigate.md
