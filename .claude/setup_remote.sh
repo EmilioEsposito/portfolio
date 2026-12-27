@@ -1,6 +1,7 @@
 #!/bin/bash
-# Setup script for Claude Code remote environment
-# This script runs on SessionStart when CLAUDE_CODE_REMOTE="true"
+# Setup script for a disposable cloud container: the tools, the packages and a local database.
+# Claude Code runs it on SessionStart when CLAUDE_CODE_REMOTE="true". Where nothing does, such as in
+# the software factory, .github/software-factory/container.sh runs it. It can run again at any time.
 
 # Only run in remote environments
 if [ "$CLAUDE_CODE_REMOTE" != "true" ]; then
@@ -28,7 +29,8 @@ echo "Project directory: $PROJECT_DIR"
 echo ""
 echo "--- Starting pnpm install in background ---"
 bash scripts/setup-remote-node.sh || exit 1
-export PATH="$HOME/.local/share/portfolio/node-$(<.nvmrc)/bin:$PATH"
+bash scripts/setup-remote-python.sh || exit 1
+export PATH="$HOME/.local/share/portfolio/bin:$HOME/.local/share/portfolio/node-$(<.nvmrc)/bin:$PATH"
 # Install with --frozen-lockfile so a session never silently rewrites pnpm-lock.yaml.
 # A plain `pnpm install` rewrites lockfile metadata and drops the pnpm.overrides
 # security pins, leaving every web session with a dirty tree that can get committed
@@ -95,10 +97,6 @@ fi
 echo ""
 echo "--- Python Environment Setup ---"
 
-# Refuse stale installers/custom CA bundles; see docs/PYTHON_TRUST.md.
-bootstrap="$(uv python find --no-python-downloads --system "$(cat .python-version)" 2>/dev/null || command -v python3)"
-"$bootstrap" apps/sernia_mcp/trust/check_python_trust.py --require-uv || exit 1
-
 echo "Creating Python venv and installing dependencies..."
 uv sync --locked || exit 1
 source .venv/bin/activate
@@ -145,12 +143,12 @@ if [ -f "$PG_HBA" ]; then
 fi
 
 echo "Starting PostgreSQL..."
-service postgresql start 2>/dev/null || true
-sleep 2
-if pg_isready -h localhost -p 5432 >/dev/null 2>&1; then
+service postgresql start || true
+if timeout 20 bash -c 'until pg_isready -q -h localhost -p 5432; do sleep 0.5; done'; then
   echo "PostgreSQL is ready"
 else
-  echo "WARNING: PostgreSQL may have failed to start"
+  echo "ERROR: PostgreSQL did not start"
+  exit 1
 fi
 
 echo "Creating portfolio user and database..."
@@ -160,7 +158,7 @@ psql -U postgres -c "CREATE DATABASE portfolio OWNER portfolio;" 2>/dev/null || 
 # Persist environment variables for the session via CLAUDE_ENV_FILE
 # These are available to ALL subsequent Bash tool calls — no .env file needed
 if [ -n "$CLAUDE_ENV_FILE" ]; then
-  printf 'export PATH="$HOME/.local/share/portfolio/node-%s/bin:$PATH"\n' "$(<.nvmrc)" >> "$CLAUDE_ENV_FILE"
+  printf 'export PATH="$HOME/.local/share/portfolio/bin:$HOME/.local/share/portfolio/node-%s/bin:$PATH"\n' "$(<.nvmrc)" >> "$CLAUDE_ENV_FILE"
   echo 'export DATABASE_URL="postgresql://portfolio:portfolio@localhost:5432/portfolio"' >> "$CLAUDE_ENV_FILE"
   echo 'export DATABASE_URL_UNPOOLED="postgresql://portfolio:portfolio@localhost:5432/portfolio"' >> "$CLAUDE_ENV_FILE"
   echo 'export DATABASE_REQUIRE_SSL="false"' >> "$CLAUDE_ENV_FILE"
@@ -173,7 +171,7 @@ export DATABASE_URL_UNPOOLED="postgresql://portfolio:portfolio@localhost:5432/po
 export DATABASE_REQUIRE_SSL="false"
 
 echo "Running database migrations..."
-alembic upgrade head 2>/dev/null || echo "WARNING: Migrations may have issues, but continuing..."
+alembic upgrade head > /tmp/alembic.log 2>&1 || { tail -20 /tmp/alembic.log; echo "ERROR: the migrations failed"; exit 1; }
 
 echo "Seeding database..."
 uv run python api/seed_db.py 2>/dev/null
@@ -196,7 +194,9 @@ if [ $PNPM_EXIT -eq 0 ]; then
     echo "pnpm dependencies installed"
   fi
 else
-  echo "WARNING: pnpm install failed (exit $PNPM_EXIT). Check $PNPM_LOG"
+  tail -20 "$PNPM_LOG"
+  echo "ERROR: pnpm install failed (exit $PNPM_EXIT). Check $PNPM_LOG"
+  exit 1
 fi
 
 # =============================================================================

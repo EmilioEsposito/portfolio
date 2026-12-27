@@ -86,7 +86,9 @@ def test_a_package_on_hold_has_a_date_and_a_reason():
 def test_the_agents_can_reach_what_the_setup_downloads():
     """These scripts prepare the worker's container. It does without the GitHub CLI."""
     scripts = (
+        ".github/software-factory/container.sh",
         ".claude/setup_remote.sh",
+        "scripts/setup-remote-python.sh",
         "scripts/setup-remote-node.sh",
         "scripts/install-pnpm.cjs",
         "apps/sernia_mcp/trust/bootstrap-pip.sh",
