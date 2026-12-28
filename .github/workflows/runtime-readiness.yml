@@ -79,6 +79,7 @@ jobs:
       - name: Check the isolated SDK wheels without running the reader
         if: '!cancelled()'
         run: |
-          for platform in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
+          # uv's plain Linux target means glibc 2.28. The SDK's wheels need 2.32.
+          for platform in x86_64-manylinux_2_32 aarch64-apple-darwin x86_64-apple-darwin; do
             uv sync --no-config --script scripts/onepassword_dev.py --locked --no-build --dry-run --python-platform "$platform"
           done
