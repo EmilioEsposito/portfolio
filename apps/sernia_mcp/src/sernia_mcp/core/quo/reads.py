@@ -30,8 +30,9 @@ class QuoContactReads:
     phone_map: Callable[[list[dict]], dict[str, str]]
     timestamp: Callable[[str], str]
     call_tool_name: str = "quo_get_call_details"
-    # Missing call summaries and transcripts are normal. The agent suppresses
-    # tracing these three requests to keep expected 404s out of API alerts.
+    # Missing call summaries and transcripts are normal. Both callers
+    # keep these expected 404s out of API alerts: the agent suppresses tracing
+    # the three requests, and the connector records a 404 below error level.
     trace_context: Callable[[], AbstractContextManager] = nullcontext
 
     async def quo_search_contacts(self, query: str) -> str:
