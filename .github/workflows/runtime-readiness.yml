@@ -24,7 +24,6 @@ jobs:
           - {name: api, file: api/Dockerfile, context: .}
           - {name: mcp, file: apps/sernia_mcp/Dockerfile, context: apps/sernia_mcp}
           - {name: web, file: apps/web-react-router/Dockerfile, context: .}
-          - {name: expo, file: apps/my-expo-app/Dockerfile, context: .}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -46,7 +45,7 @@ jobs:
         if: matrix.name == 'api'
         run: scripts/check_api_startup.sh candidate
       - name: Inventory Node, OpenSSL, CA roots and package managers
-        if: matrix.name == 'web' || matrix.name == 'expo'
+        if: matrix.name == 'web'
         run: docker run --rm --network none candidate sh -ec 'node /opt/check-node-trust.cjs && npm --version && pnpm --version'
       - name: One-time Twilio verification
         if: github.event_name == 'workflow_dispatch' && matrix.name == 'api' && inputs.twilio_phase != 'off'

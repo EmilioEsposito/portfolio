@@ -61,7 +61,6 @@ URL prefix of each package's routes; "none" means it serves no routes.
 | `apscheduler_service/` | Shared | `/api/apscheduler` |
 | `cron.py` | Shared | `/api/cron` |
 | `database/` | Shared | none |
-| `push/` | Shared | `/api/push` (Expo app tokens) |
 | `schedulers/` | Shared | `/api/schedulers` |
 | `user/` | Shared | `/api/user` |
 | `utils/` | Shared | none |

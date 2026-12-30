@@ -134,8 +134,9 @@ ignore_decorators = ["@*"] # a framework calls these, such as routes, agent tool
 ignore_names = [
     "pytest_*",    # pytest calls these hooks
     "wait_for_db", # api/start.sh calls it
-    "Example",     # without these two models, Alembic's next migration would drop their tables
+    "Example",     # without these three models, Alembic's next migration would drop their tables
     "Example2",
+    "PushToken",
 ]
 
 [tool.ruff]

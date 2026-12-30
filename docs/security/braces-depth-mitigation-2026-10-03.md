@@ -7,6 +7,8 @@ All published `braces` versions through 3.0.3 are affected; no patched release w
 available on 2026-10-03. It reaches the workspace through micromatch in build and
 mobile tooling. No production exploit testing was performed.
 
+Removed on 2026-12-30 with the Expo app, the only user of `braces`.
+
 `patches/braces@3.0.3.patch` follows the mitigation recommended in
 [upstream issue #70](https://github.com/micromatch/braces/issues/70): bound nesting
 in the parser before the recursive compile, expand, and stringify walkers run.

@@ -13,7 +13,6 @@ RUN node --use-env-proxy install-pnpm.cjs
 
 FROM base AS deps
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc ./
-COPY patches ./patches
 COPY apps/web-react-router/package.json ./apps/web-react-router/
 RUN pnpm install --filter web-react-router --frozen-lockfile
 
@@ -26,7 +25,7 @@ WORKDIR /app/apps/web-react-router
 # The deps stage already installed from the lockfile. Without this setting pnpm
 # re-checks the install before running a script: when the cached deps layer is
 # older than the files copied above, it runs `pnpm install` here, where the
-# lockfile and patches/ are absent, and the build fails.
+# lockfile is absent, and the build fails.
 RUN pnpm --config.verify-deps-before-run=false run build
 
 FROM base
@@ -34,7 +33,6 @@ WORKDIR /app
 # Copy root package.json for pnpm config, .npmrc for build settings, app package.json for deps
 # pnpm-workspace.yaml needed for allowBuilds config
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
-COPY patches ./patches
 COPY apps/web-react-router/package.json ./apps/web-react-router/
 WORKDIR /app/apps/web-react-router
 RUN pnpm install --filter web-react-router --prod --frozen-lockfile --ignore-scripts

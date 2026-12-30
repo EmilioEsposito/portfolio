@@ -53,9 +53,8 @@ def check_versions(root: Path = ROOT) -> set[str]:
         archive = f"node-v{node}-linux-{arch}.tar.xz"
         if archive not in archives:
             raise ValueError(f"Missing SHA-256 for {archive} in {checksums.name}")
-    for app in ("web-react-router", "my-expo-app"):
-        docker = root / "apps" / app / "Dockerfile"
-        check(docker, re.search(r"^FROM (\S+)", docker.read_text(), re.M)[1], f"node:{node}-alpine")
+    docker = root / "apps/web-react-router/Dockerfile"
+    check(docker, re.search(r"^FROM (\S+)", docker.read_text(), re.M)[1], f"node:{node}-alpine")
     for manifest in (root / "package.json", root / "apps/web-react-router/package.json"):
         check(manifest, json.loads(manifest.read_text())["engines"]["node"], f">={node}")
 

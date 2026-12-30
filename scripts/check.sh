@@ -57,12 +57,12 @@ if changed '\.py$|(^|/)(pyproject\.toml|ruff\.toml|uv\.lock)$'; then
   check "ruff format" uv run ruff format --check .
   check "unused Python code" scripts/check_unused_python.sh
 fi
-if changed '^(apps/web-react-router|packages|patches)/|^(package\.json|pnpm-.*\.yaml)$'; then
+if changed '^apps/web-react-router/|^(package\.json|pnpm-.*\.yaml)$'; then
   check "unused web code" ./scripts/worktree-run.sh pnpm --filter web-react-router unused
   check "web typecheck" ./scripts/worktree-run.sh pnpm --filter web-react-router typecheck
   check "web tests" ./scripts/worktree-run.sh pnpm --filter web-react-router test
 fi
-if changed '^(\.claude|\.codex|\.agents|apps/my-expo-app|packages|patches|scripts/tests)/|^scripts/((check|worktree-run|setup-remote-node)\.sh|node-linux\.sha256)$|^(\.nvmrc|package\.json|pnpm-.*\.yaml)$'; then
+if changed '^(\.claude|\.codex|\.agents|scripts/tests)/|^scripts/((check|worktree-run|setup-remote-node)\.sh|node-linux\.sha256)$|^(\.nvmrc|package\.json|pnpm-.*\.yaml)$'; then
   check "security and agent setup tests" ./scripts/worktree-run.sh pnpm test:security
 fi
 if changed '^apps/sernia_mcp/'; then
