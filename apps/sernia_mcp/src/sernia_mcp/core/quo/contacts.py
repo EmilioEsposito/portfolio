@@ -14,6 +14,7 @@ import httpx
 
 from sernia_mcp.clients._fuzzy import fuzzy_filter_json
 from sernia_mcp.clients.quo import build_quo_client, get_all_contacts
+from sernia_mcp.clients.rate_limit import expect_not_found
 from sernia_mcp.config import (
     QUO_INTERNAL_COMPANY,
     QUO_SERNIA_AI_PHONE_ID,
@@ -305,6 +306,7 @@ def _contact_reads(client: httpx.AsyncClient) -> QuoContactReads:
         fuzzy=fuzzy_filter_json,
         phone_map=_build_phone_map,
         timestamp=_ts,
+        trace_context=expect_not_found,
     )
 
 
@@ -919,6 +921,7 @@ def _threads(client: httpx.AsyncClient) -> QuoThreads:
         QUO_SHARED_EXTERNAL_PHONE_ID,
         QUO_SERNIA_AI_PHONE_ID,
         QUO_INTERNAL_COMPANY,
+        trace_context=expect_not_found,
     )
 
 

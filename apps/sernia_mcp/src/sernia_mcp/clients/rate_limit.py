@@ -60,6 +60,9 @@ constructing the ``httpx.AsyncClient`` — see ``service._openphone_client`` and
 
 import asyncio
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import httpx
 import logfire
@@ -211,6 +214,23 @@ def _level_for_status(status_code: int) -> str | None:
     return None
 
 
+_not_found_expected: ContextVar[bool] = ContextVar("quo_not_found_expected", default=False)
+
+
+@contextmanager
+def expect_not_found() -> Iterator[None]:
+    """Record a 404 inside this block at the default level instead of error.
+
+    For lookups where a missing item is a normal answer. Every other failure
+    keeps its error level, and the request keeps its span.
+    """
+    token = _not_found_expected.set(True)
+    try:
+        yield
+    finally:
+        _not_found_expected.reset(token)
+
+
 class RateLimitedTransport(httpx.AsyncBaseTransport):
     """httpx transport that paces requests through the shared token bucket,
     retries ``429`` responses with ``Retry-After``-aware backoff, and retries
@@ -320,6 +340,8 @@ class RateLimitedTransport(httpx.AsyncBaseTransport):
             if attempts > 1:
                 span.set_attribute("openphone.attempts", attempts)
             level = _level_for_status(response.status_code)
+            if response.status_code == 404 and _not_found_expected.get():
+                level = None
             if level is not None:
                 span.set_level(level)
 
