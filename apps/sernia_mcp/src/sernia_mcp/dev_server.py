@@ -33,7 +33,7 @@ from fastmcp import FastMCP
 
 from sernia_mcp.core import showing_bookings as showing_core
 from sernia_mcp.core.types import EmailSendResult, GroupSmsRouting, SmsResult, SmsRouting
-from sernia_mcp.tools import approvals
+from sernia_mcp.tools import approvals, playbooks
 from sernia_mcp.tools import showing_bookings as showing_tools
 
 # -----------------------------------------------------------------------------
@@ -149,10 +149,26 @@ async def _fake_create_contact_core(**fields: object) -> str:
     return "Contact created in the local preview only."
 
 
+class _DemoPlaybook:
+    async def preview(self, token: str, owner: str, revision_id: str) -> str:
+        return (
+            f"Create .claude/skills/sample/SKILL.md\nRevision: {revision_id}\n"
+            "Title: Sample review\n\n# Review records\n\n"
+            "Confirm the date and report any missing records. Keep {{ placeholders }} literal."
+        )
+
+    async def publish(self, token: str, owner: str, revision_id: str, approved: str) -> str:
+        return "Published in the mock only."
+
+
+playbooks._connection = lambda: (_DemoPlaybook(), "mock", "local")
+
+
 # FastMCP's dev UI draws cards but does not declare the MCP Apps extension, so
 # the check that keeps confirm tools from clients without cards would refuse
 # it. Here every client is the dev UI.
 approvals.client_draws_cards = lambda: True
+playbooks.client_draws_cards = lambda: True
 approvals.task_client = _fake_task_client
 approvals.create_contact_core = _fake_create_contact_core
 approvals.resolve_sms_routing_core = _fake_resolve_sms_routing_core  # type: ignore[assignment]

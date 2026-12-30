@@ -1,4 +1,4 @@
-"""Sernia's authenticated MCP view of published knowledge. No publication path."""
+"""Sernia MCP catalog and drafts. The admin card has a separate, narrower binding."""
 
 import json
 
@@ -54,7 +54,9 @@ class TeamKnowledge:
                     "To create a playbook, call write_resource with skill://<name>/SKILL.md "
                     "and Markdown starting with a descriptive # heading or a one-line "
                     "description in frontmatter. Writes and edits create drafts. Return the "
-                    "review link to the user. Only a signed-in administrator can publish."
+                    "review link. Only on explicit request, use publish_playbook for the "
+                    "administrator's own team playbook draft. It requires their approval "
+                    "card. For other changes or clients without cards use Team Knowledge."
                 ),
             }
         )

@@ -126,7 +126,9 @@ def _require_verified_domain(user: User, domain: str) -> User:
     )
 
 
-async def verify_serniacapital_oauth_user(request: Request, *, client_id: str) -> User:
+async def verify_serniacapital_oauth_user(
+    request: Request, *, client_id: str, fresh: bool = False
+) -> User:
     """The user behind a Clerk OAuth access token issued to one OAuth client.
 
     For a service that holds a signed-in user's OAuth token and calls this API
@@ -160,7 +162,7 @@ async def verify_serniacapital_oauth_user(request: Request, *, client_id: str) -
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="This OAuth access token does not belong to a user.",
         )
-    user = _get_cached_user(user_id)
+    user = None if fresh else _get_cached_user(user_id)
     if user is None:
         # Only a fresh lookup is cached, so a cached profile still expires
         # however often the caller comes back, as in ``get_auth_user``.

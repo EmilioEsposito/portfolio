@@ -26,6 +26,7 @@ The tool surface mirrors Claude Code's `Read` / `Edit` / `Write` so models that 
 | `read_resource(uri)` | read | Read `memory://current`, `skill://<name>/SKILL.md` or a listed `knowledge://<path>`. |
 | `edit_resource(uri, old_string, new_string, replace_all=False)` | propose | Exact match against a published revision. Ambiguous edits fail unless explicitly requested. |
 | `write_resource(uri, content)` | propose | Draft a full resource or new document. Return the review link to the caller. |
+| `publish_playbook(revision_id)` | card | Present the administrator's own pending MCP team playbook for a decision. No changes until approval. |
 
 `memory://current` and `skill://{name}/SKILL.md` are also exposed as native MCP resources for hosts that surface `resources/list` + `resources/read` directly (Claude Desktop, MCP Inspector). Both paths read the same files.
 
@@ -151,7 +152,7 @@ as the person who took the booking via Sernia MCP.
 SERNIA_MCP_DISABLE_AUTH=true uv run fastmcp dev apps src/sernia_mcp/dev_server.py
 ```
 
-Spawns an MCP server on :8000 and the FastMCP browser inspector on :8080. Choose `quo_delete_task` and enter `TKdemo` to preview the deletion card, choose `quo_send_sms` or `google_send_email` with external recipients to preview a send card, or choose `showing_book` or `showing_cancel` to preview a showing card. The harness mocks task lookups, deletions, sends and the showing API.
+Spawns an MCP server on :8000 and the FastMCP browser inspector on :8080. Choose `quo_delete_task` and enter `TKdemo` to preview the deletion card, choose `quo_send_sms` or `google_send_email` with external recipients to preview a send card, or choose `showing_book` or `showing_cancel` to preview a showing card. For `publish_playbook`, enter 32 lowercase hex digits. All these actions are mocked.
 
 For a mock direct send, use a number beginning with `+1555` or an email at
 the configured internal domain. These return a text receipt.
@@ -167,9 +168,9 @@ one bare address per list entry. Every domain must match
 a receipt with no approval stored. The caller still needs authorization.
 
 `tools/approvals.py` holds the external SMS, external email, internal Quo contact
-and Quo task deletion cards, and
-`tools/showing_bookings.py` the booking and cancellation cards, on the same
-approval app:
+and Quo task deletion cards. The same approval app serves showing decisions
+from `tools/showing_bookings.py` and playbook publication from `tools/playbooks.py`.
+
 
 1. The model calls a tool for an action that needs review. The request gets a random
    single-use ID. The standalone service keeps it in memory and the embedded
@@ -387,8 +388,18 @@ hostname does not serve MCP discovery. Development follows `dev`, builds
 ## Knowledge storage
 
 The production MCP host and Sernia AI share the API's Postgres knowledge library.
-An authenticated MCP request can propose a draft. Only a verified team
-administrator can publish it at `/team/knowledge`. Unpublished edits and
+An authenticated MCP request can propose a draft. The verified team
+administrator can publish it at `/team/knowledge`. For their own team playbooks
+drafted through MCP, they can also request a review card from this same server.
+The card displays the full proposed version and the decision expires in ten
+minutes. The server verifies the upstream OAuth client and fresh primary admin
+identity at preview and publication. It checks the reviewed text and current
+base again. Cancel keeps the draft. Clients without card support use the
+review link. No in-process agent, scheduled task or static bearer can publish.
+As with other cards, only use an admin connection with a client trusted to
+isolate app-only decisions from its model. A client can declare support itself.
+
+Unpublished edits and
 administrator-only documents never enter the catalog. References are evidence
 and carry no authority to invoke tools. Scheduled scan state and reported
 observations have separate tables and cannot be edited as resources.

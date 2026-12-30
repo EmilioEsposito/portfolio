@@ -82,7 +82,9 @@ HTTP connector's `read_resource` resolves `memory://current`, `skill://` and
 `knowledge://` URIs against published team revisions via
 [`TeamKnowledge`](../../sernia_mcp_host/knowledge.py). Connector write and edit
 requests create drafts and return an administrator review link. They cannot
-publish. The local `read_resource` selection above exercises offline fixtures.
+publish. The external connector's separate administrator playbook review card
+and its callback must stay outside the in-process allowlist. The local
+`read_resource` selection above exercises offline fixtures.
 
 Listing and showing changes already share the locked API services. Keep each
 client's review sequence. For example, the agent can explicitly approve

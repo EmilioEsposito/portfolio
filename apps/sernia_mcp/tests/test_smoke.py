@@ -36,6 +36,7 @@ async def test_expected_tools_exposed():
         "read_resource",
         "edit_resource",
         "write_resource",
+        "publish_playbook",
         "quo_search_contacts",
         "quo_get_thread_messages",
         "quo_list_active_sms_threads",
@@ -82,6 +83,8 @@ async def test_expected_tools_exposed():
     assert "_confirm_delete_quo_task" not in names
     assert "_confirm_send_sms" not in names
     assert "_confirm_send_email" not in names
+    assert "_confirm_publish_playbook" not in names
+    assert set(tools["publish_playbook"].input_schema["properties"]) == {"revision_id"}
     assert "_confirm_showing_book" not in names
     assert "_confirm_showing_cancel" not in names
 

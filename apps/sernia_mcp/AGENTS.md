@@ -109,7 +109,8 @@ exception documented in README.
 Keep `sernia_context` and `read_resource` callable because some clients do not
 surface native resources. The [hosted connector](../../api/src/sernia_mcp_host/README.md)
 and Sernia AI read published team documents from Postgres. MCP writes propose
-drafts for a signed-in administrator. Keep private material out of both catalogs.
+drafts for a signed-in administrator. Only the separate approval card can publish
+that administrator's own MCP team playbook drafts. Keep private material out of both catalogs.
 The standalone filesystem and Git helpers are for development fixtures.
 
 ## Verification
