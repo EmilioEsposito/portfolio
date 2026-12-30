@@ -584,3 +584,25 @@ async def test_knowledge_resources_never_follow_links(tmp_path, monkeypatch, whi
             write_skill("demo", "must not write")
     assert target.read_text() == "unchanged"
     assert list(outside.iterdir()) == [target]
+
+
+@pytest.mark.asyncio
+async def test_plain_markdown_playbook_in_catalog(mcp_client):
+    uri = "skill://sample-task/SKILL.md"
+    content = "# Check a sample record\n\nOnly load this on demand."
+    await mcp_client.call_tool("write_resource", {"uri": uri, "content": content})
+    result = await mcp_client.call_tool("sernia_context", {})
+    assert json.loads(result.content[0].text)["skills"] == [
+        {"name": "sample-task", "uri": uri, "description": "Check a sample record"}
+    ]
+
+
+def test_legacy_manifest_and_body_are_separate():
+    from sernia_mcp.core.skills import playbook_parts
+
+    assert playbook_parts('---\r\ndescription: "Check a record"\r\n---\r\n# Steps') == (
+        "Check a record",
+        "# Steps",
+    )
+    assert playbook_parts("Plain text\n# Later heading")[0] == ""
+    assert len(playbook_parts("# " + "a" * 2000)[0]) == 1024

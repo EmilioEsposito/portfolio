@@ -8,6 +8,7 @@ from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.capabilities import AbstractCapability, Capability, CombinedCapability
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
+from sernia_mcp.core.skills import playbook_parts
 
 from api.src.database.database import AsyncSessionFactory
 from api.src.sernia_ai.deps import SerniaDeps
@@ -31,13 +32,15 @@ async def instructions() -> str:
     return "\n\n".join(f"## {doc.title}\n{doc.content}" for doc in documents)
 
 
-def body(content: str) -> str:
-    # Older skill documents include a YAML manifest for other clients.
-    if content.startswith("---\n"):
-        _, marker, rest = content[4:].partition("\n---\n")
-        if marker:
-            return rest.strip()
-    return content
+def published_playbook(doc: service.Published) -> tuple[str, str]:
+    """Share the catalog summary and deferred body between team chat and MCP."""
+    summary, body = playbook_parts(doc.content)
+    # Early MCP drafts had only the slug for a title. Keep any editorial metadata.
+    if doc.description:
+        return doc.description, body
+    if doc.slug == f".claude/skills/{doc.title}/SKILL.md" and summary:
+        return summary, body
+    return doc.title, body
 
 
 async def playbooks(deps: SerniaDeps, reserved: frozenset[str]) -> AbstractCapability[SerniaDeps]:
@@ -53,11 +56,12 @@ async def playbooks(deps: SerniaDeps, reserved: frozenset[str]) -> AbstractCapab
         skill = service.PLAYBOOK_PATH.fullmatch(doc.slug)
         if not skill or skill[1] in reserved:
             continue
+        summary, body = published_playbook(doc)
         available.append(
             Capability(
                 id=skill[1],
-                description=(doc.description or doc.title)[:1024],
-                instructions=body(doc.content),
+                description=summary[:1024],
+                instructions=body,
                 defer_loading=True,
             )
         )

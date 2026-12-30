@@ -104,20 +104,13 @@ authorization; one-time pending IDs bound to the user who asked; expiry;
 `_decision_buttons`, so a card never says "sent" when nothing was. Fixed reminders are a separate, code-owned
 exception documented in README.
 
-## Context and workspace
+## Team Knowledge
 
-Some clients do not surface MCP resources or server instructions to the model.
-Keep `sernia_context` as the entry point and `read_resource` as a callable tool,
-alongside registered resources. `edit_resource` performs exact, atomic replacement;
-`write_resource` handles new files and full replacements.
-
-The workspace is shared with the API agent through a private Git repository.
-Startup clones/pulls it; writes schedule serialized commit/push work. Missing sync
-credentials make these operations no-ops, which is useful in tests but makes
-unpersisted storage ephemeral. Production needs both persistent workspace/OAuth
-storage and working Git sync; see the README deployment contract. Concurrent
-cross-service pushes can leave merge conflicts; inspect those rather than assuming
-all writes synchronized successfully.
+Keep `sernia_context` and `read_resource` callable because some clients do not
+surface native resources. The [hosted connector](../../api/src/sernia_mcp_host/README.md)
+and Sernia AI read published team documents from Postgres. MCP writes propose
+drafts for a signed-in administrator. Keep private material out of both catalogs.
+The standalone filesystem and Git helpers are for development fixtures.
 
 ## Verification
 

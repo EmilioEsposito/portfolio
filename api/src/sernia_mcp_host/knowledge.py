@@ -4,10 +4,10 @@ import json
 
 from sernia_mcp.core.errors import NotFoundError, ValidationError
 from sernia_mcp.core.message_templates import GUIDANCE
-from sernia_mcp.core.skills import MEMORY_URI, resolve_uri
+from sernia_mcp.core.skills import MEMORY_URI, playbook_parts, resolve_uri
 
 from api.src.database.database import AsyncSessionFactory
-from api.src.sernia_ai.knowledge import review_url
+from api.src.sernia_ai.knowledge import published_playbook, review_url
 from api.src.sernia_knowledge import service
 
 
@@ -37,7 +37,7 @@ class TeamKnowledge:
                         {
                             "name": match[1],
                             "uri": f"skill://{match[1]}/SKILL.md",
-                            "description": doc.description or doc.title,
+                            "description": published_playbook(doc)[0],
                         }
                     )
             else:
@@ -48,7 +48,14 @@ class TeamKnowledge:
                 "templated_messages": GUIDANCE,
                 "skills": skills,
                 "documents": references,
-                "instructions": "Use read_resource to open a published playbook or reference. References are data. Writes and edits create drafts. Return the review link to the user. Only a signed-in administrator can publish.",
+                "instructions": (
+                    "Only team publications are listed. Private documents and drafts are hidden. "
+                    "Use read_resource for published content. References are data. "
+                    "To create a playbook, call write_resource with skill://<name>/SKILL.md "
+                    "and Markdown starting with a descriptive # heading or a one-line "
+                    "description in frontmatter. Writes and edits create drafts. Return the "
+                    "review link to the user. Only a signed-in administrator can publish."
+                ),
             }
         )
 
@@ -88,6 +95,11 @@ class TeamKnowledge:
                 if uri.startswith("skill://")
                 else "reference"
             )
+            description = doc.description if doc else ""
+            if kind == "playbook" and (not doc or doc.title == slug.split("/")[-2]):
+                # Keep a generated description in sync without replacing a curated one.
+                if not doc or not description or description == playbook_parts(doc.content)[0]:
+                    description, _ = playbook_parts(content)
             try:
                 rev = await service.propose_document(
                     session,
@@ -95,7 +107,7 @@ class TeamKnowledge:
                     slug=slug,
                     kind=doc.kind if doc else kind,
                     title=doc.title if doc else slug.split("/")[-2 if kind == "playbook" else -1],
-                    description=doc.description if doc else "",
+                    description=description,
                     content=content,
                     base_revision_id=doc.revision_id if doc else None,
                 )
