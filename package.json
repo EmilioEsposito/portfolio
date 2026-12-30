@@ -11,19 +11,14 @@
     "fastapi-dev": ".venv/bin/python scripts/dev_config.py api start",
     "api:python": ".venv/bin/python scripts/dev_config.py api python --",
     "mcp-dev": ".venv/bin/python scripts/dev_config.py mcp start --source 1password",
-    "my-expo-app": "EXPO_NO_DOTENV=1 pnpm --filter ./apps/my-expo-app exec -- expo",
-    "eas-build-local": "cd apps/my-expo-app && EXPO_NO_DOTENV=1 eas build --profile local --local --platform ios",
-    "eas-build-dev": "cd apps/my-expo-app && EXPO_NO_DOTENV=1 eas build --profile development --platform ios --non-interactive",
-    "eas-build-prod": "cd apps/my-expo-app && EXPO_NO_DOTENV=1 EAS_BUILD_PROFILE=production eas build --profile production --platform ios",
     "test": "bash scripts/worktree-test.sh",
     "config:check": ".venv/bin/python scripts/dev_config.py",
-    "test:security": "node --test scripts/tests/security-dependencies.test.cjs scripts/tests/neon-guard.test.cjs scripts/tests/agent-setup.test.cjs scripts/tests/mobile-config.test.cjs"
+    "test:security": "node --test scripts/tests/security-dependencies.test.cjs scripts/tests/neon-guard.test.cjs scripts/tests/agent-setup.test.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.19.17",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "eslint": "^9.39.4",
     "typescript": "^5.9.3"
   },
   "engines": {

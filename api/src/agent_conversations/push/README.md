@@ -11,7 +11,7 @@ appear on a device's lock screen.
 
 ## Protocol
 
-Uses the **W3C Push API** + **VAPID** (Voluntary Application Server Identification) authentication. This is completely separate from the Expo push module at `api/src/push/` which uses Expo's proprietary push service.
+Uses the **W3C Push API** + **VAPID** (Voluntary Application Server Identification) authentication.
 
 - **Spec**: [W3C Push API](https://www.w3.org/TR/push-api/), [RFC 8292 (VAPID)](https://datatracker.ietf.org/doc/html/rfc8292)
 - **Python library**: [pywebpush](https://github.com/web-push-libs/pywebpush) — handles encryption (RFC 8291) and VAPID signing

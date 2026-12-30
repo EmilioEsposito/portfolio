@@ -1,11 +1,11 @@
-"""Retired demo table metadata, retained to avoid destructive autogenerate drops.
+"""Metadata of retired tables, retained to avoid destructive autogenerate drops.
 
-No application routes expose these tables. Historical migrations remain immutable.
+No application code uses these tables. Historical migrations remain immutable.
 """
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, String, func
+from sqlalchemy import DateTime, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from api.src.database.database import Base
@@ -44,4 +44,18 @@ class Example2(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
+    )
+
+
+class PushToken(Base):
+    """Expo push tokens of the mobile app, which is gone. Web push has tables of its own."""
+
+    __tablename__ = "push_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String, index=True)
+    token: Mapped[str] = mapped_column(Text, unique=True)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
     )

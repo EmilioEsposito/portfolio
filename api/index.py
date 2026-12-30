@@ -65,7 +65,6 @@ from api.src.contact.routes import router as contact_router
 from api.src.cron import router as cron_router
 from api.src.google.common.routes import router as google_router
 from api.src.open_phone import routes as open_phone_routes
-from api.src.push.routes import router as push_router
 from api.src.rental_listings.routes import router as rental_listings_router
 from api.src.schedulers.routes import router as schedulers_router
 from api.src.sernia_ai.agent_messaging.routes import callbacks as agent_messaging_callbacks
@@ -333,7 +332,6 @@ app.include_router(team_tasks_router, prefix="/api")
 app.include_router(open_phone_routes.router, prefix="/api")
 app.include_router(cron_router, prefix="/api")
 app.include_router(google_router, prefix="/api")
-app.include_router(push_router, prefix="/api")
 app.include_router(user_router, prefix="/api")
 app.include_router(contact_router, prefix="/api")
 app.include_router(rental_listings_router, prefix="/api")

@@ -25,21 +25,6 @@
             "preLaunchTask": "Ensure Postgres Running"
         },
         {
-            "name": "Expo App",
-            "type": "node",
-            "request": "launch",
-            "runtimeExecutable": "pnpm",
-            "runtimeArgs": [
-                "my-expo-app"
-            ],
-            "console": "integratedTerminal",
-            "serverReadyAction": {
-                "pattern": "Web:.+(https?://.+)",
-                "uriFormat": "%s",
-                "action": "debugWithChrome"
-            }
-        },
-        {
             "name": "Python: Current File",
             "type": "debugpy",
             "request": "launch",

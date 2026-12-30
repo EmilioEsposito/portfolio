@@ -24,7 +24,6 @@ from api.src.database.database import sync_engine
 from api.src.google.common.service_account_auth import get_delegated_credentials
 from api.src.google.gmail.service import send_email
 from api.src.open_phone.service import send_message
-from api.src.push.service import send_push_to_user
 from api.src.schedulers.job_info import JobInfo, remember
 from api.src.sernia_ai.config import QUO_SERNIA_AI_PHONE_ID
 
@@ -333,8 +332,7 @@ def sync_error_listener_wrapper(event):
 
 # functions_available_to_scheduler = {
 #     "send_message": send_message,
-#     "send_email": send_email,
-#     "send_push_to_user": send_push_to_user
+#     "send_email": send_email
 # }
 
 
@@ -467,45 +465,6 @@ def register_hello_apscheduler_jobs():
         id="hello_world_apscheduler_job",
         run_date=datetime.now() + timedelta(seconds=30),
     )
-
-
-async def schedule_push(
-    title: str,
-    body: str,
-    recipient: Literal["EMILIO", "JACKIE", "PEPPINO", "ANNA", "SERNIA"],
-    run_date: datetime,
-):
-    scheduler = get_scheduler()
-    emails = {
-        "EMILIO": "emilio@serniacapital.com",
-        "JACKIE": "jackie@serniacapital.com",
-        "PEPPINO": "peppino@serniacapital.com",
-        "ANNA": "anna@serniacapital.com",
-        "SERNIA": "all@serniacapital.com",
-    }
-
-    to_email = emails[recipient]
-    is_scheduled = False
-
-    try:
-        scheduler.add_job(
-            func=send_push_to_user,
-            kwargs={
-                "email": to_email,
-                "title": title,
-                "body": body,
-                "data": {"test": True},
-            },
-            trigger="date",
-            run_date=run_date,
-            timezone=pytz.timezone("America/New_York"),
-        )
-        is_scheduled = True
-    except Exception as e:
-        logfire.error(f"Error scheduling push: {e}")
-        is_scheduled = False
-
-    return is_scheduled
 
 
 @scheduled_job

@@ -1,6 +1,7 @@
 # October 2026 eMudhra/emSign trust audit
 
-See [runtime maintenance](RUNTIME.md) for the current images and upgrade checks.
+See [runtime maintenance](RUNTIME.md) for the current images and upgrade checks. The Expo app and the
+pnpm patches mentioned below were removed on 2026-12-30.
 
 Audited 2026-10-22 from freshly fetched `origin/main` at
 `58bd239e6ec4280f0db6e1cb6bee541429e84611`. **This is a source/build remediation,
@@ -171,7 +172,6 @@ versions. The pnpm lockfile also changes peer keys and uv updates its lock revis
    docker build --pull --no-cache -f api/Dockerfile -t portfolio-api:trust-fixed .
    docker build --pull --no-cache -f apps/sernia_mcp/Dockerfile -t portfolio-mcp:trust-fixed apps/sernia_mcp
    docker build --pull --no-cache -f apps/web-react-router/Dockerfile -t portfolio-web:trust-fixed .
-   docker build --pull --no-cache -f apps/my-expo-app/Dockerfile -t portfolio-expo:trust-fixed .
    ```
 
    For Railway, explicitly select a fresh build with build cache disabled and
@@ -186,7 +186,6 @@ versions. The pnpm lockfile also changes peer keys and uv updates its lock revis
    docker run --rm --network none portfolio-mcp:trust-fixed python /opt/python-trust/check_python_trust.py --require-certifi
    docker run --rm --network none portfolio-mcp:trust-fixed /usr/local/bin/python /opt/python-trust/check_python_trust.py
    docker run --rm --network none portfolio-web:trust-fixed node /opt/check-node-trust.cjs
-   docker run --rm --network none portfolio-expo:trust-fixed node /opt/check-node-trust.cjs
    ```
 
 5. Audit deployment-supplied CA overrides/mounted trust stores privately. Build-time
@@ -206,6 +205,6 @@ versions. The pnpm lockfile also changes peer keys and uv updates its lock revis
    Existing shared snapshots, production containers, host kernel/Keychain and
    all environments outside this worktree remain coverage gaps until verified.
 
-The Expo image is a local validation artifact, not a deployment. Source checks are not a substitute for their final-image tests
+Source checks are not a substitute for their final-image tests
 or macOS/host OS remediation. No secret rotation is warranted solely by finding
 outdated trust tooling; separately investigate any concrete interception evidence.

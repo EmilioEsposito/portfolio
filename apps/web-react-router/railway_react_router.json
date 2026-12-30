@@ -5,7 +5,6 @@
     "dockerfilePath":  "apps/web-react-router/Dockerfile",
     "watchPatterns": [
       "apps/web-react-router/**",
-      "packages/**",
       "package.json",
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml",
