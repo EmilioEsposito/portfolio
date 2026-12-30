@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import logfire
@@ -202,3 +203,87 @@ async def test_final_error_is_error_level(logfire_exporter):
     assert len(spans) == 1
     assert spans[0]["attributes"]["http.status_code"] == 500
     assert spans[0]["attributes"].get("logfire.level_num") == 17
+
+
+def _error_spans(exporter: TestExporter) -> list[tuple[str, int]]:
+    logfire.force_flush()
+    return [
+        (httpx.URL(s["attributes"]["http.url"]).path, s["attributes"]["http.status_code"])
+        for s in _request_spans(exporter)
+        if s["attributes"].get("logfire.level_num", 9) >= 17
+    ]
+
+
+def _patched_quo(handler):
+    client = httpx.AsyncClient(
+        transport=RateLimitedTransport(inner=httpx.MockTransport(handler)),
+        base_url="https://api.openphone.com",
+    )
+    return (
+        patch("sernia_mcp.core.quo.contacts.build_quo_client", return_value=client),
+        patch("sernia_mcp.core.quo.contacts.get_all_contacts", new=AsyncMock(return_value=[])),
+    )
+
+
+@pytest.mark.parametrize(
+    "call_status, expected_errors",
+    [(404, []), (500, [("/v1/calls/ACgroup", 500)])],
+)
+async def test_group_snippet_probe_reports_only_real_errors(
+    logfire_exporter, call_status, expected_errors
+):
+    """A group's last activity is a text or a call, and Quo does not say which.
+    So one of the two lookups gets a 404 each time, which is no error."""
+    from sernia_mcp.core.quo.contacts import list_active_threads_core
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/conversations":
+            conversation = {
+                "id": "CNgroup",
+                "participants": ["+14125550101", "+14125550102"],
+                "lastActivityAt": "2026-12-29T16:00:00Z",
+                "lastActivityId": "ACgroup",
+            }
+            return httpx.Response(200, json={"data": [conversation]})
+        if request.url.path == "/v1/messages/ACgroup":
+            message = {"id": "ACgroup", "direction": "outgoing", "text": "See you at noon"}
+            return httpx.Response(200, json={"data": message})
+        return httpx.Response(call_status)
+
+    quo, contacts = _patched_quo(handler)
+    with quo, contacts:
+        result = await list_active_threads_core()
+
+    assert "See you at noon" in result
+    assert len(_request_spans(logfire_exporter)) == 3
+    assert _error_spans(logfire_exporter) == expected_errors
+
+
+async def test_call_without_transcript_is_not_error_level(logfire_exporter):
+    """Quo has no summary or transcript for many calls and answers with a 404."""
+    from sernia_mcp.core.quo.contacts import get_call_details_core
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/calls/ACcall":
+            return httpx.Response(200, json={"data": {"id": "ACcall", "direction": "incoming"}})
+        return httpx.Response(404)
+
+    quo, contacts = _patched_quo(handler)
+    with quo, contacts:
+        result = await get_call_details_core("ACcall")
+
+    assert "transcript not available" in result
+    assert len(_request_spans(logfire_exporter)) == 3
+    assert _error_spans(logfire_exporter) == []
+
+
+async def test_unexpected_404_stays_error_level(logfire_exporter):
+    """The inbox listing itself must exist, so its 404 is still an error."""
+    from sernia_mcp.core.errors import ExternalServiceError
+    from sernia_mcp.core.quo.contacts import list_active_threads_core
+
+    quo, contacts = _patched_quo(lambda request: httpx.Response(404))
+    with quo, contacts, pytest.raises(ExternalServiceError):
+        await list_active_threads_core()
+
+    assert _error_spans(logfire_exporter) == [("/v1/conversations", 404)]
