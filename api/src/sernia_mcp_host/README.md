@@ -45,8 +45,11 @@ In local filesystem mode it shares a synthetic workspace across both transports.
 It checks direct internal email from a client without cards, leaves mixed
 email and internal contact cards pending, restarts, rotates the grant, rejects
 both cards and checks replay attempts. The database-mode tests in
-`test_knowledge_runtime.py` verify that MCP and chat can only create drafts and
-that private material is excluded. Clerk and outbound providers
+`test_knowledge_runtime.py` verify catalog visibility and drafting.
+`test_sernia_mcp_playbooks.py` covers the administrator's separate publication
+card, including rechecking the current primary account, sender, revision and
+base. Private documents and general instructions have no MCP publication path.
+Clerk and outbound providers
 are simulated. No live business data is required.
 
 ## Hosted configuration
@@ -69,6 +72,6 @@ are simulated. No live business data is required.
   rejected. The API owns the MCP client and routing settings directly.
   Keep the delegated mailbox, Quo lines, ClickUp workspace and Google credentials
   aligned with the API. Changes to playbooks or instructions are published
-  in Team Knowledge. There is no hosted Git synchronization.
+  in Team Knowledge or through the restricted playbook approval card. There is no hosted Git synchronization.
 - Use [current Postgres state for rollback](STORAGE.md#production-rollback).
   The old standalone production volume has been deleted.

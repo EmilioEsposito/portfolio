@@ -8,6 +8,7 @@ from sernia_mcp.tools import (  # noqa: F401
     clickup,
     context,
     google,
+    playbooks,
     quo,
     rental_listings,
     showing_bookings,
