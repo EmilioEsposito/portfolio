@@ -1,12 +1,7 @@
-"""Skill discovery + frontmatter parsing.
+"""Read playbook metadata for the hosted catalog and local skill fixtures.
 
-Skills live at ``<WORKSPACE_PATH>/.claude/skills/<name>/SKILL.md``. Each one
-is a markdown file with optional YAML frontmatter (the same ``description:``
-/ ``---`` convention used by Claude Code's ``.claude/skills/``).
-
-This module just walks the directory and parses the minimum metadata needed
-for the doorway tool's skill listing — full content goes through the
-``skill://{name}/SKILL.md`` resource template, not through here.
+The standalone development harness uses files under WORKSPACE_PATH. The
+production host supplies the Markdown from reviewed Postgres revisions.
 """
 
 from __future__ import annotations
@@ -20,31 +15,37 @@ from sernia_mcp.core.errors import NotFoundError, ValidationError
 
 @dataclass(frozen=True)
 class SkillMeta:
-    """Lightweight metadata about a skill — name, URI, description (from frontmatter)."""
+    """Lightweight metadata about a skill — name, URI, description."""
 
     name: str
     uri: str
     description: str
 
 
-def _parse_frontmatter_description(text: str) -> str:
-    """Extract the `description:` value from YAML frontmatter at the top of a
-    markdown file. Returns "" if there's no frontmatter or no description.
+def playbook_parts(text: str) -> tuple[str, str]:
+    """Read a one-line catalog summary and the separately loaded instructions.
 
-    We don't pull in PyYAML — the format is simple enough to parse by hand,
-    and the alternative is forcing a transitive dependency for one field.
+    Support the original skill manifest and plain Markdown from Team Knowledge.
+    Never use a paragraph of instructions as the catalog description.
     """
-    if not text.startswith("---"):
-        return ""
-    end = text.find("\n---", 3)
-    if end == -1:
-        return ""
-    front = text[3:end]
-    for raw_line in front.splitlines():
-        line = raw_line.strip()
-        if line.startswith("description:"):
-            return line[len("description:") :].strip().strip("\"'")
-    return ""
+    text = text.replace("\r\n", "\n")
+    body = text
+    description = ""
+    if text.startswith("---\n"):
+        front, marker, rest = (text[4:] + "\n").partition("\n---\n")
+        if marker:
+            body = rest.strip()
+            for line in front.splitlines():
+                line = line.strip()
+                if line.startswith("description:"):
+                    value = line.removeprefix("description:").strip()
+                    if value not in {"|", ">", "|-", ">-", "|+", ">+"}:
+                        description = value.strip("\"'")
+                    break
+    first = body.lstrip().partition("\n")[0]
+    if not description and first.startswith("# "):
+        description = first[2:].strip()
+    return description[:1024], body
 
 
 MEMORY_URI = "memory://current"
@@ -85,7 +86,7 @@ def list_skills() -> list[SkillMeta]:
             SkillMeta(
                 name=entry.name,
                 uri=f"skill://{entry.name}/SKILL.md",
-                description=_parse_frontmatter_description(text),
+                description=playbook_parts(text)[0],
             )
         )
     return skills

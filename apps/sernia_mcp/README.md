@@ -393,6 +393,16 @@ administrator-only documents never enter the catalog. References are evidence
 and carry no authority to invoke tools. Scheduled scan state and reported
 observations have separate tables and cannot be edited as resources.
 
+To create a playbook from MCP, call `write_resource` with a URI such as
+`skill://review-records/SKILL.md` and its Markdown. Start with a descriptive
+`# Review incoming records` heading or supply a one-line `description:` in
+the opening `---` frontmatter. The admin can see the proposed description
+and full body before publication. After publication, both the agent and MCP
+show the description, falling back to the heading for older playbooks that
+only had a slug. Read the full procedure on demand with `read_resource`.
+A missing catalog entry can also mean a private document or an unpublished
+draft. Check Team Knowledge as an administrator before recreating it.
+
 Local standalone development can still use a filesystem fixture. That fallback
 is for tests and development, and is independent of hosted content. The embedded
 production service has no dependency on a Git checkout or a personal access token.
