@@ -47,10 +47,11 @@ from mcp.client import advertise
 from sernia_mcp.core import showing_bookings as showing_core
 from sernia_mcp.core.errors import ExternalServiceError
 from sernia_mcp.core.types import EmailSendResult, GroupSmsRouting, SmsResult, SmsRouting
-from sernia_mcp.tools import approvals, quo
+from sernia_mcp.tools import approvals, playbooks, quo
 from sernia_mcp.tools import showing_bookings as showing_tools
 
 CONFIRM_TOOLS = {
+    "_confirm_publish_playbook",
     "_confirm_send_sms",
     "_confirm_send_email",
     "_confirm_delete_quo_task",
@@ -59,6 +60,7 @@ CONFIRM_TOOLS = {
     "_confirm_showing_cancel",
 }
 ENTRY_TOOLS = {
+    "publish_playbook",
     "quo_send_sms",
     "google_send_email",
     "quo_delete_task",
@@ -212,10 +214,17 @@ def upstream(monkeypatch):
     sends["cancellation"] = AsyncMock(return_value="Cancelled.")
     monkeypatch.setattr(showing_core, "book", sends["booking"])
     monkeypatch.setattr(showing_core, "cancel", sends["cancellation"])
+    publish = AsyncMock(return_value="Published.")
+    preview = AsyncMock(return_value="# Sample draft with {{ placeholder }}")
+    backend = SimpleNamespace(preview=preview, publish=publish)
+    monkeypatch.setattr(playbooks, "_connection", lambda: (backend, "oat_test", "owner"))
+    sends["playbook"] = publish
+    sends["preview"] = preview
     return sends
 
 
 CARDS = {
+    "playbook": ("publish_playbook", {"revision_id": "c" * 32}),
     "sms": ("quo_send_sms", {"to_phone": "+15551230000", "message": "hello"}),
     "group": (
         "quo_send_sms",
@@ -298,6 +307,7 @@ async def test_a_card_says_done_only_when_the_confirm_tool_returned(card_client,
             "Contact creation was not confirmed",
             "The booking did not complete",
             "The cancellation did not complete",
+            "Publication was not confirmed",
         )
         # The reason, from the confirm tool or from the client if the call never arrived.
         # Prefab fills $error only in a string that is nothing else, so it stands alone.
@@ -841,3 +851,33 @@ async def test_invalid_email_headers_never_send_or_queue(card_client, upstream, 
         )
     upstream["email"].assert_not_awaited()
     assert not approvals._PENDING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_playbook_publication_binds_the_exact_preview(card_client, upstream, decision):
+    card = await card_client.call_tool(*CARDS["playbook"])
+    preview = upstream["preview"].return_value
+    assert card.structured_content["state"]["review"] == preview
+    action = _action(card, decision)
+    assert set(action["arguments"]) == {"pending_id", "decision"}
+    upstream["playbook"].assert_not_awaited()
+    await card_client.call_tool(action["tool"], action["arguments"])
+    if decision == "approve":
+        upstream["playbook"].assert_awaited_once_with("oat_test", "owner", "c" * 32, preview)
+    else:
+        upstream["playbook"].assert_not_awaited()
+    with pytest.raises(ToolError, match="already decided"):
+        await card_client.call_tool(action["tool"], action["arguments"])
+
+
+@pytest.mark.asyncio
+async def test_long_playbook_and_unavailable_admin_never_queue(card_client, upstream):
+    upstream["preview"].return_value = "x" * 32001
+    with pytest.raises(ToolError, match="long draft"):
+        await card_client.call_tool(*CARDS["playbook"])
+    upstream["preview"].side_effect = ExternalServiceError("Requires administrator.")
+    with pytest.raises(ToolError, match="administrator"):
+        await card_client.call_tool(*CARDS["playbook"])
+    assert approvals._PENDING == {}
+    upstream["playbook"].assert_not_awaited()

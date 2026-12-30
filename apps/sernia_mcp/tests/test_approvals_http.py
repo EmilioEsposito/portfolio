@@ -26,6 +26,7 @@ PROTOCOL = "2026-07-28"
 UI = "io.modelcontextprotocol/ui"
 CARDS = {"extensions": {UI: {"mimeTypes": ["text/html;profile=mcp-app"]}}}
 CONFIRM_TOOLS = {
+    "_confirm_publish_playbook",
     "_confirm_send_sms",
     "_confirm_send_email",
     "_confirm_delete_quo_task",

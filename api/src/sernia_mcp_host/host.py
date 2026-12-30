@@ -156,8 +156,10 @@ def with_mcp_host(api: FastAPI, workspace: Path) -> ASGIApp:
         from sernia_mcp.core import knowledge_backend
 
         from api.src.sernia_mcp_host.knowledge import TeamKnowledge
+        from api.src.sernia_mcp_host.playbook_review import PlaybookReview
 
         knowledge_backend.store = TeamKnowledge()
+        knowledge_backend.playbook_review = PlaybookReview()
     install_operations()
     from sernia_mcp.app import app as mcp_app
 

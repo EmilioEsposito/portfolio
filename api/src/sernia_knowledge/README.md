@@ -19,6 +19,13 @@ their own identity, visibility privileges or publication author.
   a new report, retain the prior entry and cannot replace a human correction by
   way of an agent tool.
 
+The external MCP offers an approval card only to the same verified primary
+administrator for their own team playbook drafts created through MCP. The
+[host](../sernia_mcp_host/playbook_review.py) checks fresh OAuth identity and
+compares the reviewed version before entering the same locked publication
+flow. Other drafts require the signed-in editor. Scheduled checks and the
+in-process agent cannot invoke either publication path.
+
 `service.py` owns validation and publication. Commit using the caller's transaction.
 `published_document` and `published_documents` exclude private and unpublished text.
 `propose_document` creates a draft with a fixed parent. Link to
