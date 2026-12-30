@@ -1,6 +1,6 @@
 # Repository guide
 
-This monorepo contains eesposito.com, Sernia Capital's operations API, an Expo app, and a private MCP server. The repository is public. The README
+This monorepo contains eesposito.com, Sernia Capital's operations API, and a private MCP server. The repository is public. The README
 nearest the code you are changing holds the module's design and setup.
 
 This file and the nested `AGENTS.md` files serve every coding agent. Keep them to what

@@ -2,7 +2,7 @@
 
 The API and standalone MCP use Python 3.14 on Debian 13 (Trixie). The deployed Python
 interpreters must load OpenSSL 3.5 or later. The base image supplies this library.
-The web and Expo images use the Node 26 LTS patch in [`.nvmrc`](../.nvmrc).
+The web image uses the Node 26 LTS patch in [`.nvmrc`](../.nvmrc).
 [Development setup](DEVELOPMENT.md) and [the previous trust audit](PYTHON_TRUST.md)
 cover local tooling and the emSign safeguards.
 
@@ -17,7 +17,7 @@ cover local tooling and the emSign safeguards.
   SDK ships suitable wheels for the application interpreter. Its separate script
   lock lets `uv` select the right interpreter. The weekly check resolves wheels for
   Linux x86-64 and both Mac architectures without fetching a secret.
-- Change `.nvmrc`, the root and web engine minimums and both Node Dockerfiles together.
+- Change `.nvmrc`, the root and web engine minimums and the web Dockerfile together.
   Verify the release's `SHASUMS256.txt.asc` with the
   [Node release keys](https://github.com/nodejs/release-keys). Copy the Linux x64
   and arm64 `.tar.xz` entries into [the checksum file](../scripts/node-linux.sha256).
@@ -32,7 +32,7 @@ cover local tooling and the emSign safeguards.
   August 9, 2028. Debian narrows coverage during LTS, which ends June 30, 2030.
   PRs check version alignment without the date gate.
 
-[Runtime readiness](../.github/workflows/runtime-readiness.yml) rebuilds all four images
+[Runtime readiness](../.github/workflows/runtime-readiness.yml) rebuilds all three images
 with fresh bases each Monday and on demand. The plain build log includes the resolved
 base digests. Inspect the final image ID, architecture, installer and TLS inventories,
 including the API database wheel's own OpenSSL. A weekly build never deploys.

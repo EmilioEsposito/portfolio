@@ -30,7 +30,6 @@ SHARED = frozenset(
         "apscheduler_service",
         "cron",
         "database",
-        "push",
         "schedulers",
         "user",
         "utils",

@@ -21,7 +21,6 @@ from api.src.apscheduler_service.service import (
     get_scheduler,
     run_hello_world,
     schedule_email,
-    schedule_push,
     schedule_sms,
 )
 
@@ -49,22 +48,6 @@ async def test_schedule_email():
     is_scheduled = await schedule_email(
         subject="Test Email",
         body="This is a test email",
-        recipient="EMILIO",
-        run_date=datetime.now() + timedelta(seconds=5),
-    )
-    await asyncio.sleep(10)
-    scheduler.shutdown()
-    assert is_scheduled
-
-
-@pytest.mark.live
-@pytest.mark.asyncio
-async def test_schedule_push():
-    scheduler = get_scheduler()
-    scheduler.start()
-    is_scheduled = await schedule_push(
-        title="Scheduled Test Push",
-        body="This is a Scheduled Test Push",
         recipient="EMILIO",
         run_date=datetime.now() + timedelta(seconds=5),
     )

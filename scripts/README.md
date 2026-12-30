@@ -162,9 +162,8 @@ the MCP routes. Update older checkouts before starting either backend because
 older readers reject unfamiliar names.
 
 The primary checkout's ignored `.local/dev-settings.json` is optional. Only
-the reader's Mac-only `LOCAL_API_SETTINGS` under `api` and the `expo` section
-belong there. Old routing values cannot override 1Password. Expo reads its two public
-[mobile settings](../apps/my-expo-app/README.md#development) without a token.
+the reader's Mac-only `LOCAL_API_SETTINGS` under `api` belong there. Old routing
+values cannot override 1Password.
 Linked checkouts use their assigned ports and local PostgreSQL database.
 The primary checkout uses the local Compose database. Set `MCP_PORT` for a
 specific OAuth callback port. Scheduled work stays off and MCP requires OAuth.

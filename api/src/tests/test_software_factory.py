@@ -75,7 +75,7 @@ def test_the_settings_name_what_is_there():
         ["git", "ls-files", "*uv.lock"], cwd=ROOT, text=True, capture_output=True, check=True
     )
     assert sorted(str(Path(folder, "uv.lock")) for folder in PYTHON) == files.stdout.split()
-    assert TESTED_APPS == ["apps/web-react-router"], "CI does not build the mobile app"
+    assert TESTED_APPS == ["apps/web-react-router"]
     assert all((ROOT / folder).is_dir() for folder in SETTINGS["errors"]["folders"])
 
 
@@ -114,7 +114,7 @@ def test_the_packages_that_wait_for_the_owner():
         *("twilio", "svix", "pywebpush", "google-auth", "google-api-python-client"),
     }
     others = {
-        *("class-variance-authority", "soupsieve", "minimatch", "zod", "vite", "tailwindcss"),
+        *("class-variance-authority", "soupsieve", "zod", "vite", "tailwindcss"),
         *("react", "react-router", "pypdf", "sqlalchemy", "httpx"),
     }
     assert owners | others <= names

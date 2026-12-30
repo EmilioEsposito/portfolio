@@ -31,8 +31,6 @@ production telemetry.
 | [`apps/web-react-router/`](apps/web-react-router/README.md) | React Router web app: the portfolio and demos (eesposito.com), Sernia's public pages, and the team's signed-in pages at serniacapital.com/team. |
 | [`api/`](api/README.md) | FastAPI backend, integrations, agents, and scheduled jobs. |
 | [`apps/sernia_mcp/`](apps/sernia_mcp/README.md) | Private Sernia Capital connector. [FastAPI hosts production](api/src/sernia_mcp_host/README.md). Development runs standalone. |
-| [`apps/my-expo-app/`](apps/my-expo-app/README.md) | Expo / React Native client. |
-| [`packages/`](packages/) | Shared pnpm workspace packages. |
 | [`scripts/`](scripts/README.md) | Development configuration and worktree tooling. |
 | [`logfire/`](logfire/) | Versioned [alert snapshots](logfire/alerts/README.md) and [dashboards](logfire/dashboards/README.md). |
 
@@ -47,7 +45,7 @@ Move the two together. Production MCP runs with the API. The web app stays in `u
 ## Development and verification
 
 Follow the [development guide](docs/DEVELOPMENT.md) for prerequisites, service
-configuration, database setup, test commands, Docker, and mobile development.
+configuration, database setup, test commands, and Docker.
 It includes the [trust setup](docs/PYTHON_TRUST.md) required for older environments.
 
 After configuration:
