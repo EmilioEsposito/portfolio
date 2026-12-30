@@ -11,16 +11,29 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
-from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from sernia_mcp.clients import quo
 from sernia_mcp.core import message_templates as templates
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.src.agent_conversations.delivery import AutoApprovedSend
 from api.src.agent_conversations.identity import AGENT_NAME
 from api.src.agent_conversations.models import AgentConversation, save_agent_conversation
 from api.src.apscheduler_service import service
-from api.src.database.database import AsyncSessionFactory
+from api.src.database.database import (
+    DATABASE_URL,
+    AsyncSessionFactory,
+    async_connect_args,
+    engine,
+)
 from api.src.google.gmail import service as gmail
 from api.src.sernia_ai.config import QUO_INTERNAL_COMPANY
 from api.src.sernia_ai.messaging import lease_reminders as mod
@@ -305,6 +318,64 @@ async def test_old_approvals_and_paged_history(env):
         await db.commit()
     await env.check()
     assert env.posts[-1]["to"] == [ONE]
+
+
+@pytest_asyncio.fixture
+async def slow_histories(env, monkeypatch):
+    """Each read of a stored history takes 50 ms, and a command may take 1.5 seconds."""
+    schema = f"slow_{uuid4().hex}"
+    slow = create_async_engine(
+        DATABASE_URL,
+        connect_args={
+            **async_connect_args,
+            "server_settings": {"search_path": f"{schema},public"},
+            "command_timeout": 1.5,
+        },
+    )
+    columns = ", ".join(
+        f"{schema}.read(messages) AS messages" if c.name == "messages" else c.name
+        for c in AgentConversation.__table__.columns
+    )
+    async with engine.begin() as db:
+        for ddl in (
+            f"CREATE SCHEMA {schema}",
+            f"CREATE FUNCTION {schema}.read(history json) RETURNS json LANGUAGE plpgsql STABLE "
+            "AS $$ BEGIN PERFORM pg_sleep(0.05); RETURN history; END $$",
+            f"CREATE VIEW {schema}.agent_conversations AS SELECT {columns} "
+            f"FROM public.agent_conversations WHERE id LIKE '{schema}%'",
+        ):
+            await db.exec_driver_sql(ddl)
+    monkeypatch.setattr(mod, "AsyncSessionFactory", async_sessionmaker(slow))
+    yield schema
+    await slow.dispose()
+    async with engine.begin() as db:
+        await db.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
+
+
+@pytest.mark.asyncio
+async def test_many_long_histories_do_not_stop_resident_texts(env, slow_histories):
+    env.contacts = [tenant(env.unit, ONE, env.end), tenant(env.unit, TWO, env.end)]
+    args = {"to": ONE, "message": "Set up USPS mail forwarding at https://moversguide.usps.com/"}
+    call = ToolCallPart("quo_send_sms", json.dumps(args), tool_call_id="old")
+    ids = [f"{slow_histories}-{i:02d}" for i in range(45)]
+    env.run_ids.update(ids)
+    async with AsyncSessionFactory() as db:
+        for cid in ids:
+            parts = [call] if cid == ids[-1] else [TextPart("Nothing to do")]
+            db.add(
+                AgentConversation(
+                    id=cid,
+                    agent_name=AGENT_NAME,
+                    messages=ModelMessagesTypeAdapter.dump_python(
+                        [ModelResponse(parts=parts)], mode="json"
+                    ),
+                    metadata_={"trigger_source": "scheduled_check"},
+                )
+            )
+        await db.commit()
+    await env.check()
+    # The approval in the last batch still blocks its own resident.
+    assert [p["to"] for p in env.posts] == [[TEAM], [TWO]]
 
 
 @pytest.mark.asyncio

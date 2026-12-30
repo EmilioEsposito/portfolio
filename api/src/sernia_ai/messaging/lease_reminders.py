@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from hashlib import sha256
 from html import escape
+from itertools import batched
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -17,7 +18,7 @@ from sernia_mcp.core.message_templates import (
     lease_date,
     prepare_destinations,
 )
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import select
 
 from api.src.agent_conversations.delivery import (
     AutoApprovedSend,
@@ -43,6 +44,7 @@ from api.src.utils.phone_config import team_phone
 
 ET = ZoneInfo("America/New_York")
 REVIEW_DAYS = 50
+HISTORY_BATCH = 10
 SHEET = f"https://docs.google.com/spreadsheets/d/{BUILDIUM_EXPORT_ID}/edit#gid=1991003226"
 SMS_INTRO = (
     "Please confirm these lease expirations in Buildium and correct any errors. "
@@ -219,22 +221,18 @@ def _is_reminder(text: str) -> bool:
 async def _pending_numbers(since: datetime) -> set[str]:
     """Do not race a still-actionable approval from the old personalized workflow."""
     async with AsyncSessionFactory() as session:
-        # Narrow to recent conversations whose final response could have a send.
-        # A trailing request may already contain returns for other tools.
         ids = await session.scalars(
             select(AgentConversation.id).where(
                 AgentConversation.agent_name == AGENT_NAME,
                 AgentConversation.updated_at >= since,
                 AgentConversation.metadata_["trigger_source"].as_string() == "scheduled_check",
-                or_(
-                    *(
-                        cast(AgentConversation.messages[i], String).contains("quo_send_sms")
-                        for i in (-1, -2)
-                    )
-                ),
             )
         )
-        pending = await pending_approvals(session, list(ids))
+        # Older rows hold a whole history each. Reading all of them in one
+        # command can pass the database's 10 second limit.
+        pending = {}
+        for batch in batched(ids, HISTORY_BATCH, strict=False):
+            pending |= await pending_approvals(session, list(batch))
     numbers = set()
     for calls in pending.values():
         for call in calls:
