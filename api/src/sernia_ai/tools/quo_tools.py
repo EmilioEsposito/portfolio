@@ -81,7 +81,7 @@ from api.src.sernia_ai.config import (
 )
 from api.src.sernia_ai.deps import SerniaDeps
 from api.src.sernia_ai.inbox_policy import review_sms
-from api.src.sernia_ai.scheduled_state.delivery import HELD, receipt, reserve_automatic
+from api.src.sernia_ai.scheduled_state.delivery import HELD, receipt, reserve_automatic, transition
 from api.src.sernia_ai.tools._logging import log_tool_error
 from api.src.sernia_ai.tools.local_mcp import call_tool, require_if_selected
 from api.src.utils import team_links
@@ -193,9 +193,28 @@ async def deliver_sms(
     tool_name: str = "send_sms",
     *,
     ctx: RunContext[SerniaDeps] | None = None,
+    contact_ids: tuple[str | None, ...] = (),
 ) -> SmsResult | str:
     """Only a positive receipt for every part permits seeding hidden context."""
     recipients = (phone,) if isinstance(phone, str) else tuple(phone)
+    if (
+        ctx is not None
+        and getattr(ctx.deps, "scheduled_inbox", False)
+        and ctx.tool_call_approved
+        and from_phone_id == QUO_SHARED_EXTERNAL_PHONE_ID
+    ):
+        # The lease job uses this module's Quo client. Import it only for an inbox approval.
+        from api.src.sernia_ai.messaging.lease_reminders import reserve_reviewed_reminder
+
+        blocked = await reserve_reviewed_reminder(
+            client, message, recipients, contact_ids, conversation_id
+        )
+        if blocked:
+            # The approval wrapper marked the attempt uncertain. No POST was made.
+            if ctx.deps.scheduled_sweep:
+                await transition((conversation_id, ctx.tool_call_id), "uncertain", "closed")
+            return blocked
+
     # Existing scheduled jobs can contain longer texts. Their threshold
     # applies per part. Immediate and bulk sends retain the 1,000-char cap.
     delivery = SmsDelivery(
@@ -740,6 +759,7 @@ def _build_quo_toolset():
                 group.line_name,
                 ctx.deps.conversation_id,
                 ctx=ctx,
+                contact_ids=group.contact_ids,
             )
             if isinstance(send_result, str):
                 return send_result
@@ -818,6 +838,7 @@ def _build_quo_toolset():
             routing.line_name,
             ctx.deps.conversation_id,
             ctx=ctx,
+            contact_ids=(routing.contact_id,),
         )
         if isinstance(send_result, str):
             return send_result
