@@ -11,20 +11,28 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
-from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
 from sernia_mcp.clients import quo
 from sernia_mcp.core import message_templates as templates
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, select
 
 from api.src.agent_conversations.delivery import AutoApprovedSend
 from api.src.agent_conversations.identity import AGENT_NAME
 from api.src.agent_conversations.models import AgentConversation, save_agent_conversation
 from api.src.apscheduler_service import service
-from api.src.database.database import AsyncSessionFactory
+from api.src.database.database import AsyncSessionFactory, engine
 from api.src.google.gmail import service as gmail
 from api.src.sernia_ai.config import QUO_INTERNAL_COMPANY
+from api.src.sernia_ai.deps import SerniaDeps
+from api.src.sernia_ai.inbox_policy import InboxPolicy
 from api.src.sernia_ai.messaging import lease_reminders as mod
 from api.src.sernia_ai.runs import RunOutcome
+from api.src.sernia_ai.scheduled_state import Sweep
+from api.src.sernia_ai.scheduled_state.delivery import destination, identity
+from api.src.sernia_ai.scheduled_state.models import ScheduledAttempt
+from api.src.sernia_ai.tools import quo_tools
 from api.src.sernia_ai.triggers import background_agent_runner as runner
 from api.src.sernia_ai.triggers.scheduled_triggers import run_scheduled_checks
 
@@ -32,6 +40,7 @@ TEAM = "+14125550100"
 ONE = "+14125550101"
 TWO = "+14125550102"
 THREE = "+14125550103"
+DRAFT = "Hi Pat, please set up USPS mail forwarding."
 
 
 class Clock(datetime):
@@ -151,6 +160,9 @@ async def env(monkeypatch):
     async with AsyncSessionFactory() as db:
         await db.execute(
             delete(AutoApprovedSend).where(AutoApprovedSend.conversation_id.in_(e.run_ids))
+        )
+        await db.execute(
+            delete(ScheduledAttempt).where(ScheduledAttempt.conversation_id.in_(e.run_ids))
         )
         await db.execute(delete(AgentConversation).where(AgentConversation.id.in_(e.run_ids)))
         await db.commit()
@@ -275,7 +287,7 @@ async def test_overlap_unknown_delivery_and_duplicate_contact(env):
 
 
 @pytest.mark.asyncio
-async def test_old_approvals_and_paged_history(env):
+async def test_pending_draft_does_not_block_the_template_but_sent_history_does(env):
     cid = str(uuid4())
     env.run_ids.add(cid)
     env.contacts = [
@@ -296,15 +308,147 @@ async def test_old_approvals_and_paged_history(env):
     env.history[(TWO, "second")] = {"data": [{"direction": "outgoing", "text": args["message"]}]}
     env.history[(THREE, None)] = {"data": [{"direction": "incoming", "text": args["message"]}]}
     await env.check()
-    assert [p["to"] for p in env.posts] == [[TEAM], [THREE]]
-    async with AsyncSessionFactory() as db:
-        decided = ModelRequest(parts=[ToolReturnPart("quo_send_sms", "denied", tool_call_id="old")])
-        await save_agent_conversation(
-            db, cid, AGENT_NAME, [waiting, decided], metadata={"trigger_source": "scheduled_check"}
-        )
-        await db.commit()
+    assert [p["to"] for p in env.posts] == [[TEAM], [ONE], [THREE]]
+    assert env.posts[1]["content"] == templates.list_templates()[0].body
     await env.check()
-    assert env.posts[-1]["to"] == [ONE]
+    assert len(env.posts) == 3
+
+
+@pytest.mark.asyncio
+async def test_reminders_never_read_agent_conversations(env):
+    env.contacts = [tenant(env.unit, ONE, env.end)]
+
+    def forbid_history(conn, cursor, statement, parameters, context, executemany):
+        if "agent_conversations" in statement.lower():
+            pytest.fail("An unavailable conversation history must not stop resident texts")
+
+    event.listen(engine.sync_engine, "before_cursor_execute", forbid_history)
+    try:
+        await env.check()
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", forbid_history)
+    assert [p["to"] for p in env.posts] == [[TEAM], [ONE]]
+
+
+@pytest.fixture
+def approve_draft(env, monkeypatch, tmp_path):
+    """Resume an old scheduled SMS with its imported hold and no scheduled_item_key."""
+    monkeypatch.setattr(quo_tools, "_build_quo_client", mod._build_quo_client)
+
+    def model(messages, info):
+        return ModelResponse(parts=[TextPart("done")])
+
+    agent = Agent(
+        FunctionModel(model),
+        deps_type=SerniaDeps,
+        toolsets=[quo_tools._build_quo_toolset().prefixed("quo")],
+        capabilities=[InboxPolicy()],
+        output_type=[str, DeferredToolRequests],
+    )
+
+    async def approve(to=ONE):
+        cid = str(uuid4())
+        env.run_ids.add(cid)
+        deps = SerniaDeps(
+            db_session=None,
+            conversation_id=cid,
+            user_identifier="test",
+            user_name="Pat",
+            user_email="pat@serniacapital.com",
+            modality="web_chat",
+            workspace_path=tmp_path,
+            scheduled_inbox=True,
+            scheduled_sweep=Sweep(Clock.instant, None, None, {}),
+            inbox_sms_internal={"old": False},
+        )
+        purpose = f"reminder:{cid}"
+        async with AsyncSessionFactory() as db, db.begin():
+            db.add(
+                ScheduledAttempt(
+                    identity=identity("sms", destination(to), purpose),
+                    destination=destination(to),
+                    purpose=purpose,
+                    channel="sms",
+                    conversation_id=cid,
+                    call_id="old",
+                    state="pending",
+                    updated_at=Clock.instant,
+                )
+            )
+        call = ToolCallPart("quo_send_sms", {"to": to, "message": DRAFT}, "old")
+        await agent.run(
+            deps=deps,
+            message_history=[ModelResponse(parts=[call])],
+            deferred_tool_results=DeferredToolResults(approvals={"old": True}),
+        )
+        async with AsyncSessionFactory() as db:
+            return await db.scalar(
+                select(ScheduledAttempt.state).where(ScheduledAttempt.conversation_id == cid)
+            )
+
+    return approve
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("automatic_first", [True, False])
+async def test_reviewed_draft_and_automatic_text_share_one_reservation(
+    env, approve_draft, automatic_first
+):
+    # Quo never echoes new sends here. Only the shared reservation can prevent a duplicate.
+    env.contacts = [tenant(env.unit, ONE, env.end)]
+    if automatic_first:
+        await env.check()
+    assert await approve_draft() == ("closed" if automatic_first else "accepted")
+    await env.check()
+    assert [p["content"] for p in env.posts if p["to"] == [ONE]] == [
+        templates.list_templates()[0].body if automatic_first else DRAFT
+    ]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_approval_and_automatic_text_send_once(env, approve_draft, monkeypatch):
+    env.contacts = [tenant(env.unit, ONE, env.end)]
+    ready = asyncio.Barrier(2)
+    claim = mod.claim_auto_approved_sends
+
+    async def synchronized(keys, **kwargs):
+        if kwargs.get("require_all"):
+            await asyncio.wait_for(ready.wait(), timeout=5)
+        return await claim(keys, **kwargs)
+
+    monkeypatch.setattr(mod, "claim_auto_approved_sends", synchronized)
+    state, _ = await asyncio.gather(approve_draft(), env.check())
+    assert state in {"accepted", "closed"}
+    assert [p["content"] for p in env.posts if p["to"] == [ONE]] == [
+        DRAFT if state == "accepted" else templates.list_templates()[0].body
+    ]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_blocks_entire_reviewed_group_without_reserving_roommate(
+    env, approve_draft
+):
+    env.contacts = [tenant(env.unit, phone, env.end) for phone in (ONE, TWO)]
+    env.history[(ONE, None)] = {"data": [{"direction": "outgoing", "text": DRAFT}]}
+    assert await approve_draft([TWO, ONE]) == "closed"
+    assert not env.posts
+    await env.check()
+    assert [p["to"] for p in env.posts] == [[TEAM], [TWO]]
+
+
+@pytest.mark.asyncio
+async def test_approval_rechecks_quo_history_and_lease(env, approve_draft):
+    contact = tenant(env.unit, ONE, env.end)
+    env.contacts = [contact]
+    env.fail.add("history")
+    assert await approve_draft() == "closed"
+    env.fail.clear()
+    env.detail[contact["id"]] = {
+        **tenant(env.unit, ONE, env.end + timedelta(days=365)),
+        "id": contact["id"],
+    }
+    assert await approve_draft() == "closed"
+    assert not env.posts
 
 
 @pytest.mark.asyncio

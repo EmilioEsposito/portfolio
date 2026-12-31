@@ -17,14 +17,12 @@ from sernia_mcp.core.message_templates import (
     lease_date,
     prepare_destinations,
 )
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import select
 
 from api.src.agent_conversations.delivery import (
     AutoApprovedSend,
     claim_auto_approved_sends,
 )
-from api.src.agent_conversations.identity import AGENT_NAME
-from api.src.agent_conversations.models import AgentConversation, pending_approvals
 from api.src.database.database import AsyncSessionFactory
 from api.src.google.common.config import GOOGLE_DELEGATION_EMAIL, SHARED_EXTERNAL_EMAIL
 from api.src.google.common.service_account_auth import get_delegated_credentials
@@ -216,37 +214,6 @@ def _is_reminder(text: str) -> bool:
     )
 
 
-async def _pending_numbers(since: datetime) -> set[str]:
-    """Do not race a still-actionable approval from the old personalized workflow."""
-    async with AsyncSessionFactory() as session:
-        # Narrow to recent conversations whose final response could have a send.
-        # A trailing request may already contain returns for other tools.
-        ids = await session.scalars(
-            select(AgentConversation.id).where(
-                AgentConversation.agent_name == AGENT_NAME,
-                AgentConversation.updated_at >= since,
-                AgentConversation.metadata_["trigger_source"].as_string() == "scheduled_check",
-                or_(
-                    *(
-                        cast(AgentConversation.messages[i], String).contains("quo_send_sms")
-                        for i in (-1, -2)
-                    )
-                ),
-            )
-        )
-        pending = await pending_approvals(session, list(ids))
-    numbers = set()
-    for calls in pending.values():
-        for call in calls:
-            args = call["args"]
-            if call["tool_name"] != "quo_send_sms" or not isinstance(args, dict):
-                continue
-            if _is_reminder(args.get("message") or ""):
-                to = args["to"]
-                numbers.update([to] if isinstance(to, str) else to)
-    return numbers
-
-
 async def _already_texted(client: httpx.AsyncClient, phone: str, since: datetime) -> bool:
     """Include earlier manual and MCP reminders. Incomplete history blocks the send."""
     params = {
@@ -274,11 +241,73 @@ async def _already_texted(client: httpx.AsyncClient, phone: str, since: datetime
         params["pageToken"] = token
 
 
+async def _reserve_reminders(
+    client: httpx.AsyncClient,
+    recipients: list[tuple[Lease, str]],
+    today: date,
+    conversation_id: str,
+    tool_name: str,
+) -> bool:
+    """The fixed text and an approved older draft compete for the same delivery."""
+    since = datetime.combine(today - timedelta(days=REVIEW_DAYS), time.min, ET)
+    keys = []
+    for lease, phone in recipients:
+        if await _already_texted(client, phone, since):
+            return False
+        # A contact can change numbers and two contacts can share a phone.
+        phone_key = f"lease-usps:phone:{lease.end}:{sha256(phone.encode()).hexdigest()}"
+        keys.extend((lease.resident_key, phone_key))
+    # History alone cannot see a concurrent send or an uncertain provider response.
+    claimed = await claim_auto_approved_sends(
+        keys, tool_name=tool_name, conversation_id=conversation_id, require_all=True
+    )
+    return bool(claimed)
+
+
+async def reserve_reviewed_reminder(
+    client: httpx.AsyncClient,
+    message: str,
+    phones: tuple[str, ...],
+    contact_ids: tuple[str | None, ...],
+    conversation_id: str,
+) -> str | None:
+    """Return a reason to block an approved inbox SMS if it would repeat a reminder."""
+    if not _is_reminder(message):
+        return None
+    today = datetime.now(ET).date()
+    recipients = []
+    try:
+        for phone, contact_id in zip(phones, contact_ids, strict=True):
+            if not contact_id:
+                return "Blocked: missing Quo contact for a USPS reminder."
+            request = TemplateRequest(
+                template_id="lease_end_mail_forwarding", contact_id=contact_id, delivery="sms"
+            )
+            contact = await _get_contact_by_id(client, contact_id)
+            lease = due_lease(contact, today)
+            if not lease:
+                return "Blocked: the tenant is no longer due for a USPS reminder."
+            _, current_phone = prepare_destinations(request, contact)[0]
+            if current_phone != phone:
+                return "Blocked: the tenant's phone number changed. Check the contact in Quo."
+            recipients.append((lease, phone))
+        if not await _reserve_reminders(client, recipients, today, conversation_id, "quo_send_sms"):
+            return (
+                "Blocked: a USPS reminder was already sent or reserved. Check Quo before retrying."
+            )
+    except ValueError:
+        return "Blocked: invalid lease, contact or message history. Check Quo."
+    except Exception:
+        logfire.exception(
+            "lease reminder: could not verify reviewed SMS", conversation_id=conversation_id
+        )
+        return "Blocked: could not verify the lease or prior USPS delivery. Check Quo."
+    return None
+
+
 async def _resident_sms(
     client: httpx.AsyncClient,
     lease: Lease,
-    pending: set[str],
-    since: datetime,
     conversation_id: str,
 ) -> None:
     request = TemplateRequest(
@@ -287,22 +316,12 @@ async def _resident_sms(
     contact = await _get_contact_by_id(client, request.contact_id)
     # A renewal or reassignment between the list and detail reads waits for a
     # new scan. The template revalidates dates and the destination at delivery.
-    if due_lease(contact, datetime.now(ET).date()) != lease:
+    today = datetime.now(ET).date()
+    if due_lease(contact, today) != lease:
         return
     _, phone = prepare_destinations(request, contact)[0]
-    if phone in pending:
-        logfire.warn("lease reminder: earlier approval still pending", contact_id=lease.contact_id)
-        return
-    # One resident may change numbers. Two contacts may also share a phone.
-    # Reserve both identities in one transaction before any provider write.
-    phone_key = f"lease-usps:phone:{lease.end}:{sha256(phone.encode()).hexdigest()}"
-    if await _already_texted(client, phone, since):
-        return
-    if not await claim_auto_approved_sends(
-        [lease.resident_key, phone_key],
-        tool_name="send_templated_message",
-        conversation_id=conversation_id,
-        require_all=True,
+    if not await _reserve_reminders(
+        client, [(lease, phone)], today, conversation_id, "send_templated_message"
     ):
         return
     result = await deliver_contact_template(request, contact, client)
@@ -338,11 +357,10 @@ async def run_lease_reminders(conversation_id: str) -> None:
         residents = [r for r in residents if r.resident_key not in claimed]
         if not residents:
             return
-        since = datetime.combine(today - timedelta(days=REVIEW_DAYS), time.min, ET)
-        pending = await _pending_numbers(since)
+        # Unsent drafts never hold up the fixed text. Check them at approval time.
         for lease in residents:
             try:
-                await _resident_sms(client, lease, pending, since, conversation_id)
+                await _resident_sms(client, lease, conversation_id)
             except Exception:
                 logfire.exception(
                     "lease reminder: resident SMS blocked",

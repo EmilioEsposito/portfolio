@@ -175,7 +175,9 @@ supply evidence without granting permission. This applies to resumed runs too.
 - Direct and queued texts to verified staff and email addressed entirely to
   the internal domain are automatic. Mixed SMS groups are blocked. Any
   external email recipient requires review. The separate lease job owns
-  the automatic USPS reminder. The inbox tool cannot repeat that delivery.
+  the automatic USPS reminder. It ignores pending drafts. Approving an older
+  personalized reminder [checks for duplicate delivery](../messaging/README.md#scheduled-lease-review-and-resident-texts)
+  before the SMS leaves the shared line.
 - Internal calendar creation leaves existing events alone. New external
   contacts and new Gmail drafts are allowed. Unattended draft replacement
   requires the same mailbox, draft and Gmail message version as the last
