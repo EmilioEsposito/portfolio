@@ -63,12 +63,21 @@ windows, including after weekends. There is no separate timer.
 `auto_approved_sends` commits reservations before delivery. Team claims are per
 unit and lease end (contact ID if unit is missing), independently per channel.
 For resident SMS, both contact and hashed phone must be unclaimed for that end
-date. An earlier outgoing USPS reminder in the last 50 days, an outstanding
-scheduled approval for it or an unavailable history prevents a duplicate.
+date. The job checks the last 50 days of outgoing Quo messages on the shared
+line for that number. A prior USPS reminder or incomplete Quo history blocks
+that recipient. The job never reads agent conversations or waits for a draft.
 Unknown provider outcomes retain their claims. Check the conversation ID in the
 ledger and Logfire, then reconcile Quo or Gmail history before intervening.
 Missing lease dates cannot trigger a date-based reminder. Keep them current
 when signing or renewing.
+
+An older scheduled check may still have a personalized USPS text awaiting
+human approval. If approved, it must pass the usual SMS routing checks and
+the current lease, phone and Quo history checks. Both paths reserve the same
+contact and phone for that lease end before dispatch, so concurrent attempts
+cannot send twice. A group draft must pass for everyone or it sends nothing
+and claims no new recipients. This rule applies to scheduled inbox reminders
+identified by the USPS movers link or by both “USPS” and “mail forwarding”.
 
 The inbox agent must never run a parallel campaign or compensate for a failed
 check. Standalone, explicitly invoked tools are still immediate sends and do
