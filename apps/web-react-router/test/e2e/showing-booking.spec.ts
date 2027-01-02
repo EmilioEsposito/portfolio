@@ -8,7 +8,7 @@
 import type { Page } from "@playwright/test";
 
 import { formatDay, formatWhen, formatTime } from "../../app/sites/sernia-public/lib/showing-booking-page.ts";
-import { expect, pairUnits, readRows, resetDatabase, sentTokens, test } from "./fixtures.ts";
+import { expect, pairUnits, readRows, resetDatabase, sentTokens, setApiClock, test } from "./fixtures.ts";
 import { TEAM_PHONE, UNIT } from "./setup.ts";
 
 const PAGE = `/showings/${UNIT}`;
@@ -18,6 +18,8 @@ const TEXTS = "Text me about this showing and my rental inquiry.";
 test.beforeEach(() => {
   resetDatabase();
 });
+
+test.afterEach(() => setApiClock(null));
 
 /** Picks the first open time on the first day and answers what the page showed. */
 async function pickFirstTime(page: Page): Promise<string> {
@@ -41,18 +43,25 @@ function ticks(page: Page) {
 }
 
 /**
- * Whether the API texts a host now: from 8 AM to 9 PM in the showing rules'
- * time zone (api/src/showing_bookings/residents.py next_daytime). Later, the
- * text waits for 8 AM, and the run's clock is the real one.
+ * Today at this hour and minute in the showing rules' time zone. Hosts are
+ * texted from 8 AM to 9 PM there (api/src/showing_bookings/residents.py
+ * next_daytime), so a test that checks their texts sets the API's clock.
  */
-function hostTextsNow(): boolean {
-  const hour = Number(
-    new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" }).format(new Date()),
-  );
-  return hour >= 8 && hour < 21;
+function todayAt(hour: number, minute = 0): Date {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    minute: "numeric",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  const minutes = (hour - part("hour")) * 60 + minute - part("minute");
+  return new Date(now.getTime() + minutes * 60_000);
 }
 
 test("book a showing through to the confirmation screen", async ({ page }) => {
+  await setApiClock(todayAt(12));
   const tokens = sentTokens(page);
   const response = await page.goto(`${PAGE}?t=lead-token-123`);
   expect(response?.status()).toBe(200);
@@ -121,18 +130,17 @@ test("book a showing through to the confirmation screen", async ({ page }) => {
     ["pets", PETS],
   ]);
 
-  const daytime = hostTextsNow();
   expect(rows.notices.map((n) => [n.kind, n.status])).toEqual([
     ["prospect_confirmation", "captured"],
     ["host_event", "held"],
     ["prospect_invite", "held"],
     ["resident_new_showing", "held"],
-    // Every booking texts the host at once in the daytime, and at 8 AM after 9 PM.
-    ["host_late_join", daytime ? "captured" : "pending"],
+    // Every booking texts the host at once in the daytime.
+    ["host_late_join", "captured"],
   ]);
   expect(rows.notices[4].body).toContain("booked your showing of");
   // The upcoming showings are added when the text goes.
-  if (daytime) expect(rows.notices[4].body).toContain("Your upcoming showings:");
+  expect(rows.notices[4].body).toContain("Your upcoming showings:");
   const text = rows.notices[0];
   expect(text.recipient).toBe("+14125550117");
   expect(text.body).toContain(`Sernia Capital: your in-person showing is booked for ${picked}`);
@@ -220,6 +228,7 @@ test("a unit that is not on offer answers 404 with a way forward", async ({ page
 });
 
 test("cancel from the confirmation screen's link", async ({ page }) => {
+  await setApiClock(todayAt(12));
   await page.goto(PAGE);
   const picked = await pickFirstTime(page);
   await fillDetails(page, { name: "Sam Rivera", mobile: "412-555-0121", email: "sam@example.com" });
@@ -255,25 +264,16 @@ test("cancel from the confirmation screen's link", async ({ page }) => {
     ["Sam Rivera", "cancelled", "prospect"],
   ]);
   // The event, invite and resident text were still held, so they are stopped, and the
-  // resident, never told, gets no cancellation text. In the daytime the host's text
-  // about the booking went (captured here), so the host is told of the cancellation
-  // too; after 9 PM it was still waiting, so it is stopped and the host hears nothing.
-  const hostTold = hostTextsNow();
+  // resident, never told, gets no cancellation text. The host's text about the booking
+  // went (captured here), so the host is told of the cancellation too.
   expect(rows.notices.map((n) => [n.kind, n.status])).toEqual([
     ["prospect_confirmation", "captured"],
     ["host_event", "cancelled"],
     ["prospect_invite", "cancelled"],
     ["resident_new_showing", "cancelled"],
-    ...(hostTold
-      ? [
-          ["host_late_join", "captured"],
-          ["prospect_cancelled", "captured"],
-          ["host_late_cancel", "captured"],
-        ]
-      : [
-          ["host_late_join", "cancelled"],
-          ["prospect_cancelled", "captured"],
-        ]),
+    ["host_late_join", "captured"],
+    ["prospect_cancelled", "captured"],
+    ["host_late_cancel", "captured"],
   ]);
   const text = rows.notices[5];
   expect(text.recipient).toBe("+14125550121");
@@ -291,6 +291,44 @@ test("cancel from the confirmation screen's link", async ({ page }) => {
   expect(unknown?.status()).toBe(404);
   await expect(page.getByRole("heading", { level: 1, name: "We couldn't find this booking" })).toBeVisible();
 });
+
+for (const { name, bookedAt, cancelledAt, booked, cancelled } of [
+  {
+    name: "after 9 PM the host's text waits, and a cancellation stops it",
+    bookedAt: todayAt(21),
+    cancelledAt: todayAt(21, 1),
+    booked: [["host_late_join", "pending"]],
+    cancelled: [["host_late_join", "cancelled"]],
+  },
+  {
+    name: "a host told of a booking before 9 PM hears of its later cancellation in the morning",
+    bookedAt: todayAt(20, 59),
+    cancelledAt: todayAt(21),
+    booked: [["host_late_join", "captured"]],
+    cancelled: [
+      ["host_late_join", "captured"],
+      ["host_late_cancel", "pending"],
+    ],
+  },
+]) {
+  test(name, async ({ page }) => {
+    const hostTexts = () => readRows().notices.filter((n) => n.kind.startsWith("host_late_")).map((n) => [n.kind, n.status]);
+    await setApiClock(bookedAt);
+    await page.goto(PAGE);
+    await pickFirstTime(page);
+    await fillDetails(page, { name: "Sam Rivera", mobile: "412-555-0121", email: "sam@example.com" });
+    for (const box of await ticks(page).all()) await box.check();
+    await page.getByRole("button", { name: "Book in-person showing" }).click();
+    await expect(page.getByRole("heading", { name: "Your showing is booked" })).toBeVisible();
+    expect(hostTexts()).toEqual(booked);
+
+    await setApiClock(cancelledAt);
+    await page.getByRole("link", { name: "Cancel this showing" }).click();
+    await page.getByRole("button", { name: "Cancel showing" }).click();
+    await expect(page.getByRole("heading", { name: "Your showing is cancelled" })).toBeVisible();
+    expect(hostTexts()).toEqual(cancelled);
+  });
+}
 
 test("a mobile guest joining through another building sees the original front door", async ({ page }) => {
   const { starts_at } = pairUnits();

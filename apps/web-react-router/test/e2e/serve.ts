@@ -16,7 +16,7 @@ function run(): ChildProcess {
     if (migrated.status !== 0) process.exit(migrated.status ?? 1);
     return spawn(
       PYTHON,
-      ["-m", "uvicorn", "api.index:app", "--host", "127.0.0.1", "--port", String(API_PORT), "--log-level", "warning"],
+      ["-m", "scripts.showing_browser_test", "api", "--port", String(API_PORT)],
       { cwd: REPO_ROOT, env, stdio: "inherit" },
     );
   }

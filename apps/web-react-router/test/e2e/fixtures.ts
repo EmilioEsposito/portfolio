@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 
 import { test as base, type Page } from "@playwright/test";
 
-import { PYTHON, REPO_ROOT, apiEnvironment } from "./setup.ts";
+import { API_PORT, PYTHON, REPO_ROOT, apiEnvironment } from "./setup.ts";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "serniacapital.localhost"]);
 const TURNSTILE_SCRIPT = /^https:\/\/challenges\.cloudflare\.com\/turnstile\/v0\/api\.js/;
@@ -96,6 +96,19 @@ export const bookByEmail = () => database("lead-booking") as { token: string; st
 export const moveByEmail = () => database("lead-move") as { token: string; starts_at: string };
 /** Live mode with no unit ticked: no unit may be booked by the public. */
 export const closeUnits = () => database("close-units");
+
+/**
+ * The time the API handles public booking requests at, until it is set again;
+ * null is the real one. Only for a test whose result depends on the hour.
+ */
+export async function setApiClock(now: Date | null) {
+  const response = await fetch(`http://127.0.0.1:${API_PORT}/browser-test/clock`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ now }),
+  });
+  if (!response.ok) throw new Error(`The API's clock was not set: ${response.status}`);
+}
 
 type TurnstileWindow = { __turnstile?: { executions: number; answer: TurnstileAnswer }; __turnstileAnswer?: TurnstileAnswer };
 
