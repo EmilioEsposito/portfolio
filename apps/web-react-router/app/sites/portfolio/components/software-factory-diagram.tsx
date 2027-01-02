@@ -28,7 +28,7 @@ const steps = {
   alert: { title: "Security alert", text: "Dependabot finds a known flaw in a package", icon: ShieldAlert },
   error: { title: "Error in production", text: "Logfire records a failure", icon: TriangleAlert },
   issue: { title: "GitHub issue", text: "I give it the label “factory”", icon: CircleDot },
-  sorting: { title: "Sorting", text: "Every few hours, by rules", actor: "script" },
+  sorting: { title: "Sorting", text: "On a schedule, by rules", actor: "script" },
   update: { title: "Version update", text: "Compared with npm or PyPI", actor: "script" },
   tests: { title: "Tests", text: "The whole suite", actor: "script" },
   worker: { title: "Worker", text: "Changes the code and opens a pull request", actor: "agent" },
@@ -113,7 +113,7 @@ const wide: Layout = {
   },
   labels: {
     routine: { text: ["routine"], at: [213, 63], anchor: "middle" },
-    major: { text: ["new major", "version,", "or an error"], at: [213, 208], anchor: "middle" },
+    major: { text: ["no simple", "fix,", "or an error"], at: [213, 208], anchor: "middle" },
     rest: { text: ["everything else"], at: [22, 434] },
     "tests-pass": { text: ["pass"], at: [731, 63], anchor: "middle" },
     "tests-fail": { text: ["fail"], at: [400, 139], anchor: "middle" },
@@ -167,7 +167,7 @@ const narrow: Layout = {
   },
   labels: {
     routine: { text: ["routine"], at: [90, 141], anchor: "end" },
-    major: { text: ["new major", "version,", "or an error"], at: [249, 134] },
+    major: { text: ["no simple", "fix,", "or an error"], at: [249, 134] },
     rest: { text: ["the rest"], at: [320, 188], anchor: "end" },
     "tests-pass": { text: ["pass"], at: [63, 454] },
     "tests-fail": { text: ["fail"], at: [104, 348], anchor: "end", onDark: true },
