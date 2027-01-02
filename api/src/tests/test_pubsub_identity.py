@@ -118,6 +118,15 @@ def test_missing_claim_cannot_delegate(signed_notification, field):
     history.assert_not_awaited()
 
 
+def test_an_error_does_not_reach_the_sender(signed_notification, monkeypatch):
+    send, _, _ = signed_notification
+    broken = AsyncMock(side_effect=RuntimeError("private detail"))
+    monkeypatch.setattr(routes, "process_gmail_notification", broken)
+    answer = send()
+    assert answer.status_code == 500
+    assert "private detail" not in answer.text
+
+
 def test_signature_is_still_required(signed_notification):
     send, delegate, _ = signed_notification
     assert send(tamper=True).status_code == 401
