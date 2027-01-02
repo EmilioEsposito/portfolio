@@ -19,7 +19,7 @@ What the factory has to know about this repository is here:
 | [prepare.sh](prepare.sh) | Which certificates a job may trust |
 | [CODEOWNERS](../CODEOWNERS) | Which files the bots may change without the owner |
 
-Four workflows start it: [every day](../workflows/factory-dependencies.yml) for updates,
+Four workflows start it: [every 4 hours](../workflows/factory-dependencies.yml) for updates,
 [twice a day](../workflows/factory-errors.yml) for errors,
 [one for the label](../workflows/factory-issues.yml) `factory` on an issue, and
 [one for each task](../workflows/factory-agent-task.yml) of the agents. They run the newest

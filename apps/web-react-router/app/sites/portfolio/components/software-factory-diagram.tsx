@@ -28,7 +28,7 @@ const steps = {
   alert: { title: "Security alert", text: "Dependabot finds a known flaw in a package", icon: ShieldAlert },
   error: { title: "Error in production", text: "Logfire records a failure", icon: TriangleAlert },
   issue: { title: "GitHub issue", text: "I give it the label “factory”", icon: CircleDot },
-  sorting: { title: "Sorting", text: "Every day, by fixed rules", actor: "script" },
+  sorting: { title: "Sorting", text: "On a schedule, by rules", actor: "script" },
   update: { title: "Version update", text: "Compared with npm or PyPI", actor: "script" },
   tests: { title: "Tests", text: "The whole suite", actor: "script" },
   worker: { title: "Worker", text: "Changes the code and opens a pull request", actor: "agent" },
@@ -113,7 +113,7 @@ const wide: Layout = {
   },
   labels: {
     routine: { text: ["routine"], at: [213, 63], anchor: "middle" },
-    major: { text: ["new major", "version,", "or an error"], at: [213, 208], anchor: "middle" },
+    major: { text: ["no simple", "fix,", "or an error"], at: [213, 208], anchor: "middle" },
     rest: { text: ["everything else"], at: [22, 434] },
     "tests-pass": { text: ["pass"], at: [731, 63], anchor: "middle" },
     "tests-fail": { text: ["fail"], at: [400, 139], anchor: "middle" },
@@ -167,7 +167,7 @@ const narrow: Layout = {
   },
   labels: {
     routine: { text: ["routine"], at: [90, 141], anchor: "end" },
-    major: { text: ["new major", "version,", "or an error"], at: [249, 134] },
+    major: { text: ["no simple", "fix,", "or an error"], at: [249, 134] },
     rest: { text: ["the rest"], at: [320, 188], anchor: "end" },
     "tests-pass": { text: ["pass"], at: [63, 454] },
     "tests-fail": { text: ["fail"], at: [104, 348], anchor: "end", onDark: true },
@@ -284,11 +284,12 @@ export default function SoftwareFactoryDiagram() {
         the alerts and the errors. An issue goes straight to the worker when I give it a label. For a
         routine alert, it updates the version and runs the
         tests. If they pass, the update goes to production and nobody reads it. If they fail, the
-        worker gets it. An error, or an alert that needs a new major version, also goes to the worker,
+        worker gets it. An error, or an alert that the script cannot fix, also goes to the worker,
         an AI agent that changes the code and opens a pull request. Checks and tests run on it, and if they pass,
         a second agent reviews it. A failed check or a request for changes goes back to the worker,
         twice at most, and then to me. A change that the reviewer approves comes to me too, and I
-        merge it or close it. Every other alert comes straight to me.
+        merge it or close it. An alert comes straight to me only if no bot may change its files. One
+        without a fix waits.
       </figcaption>
     </figure>
   );

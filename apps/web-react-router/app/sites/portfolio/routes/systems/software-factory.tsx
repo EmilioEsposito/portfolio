@@ -37,7 +37,7 @@ const roles: { name: string; aka: string; actor: Actor; decides: string }[] = [
     aka: "deterministic automation",
     actor: "script",
     decides:
-      "Which alerts are routine: the fix keeps the same major version, is at least three days old, and matches the hash on npm or PyPI. An alert without a fix, or for a package that no test covers, is left to me. For errors, which ones are new or came back.",
+      "Which alerts are routine: the fix keeps the same major version, is at least three days old, and matches the hash on npm or PyPI. An alert for a package that no test covers goes to the worker, and one without a fix waits. For errors, which ones are new or came back.",
   },
   {
     name: "Worker",
