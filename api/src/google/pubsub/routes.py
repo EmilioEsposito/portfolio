@@ -105,20 +105,20 @@ async def handle_gmail_notifications(
 
         except HTTPException:
             raise
-        except Exception as e:
+        except Exception:
             logfire.exception("Failed to process notification")
             return Response(
                 status_code=500,
-                content=f"Failed to process notification (unhandled error1): {str(e)}",
+                content="Failed to process notification (unhandled error1)",
             )
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         logfire.exception("Unhandled error in Gmail notification handler")
         return Response(
             status_code=500,
-            content=f"Failed to process Gmail notification (unhandled error2): {str(e)}",
+            content="Failed to process Gmail notification (unhandled error2)",
         )
 
 
