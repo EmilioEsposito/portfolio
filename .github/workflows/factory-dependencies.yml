@@ -6,7 +6,7 @@ run-name: ${{ github.event_name == 'schedule' && 'Scheduled' || github.actor == 
 # https://github.com/EmilioEsposito/software-factory/blob/main/docs/dependency_factory.md
 on:
   schedule:
-    - cron: "37 9 * * *" # when main rarely moves
+    - cron: "37 1-21/4 * * *" # every 4 hours. GitHub has no trigger for a new alert
   workflow_dispatch:
     inputs:
       packages:
