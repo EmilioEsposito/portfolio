@@ -5,6 +5,7 @@
     uv run python -m scripts.showing_browser_test lead-booking
     uv run python -m scripts.showing_browser_test lead-move
     uv run python -m scripts.showing_browser_test close-units
+    uv run python -m scripts.showing_browser_test api --port 8765
 
 ``reset`` makes the database ready for a run: it removes every showing,
 attendee and notice, puts the send mode back to capture with the default
@@ -20,7 +21,9 @@ prints the thread's link token and the start, for the "add your details" page.
 ``lead-move`` moves that showing to another open time the same way, as a sent
 reply that agrees one does, and prints the token and the new start.
 ``close-units`` sets live mode with no unit ticked, so no unit may be booked by
-the public; outside production that mode sends nothing.
+the public; outside production that mode sends nothing. ``api`` runs the API as
+always, except that a test can choose the time its public booking requests are
+handled at (``PUT /browser-test/clock``), since texts to hosts stop at 9 PM.
 
 It refuses to run in production or against a database that is not on this
 machine, because ``reset`` deletes showing data. Point it at a disposable
@@ -32,7 +35,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import urlparse
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -200,7 +203,7 @@ LEAD_THREAD = "browser-test-thread"
 
 
 async def lead_booking(*, moving: bool = False) -> dict:
-    from datetime import UTC, datetime
+    from datetime import UTC
 
     from sqlalchemy import select
 
@@ -248,18 +251,44 @@ async def close_units() -> dict:
         return {"send_mode": row.value["send_mode"]}
 
 
+def run_api(port: int) -> None:
+    """The real API, with a clock for public booking requests that a test can set."""
+    import uvicorn
+    from fastapi import Body
+
+    from api.index import app
+    from api.src.showing_bookings import public_routes
+
+    chosen: datetime | None = None
+
+    async def clock() -> datetime:
+        return chosen or public_routes.clock()
+
+    async def set_clock(now: datetime | None = Body(None, embed=True)) -> None:
+        nonlocal chosen
+        chosen = now
+
+    app.dependency_overrides[public_routes.clock] = clock
+    app.add_api_route("/browser-test/clock", set_clock, methods=["PUT"], status_code=204)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+
+
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "command", choices=["pair", "reset", "rows", "lead-booking", "lead-move", "close-units"]
+        "command",
+        choices=["pair", "reset", "rows", "lead-booking", "lead-move", "close-units", "api"],
     )
+    parser.add_argument("--port", type=int, default=8765, help="where api listens")
     args = parser.parse_args(arguments)
     try:
         check_target()
     except Refused as refused:
         print(str(refused), file=sys.stderr)
         return 2
-    if args.command == "pair":
+    if args.command == "api":
+        run_api(args.port)
+    elif args.command == "pair":
         print(json.dumps(asyncio.run(pair())))
     elif args.command == "reset":
         asyncio.run(reset())

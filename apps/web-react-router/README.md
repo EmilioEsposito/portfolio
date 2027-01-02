@@ -350,8 +350,11 @@ made-up keys only, no secret, capture mode), opens the page on
 `serniacapital.localhost`, answers Turnstile's script in the browser and blocks
 every other request that would leave the machine. Before each test
 `scripts/showing_browser_test.py reset` empties the showing tables and saves a
-made-up listing, and the tests read the rows back with its `rows` command. The
-script refuses production and any database not on this machine.
+made-up listing, and the tests read the rows back with its `rows` command. Its
+`api` command is the API the test runs against: the real one, plus a clock for public
+booking requests, so a test whose result depends on the hour sets its own time
+(`setApiClock`), as texts to hosts stop at 9 PM. The script refuses production and any
+database not on this machine.
 
 Run it from the repository root against a disposable local database (the CI job
 `Booking page in the browser` does the same with a Postgres service):
